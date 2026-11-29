@@ -1,4 +1,8 @@
-## 0.10.0/build 107 — Candidata, no publicada
+## 0.10.0/build 108 — Canal estable
+
+El build 108 conserva el código de la candidata build 107; solo cambian el número de build y las notas. Se distribuye por el canal habitual por decisión del mantenedor. Esta decisión no certifica que se hayan superado las puertas de latencia física o consumo del [PRD](PRD_0.10.md).
+
+## 0.10.0/build 107 — Candidata de instalación manual
 
 **Referencia medida en esta sesión:** macOS 27.2.1 (26B131), MacBookPro18,4 arm64; `NSScreen.maximumFramesPerSecond` de la pantalla principal informó 60. El ejecutable instalado coincide con el del ZIP inmutable de 0.9.51, SHA-256 del ejecutable `f0e054716bbfdedc975b6ec3ff15fa6554774b25089ae270a4624c1b9fd18cf4`. No se sustituyó la instalación ni se restableció TCC.
 
@@ -25,7 +29,7 @@ La prueba final del selector también entregó `mouseEntered:` a otra tarjeta tr
 
 **Integración:** `./scripts/check.sh` pasó en el árbol de trabajo: formato, Clippy sin advertencias, 320 pruebas aprobadas, nueve ignoradas y plist válido. `./scripts/bundle.sh --universal` produjo `dist/AMSpace.app` con firma ad hoc verificada y ejecutable `x86_64 arm64`. Los diagnósticos se ejecutaron en la arquitectura arm64; compilar la otra arquitectura no equivale a probar un Mac Intel. No se modificó `appcast.xml`.
 
-**Puerta estable pendiente:** faltan los pares controlados A/A y A/B del [PRD, sección 7](PRD_0.10.md), coste del conjunto AMSpace + WindowServer + propietarios, energía, teclado/trackpad físicos, 120 Hz/VRR, sesión prolongada, VoiceOver y hardware Intel/macOS 13. No se ha acreditado «cero impacto» ni latencia física nula. Sin aprobación de esas puertas no se anuncia el catálogo.
+**Validación pendiente:** faltan los pares controlados A/A y A/B del [PRD, sección 7](PRD_0.10.md), coste del conjunto AMSpace + WindowServer + propietarios, energía, teclado/trackpad físicos, 120 Hz/VRR, sesión prolongada, VoiceOver y hardware Intel/macOS 13. No se ha acreditado «cero impacto» ni latencia física nula.
 
 ## 0.9.51/build 106 — Flotantes sobre pestañas y envío entre escritorios
 
