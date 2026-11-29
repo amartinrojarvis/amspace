@@ -5,6 +5,7 @@
 - La revisión también encontró que una ventana recién admitida cancelaba los reintentos de todas sus hermanas y que el atajo flotante/mosaico podía aplazar indefinidamente un aviso si no quedaba trabajo pendiente. El alta ahora cancela por identidad y el aviso se muestra al procesar el atajo.
 - El commit `f1f31422e0` pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46292754041). En el árbol limpio: 320 pruebas aprobadas, diez ignoradas y bundle universal. La regresión del modelo conserva el reintento de la segunda ventana sin dejar trabajo una vez admitida.
 - En el bundle final de 0.10.1 pasaron `--check-tiling-observers`, `--check-tiling-interaction`, `--check-priority-shortcuts` y `--check-tab-controls`; el modo en vivo cambió la vecina antes de soltar y el predeterminado no. Fueron eventos locales y ventanas de prueba, no teclado físico ni una instalación sobre el cliente anterior.
+- Las cinco descargas de [v0.10.1](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.1) coincidieron con los archivos locales firmados. El ZIP inmutable de `updates` (`07c68f08fc`) pasó la firma del catálogo. El DMG publicado conservó su disposición, guía, fondo, enlace a Aplicaciones y firma del bundle build 109. El catálogo anunciado en `3b6c63c3bd` devolvió los bytes firmados tanto sin compresión como con las cabeceras de Sparkle 2.10.1 de AMSpace 0.10.0.
 
 ## 0.10.0/build 108 — Canal estable
 
