@@ -420,7 +420,18 @@ fn check_mixed_app_tabs() -> Result<(), String> {
         } else {
             other_pid
         };
-        let element = ax::window_for_id(pid, id).ok_or("Ventana AX ausente")?;
+        // The fixture prints its WindowServer IDs before AX necessarily
+        // publishes both windows. Wait only for this exact PID/ID at startup.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let element = loop {
+            if let Some(element) = ax::window_for_id(pid, id) {
+                break element;
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("AX no publicó la ventana {id} del fixture {pid}."));
+            }
+            pump(0.05);
+        };
         if !ax::set_frame(element.0, target) {
             return Err("No se pudo superponer el fixture".into());
         }
