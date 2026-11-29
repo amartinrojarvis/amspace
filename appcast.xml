@@ -1,22 +1,22 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.1</title><pubDate>Sun, 29 Nov 2026 18:01:55 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.1 — Corrección del mosaico y Finder.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.2</title><pubDate>Sun, 29 Nov 2026 18:34:10 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.2 — Cierre de pestañas, avisos nativos y robustez.
 
-- Las carpetas normales de Finder vuelven a entrar en el mosaico. El escritorio y los paneles auxiliares de Finder no ocupan huecos.
-- Si una app abre varias ventanas a la vez, admitir una no cancela la comprobación pendiente de sus hermanas.
-- El atajo flotante/mosaico indica si la ventana activa no está gestionada o no cabe, en vez de esperar otro evento para mostrar el aviso.
+- Cerrar una pestaña ya no muestra un rechazo cuando macOS devuelve una respuesta ambigua y la ventana se cierra después. Guardar o cancelar sigue en manos de la aplicación.
+- Los avisos usan tarjetas AppKit redondeadas, con icono y título, texto que se ajusta y aspecto claro u oscuro. No bloquean el ratón ni el teclado.
+- Si una pulsación de ratón caduca durante una llamada de Accesibilidad, Mosaico retoma su trabajo pendiente sin repetir el gesto.
 
 English
 
-- Finder folder windows tile again without treating the desktop or utility panels as tiles.
-- When an app opens several windows at once, admitting one no longer cancels a pending check for another.
-- The floating/tiling shortcut now reports an unmanaged active window or a layout that cannot fit it, without waiting for another event.
+- Closing a tab no longer reports a refusal when the Accessibility reply is ambiguous and the window closes afterward. Saving and cancelling remain with the owning app.
+- Feedback uses rounded AppKit cards with an icon, heading, wrapping text and light or dark appearance. The cards never take pointer or keyboard focus.
+- When queued pointer input expires during an Accessibility call, Tiling resumes its pending work without replaying the gesture.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 La validación física de latencia y consumo sigue pendiente / Physical latency and energy validation is still pending.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.1/AMSpace-universal.zip" length="3554207" type="application/octet-stream" sparkle:version="109" sparkle:shortVersionString="0.10.1" sparkle:edSignature="Zaz02HceuciWGvr+Je4gDShhRKjH1pcVPS9TrmCENqd7QciPu9VnKuTE/zOBUtpWHIwS+tpAbr+DnxEsLnCmAg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: OjyK+soX2oHWcscgTnigqJIUmM/0DabS8JdW1l0eK4tpXvECiMZJwlLJa8imrzdlT0RspQgdl5FsuMSaeLH1Bw==
-length: 2251
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.2/AMSpace-universal.zip" length="3563845" type="application/octet-stream" sparkle:version="110" sparkle:shortVersionString="0.10.2" sparkle:edSignature="QgoCI5OBlqR8qrAxO5fp+87VH877LA1kKv/zoSiLybiG+i982Z1xeCx6xq+NYxZrIn2WaZpVgUW8fUF8tLozCg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: vDeHbR5DY0rKa+PP/TetY9aAxWskEnJW2jViOSESK//Ss7RiGOdOYawsqEn18sSGnNEBrdr8vCDQP9R/N1QKAg==
+length: 2457
 -->
