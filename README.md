@@ -172,6 +172,8 @@ swift scripts/benchmark-status.swift            # dibujo optimizado, siete segun
 
 [Guía para agentes](AGENTS.md) · [Desarrollo y diagnóstico](docs/DEVELOPMENT.md) · [Contratos nativos y regresiones](docs/NATIVE_INVARIANTS.md) · [Arquitectura](docs/ARCHITECTURE.md) · [Validación y pruebas manuales](docs/VALIDATION.md) · [Licencia MIT](LICENSE)
 
+Plan de la próxima versión, no funcionalidad publicada: [PRD 0.10 — respuesta nativa del mosaico](docs/PRD_0.10.md).
+
 Las preferencias viven en el dominio `io.github.amartinrojarvis.amspace` de `NSUserDefaults`. Para desinstalar: desactiva inicio de sesión, sal de la app, elimina AMSpace de Aplicaciones y retira su permiso de Accesibilidad si lo deseas.
 
 ## Autoría
