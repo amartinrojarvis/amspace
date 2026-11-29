@@ -83,7 +83,15 @@ cases = [
     ("tab-controls", ["--check-tab-controls"]),
     ("localizations-es", ["-app.language", "es", "--check-localizations"]),
     ("localizations-en", ["-app.language", "en", "--check-localizations"]),
+    ("notice-es", ["-app.language", "es", "--check-notice"]),
+    ("notice-en", ["-app.language", "en", "--check-notice"]),
     ("tab-workflows-and-close", ["--check-tab-close"]),
+    ("tabs-focus", ["--check-tab-focus"]),
+    ("tabs-stacking", ["--check-tab-stacking"]),
+    ("tabs-floating-occlusion", ["--check-floating-tabs"]),
+    ("tiling-observers", ["--check-tiling-observers"]),
+    ("tiling-resize", ["--check-tiling-interaction"]),
+    ("work-scenes", ["--check-work-scenes"]),
     ("priority-shortcuts", ["--check-priority-shortcuts"]),
 ]
 if with_spaces:

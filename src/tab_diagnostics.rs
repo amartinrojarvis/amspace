@@ -68,7 +68,7 @@ extern "C-unwind" fn close(_: Obj, _: Sel, sender: Obj) {
     };
     STATE.with(|state| {
         if let Some(manager) = state.borrow_mut().as_mut()
-            && manager.close_tab(id)
+            && manager.close_tab(id).is_ok()
         {
             CLOSE_REQUESTED.with(|requested| *requested.borrow_mut() = Some(id));
         }

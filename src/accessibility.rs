@@ -280,8 +280,9 @@ fn protected_focus(pid: i32, preserve_fullscreen: bool) -> bool {
 pub fn raise(window: Cf) -> bool {
     unsafe { AXUIElementPerformAction(window, cf(ns_string!("AXRaise"))) == 0 }
 }
-/// Request the window's normal close action. Success is not confirmation:
-/// the application may display a save dialog or cancel the close.
+/// Whether the native close might have been dispatched, not whether it closed.
+/// AXPress can invalidate its own target or time out after delivery. Never retry
+/// such a press or report refusal from its reply; reconcile native membership.
 pub fn request_close(window: Cf) -> bool {
     if window.is_null() || unsafe { CFGetTypeID(window) != AXUIElementGetTypeID() } {
         return false;
@@ -292,7 +293,12 @@ pub fn request_close(window: Cf) -> bool {
     if unsafe { CFGetTypeID(button.0) != AXUIElementGetTypeID() } || !flag(button.0, "AXEnabled") {
         return false;
     }
-    unsafe { AXUIElementPerformAction(button.0, cf(ns_string!("AXPress"))) == 0 }
+    let status = unsafe { AXUIElementPerformAction(button.0, cf(ns_string!("AXPress"))) };
+    close_may_have_run(status)
+}
+
+fn close_may_have_run(status: i32) -> bool {
+    matches!(status, 0 | -25202 | -25204) // Success, InvalidUIElement, CannotComplete.
 }
 
 /// Only the native invalid-element error confirms destruction. A timeout,
@@ -1036,6 +1042,14 @@ mod placement_tests {
         assert!(!request_close(ptr::null()));
         assert!(!request_close(cf(ns_string!("not an AX window"))));
     }
+    #[test]
+    fn ambiguous_close_replies_are_not_refusals() {
+        assert!(close_may_have_run(-25204)); // The app can close after AX times out.
+        assert!(close_may_have_run(-25202)); // The action can destroy its own target.
+        assert!(!close_may_have_run(-25206)); // AXPress is not supported.
+        assert!(!close_may_have_run(-25211)); // Accessibility is disabled.
+    }
+
     #[test]
     #[ignore = "CPU-only AX key preparation benchmark; run with --release --ignored --nocapture"]
     fn benchmark_attribute_keys() {

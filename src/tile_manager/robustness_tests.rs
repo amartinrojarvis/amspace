@@ -1034,3 +1034,148 @@ fn seeded_sessions_mix_manual_edits_transfers_templates_and_native_faults() {
         let _: () = msg_send![&defaults,removePersistentDomainForName:&*suite];
     });
 }
+
+#[test]
+fn grouped_workspace_matrix_selects_transfers_promotes_and_reuses_window_ids() {
+    let element = ax::application(std::process::id() as i32).unwrap();
+    let landscape = rect(10., 36., 1920., 1080.);
+    let portrait = rect(-1240., -160., 1220., 1800.);
+    let source = (1, 7);
+    let third = (3, 7);
+    let neutral = Desktop::configured(Layout::Grid, None);
+    let mut cases = 0;
+    for from in Layout::ALL {
+        for to in Layout::ALL {
+            for (destination, source_area, target_area) in [
+                ((1, 8), landscape, landscape),
+                ((2, 8), landscape, portrait),
+                ((2, 7), portrait, landscape),
+            ] {
+                for grid in [None, Some((24, 12))] {
+                    for (moving, second_pid) in [(1, 41), (1, 42), (2, 41), (2, 42)] {
+                        let label = format!(
+                            "{from:?}->{to:?} {source:?}->{destination:?} {grid:?} tab={moving} pid2={second_pid}"
+                        );
+                        let mut manager = Manager::default();
+                        manager.desktops.insert(third, neutral.clone());
+                        for (key, layout, area, ids) in [
+                            (source, from, source_area, [1, 2, 3]),
+                            (destination, to, target_area, [4, 5, 6]),
+                        ] {
+                            let mut desktop = Desktop::configured(layout, grid);
+                            desktop.reconcile_at(&ids, area, 10., None);
+                            let windows = desktop.window_frames(area, 10.);
+                            desktop = desktop
+                                .proposed_drop(ids[1], DropIntent::Group(ids[0]), area, 10.)
+                                .expect(&label);
+                            edit(&mut desktop, area);
+                            for (id, original) in windows {
+                                manager.windows.insert(
+                                    id,
+                                    Managed {
+                                        pid: if id == ids[1] { second_pid } else { 41 },
+                                        space: key,
+                                        original,
+                                        original_area: area,
+                                        element: element.clone(),
+                                    },
+                                );
+                            }
+                            manager.desktops.insert(key, desktop);
+                        }
+                        manager.select_tab_model(moving);
+                        assert_eq!(
+                            manager.desktops[&source].tab_role(moving),
+                            Some(true),
+                            "{label}"
+                        );
+                        let destination_before = &manager.desktops[&destination];
+                        let proposal =
+                            arrival_proposal(destination_before, moving, None, target_area, None)
+                                .expect(&label);
+                        let target = proposal
+                            .window_frames(target_area, 10.)
+                            .into_iter()
+                            .find_map(|(id, frame)| (id == moving).then_some(frame))
+                            .expect(&label);
+                        let window = &manager.windows[&moving];
+                        manager.commit_keyboard_transfer_model(
+                            KeyboardTransfer {
+                                source,
+                                destination,
+                                target,
+                                source_area,
+                                destination_area: target_area,
+                                desktop: Some(proposal),
+                                tracked: true,
+                                floating: false,
+                                capacity_fallback: false,
+                            },
+                            window.pid,
+                            moving,
+                            element.clone(),
+                            window.original,
+                        );
+                        let sibling = 3 - moving;
+                        let origin = &manager.desktops[&source];
+                        assert!(
+                            origin.order.contains(&sibling) && !origin.order.contains(&moving),
+                            "{label}"
+                        );
+                        assert_eq!(origin.tab_role(moving), None, "{label}");
+                        assert_eq!(
+                            origin.window_frames(source_area, 10.),
+                            origin.frames(source_area, 10.),
+                            "{label}"
+                        );
+                        assert_eq!(manager.windows[&moving].space, destination, "{label}");
+                        assert_eq!(
+                            manager.desktops[&destination].tab_strip(5),
+                            Some((&[4, 5][..], 1)),
+                            "{label}"
+                        );
+                        assert!(manager.desktops[&third] == neutral, "{label}");
+                        geometry(origin, source_area, &label);
+
+                        let landed = &manager.desktops[&destination];
+                        let shape = landed.save_distribution(target_area).expect(&label);
+                        let mut reloaded = landed.clone();
+                        assert!(reloaded.restore_distribution(&shape), "{label}");
+                        assert_eq!(
+                            reloaded.window_frames(target_area, 10.),
+                            landed.window_frames(target_area, 10.),
+                            "{label}"
+                        );
+                        manager.forget_window(5);
+                        let remaining = &manager.desktops[&destination];
+                        assert!(remaining.order.contains(&4), "{label}");
+                        assert_eq!(remaining.tab_role(5), None, "{label}");
+                        assert_eq!(
+                            remaining.window_frames(target_area, 10.),
+                            remaining.frames(target_area, 10.),
+                            "{label}"
+                        );
+                        manager.forget_window(moving);
+                        assert!(!manager.handoffs.contains_key(&moving), "{label}");
+                        assert!(!manager.windows.contains_key(&moving), "{label}");
+                        manager.desktops.get_mut(&source).unwrap().reconcile_at(
+                            &[sibling, 3, moving],
+                            source_area,
+                            10.,
+                            None,
+                        );
+                        assert!(manager.desktops[&source].order.contains(&moving), "{label}");
+                        assert!(
+                            !manager.desktops[&destination].order.contains(&moving),
+                            "{label}"
+                        );
+                        geometry(&manager.desktops[&source], source_area, &label);
+                        geometry(&manager.desktops[&destination], target_area, &label);
+                        cases += 1;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("GROUPED_WORKSPACE_MATRIX cases={cases}");
+}

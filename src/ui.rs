@@ -4159,6 +4159,22 @@ impl App {
             .show(message, kind);
         schedule_app_callback(Retained::as_ptr(&self.target) as Obj, sel!(hideNotice:), 5.);
     }
+    fn dismiss_notice(&self) {
+        if let Some(notice) = &self.notice {
+            notice.hide();
+            unsafe {
+                let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget:&*self.target, selector:sel!(hideNotice:), object:ptr::null::<AnyObject>()];
+            }
+        }
+    }
+
+    fn tab_close_requested(&mut self) {
+        // The target application owns any save confirmation. A hover queued
+        // before the click must not steal its keyboard focus.
+        self.hover_resume = Instant::now() + Duration::from_millis(600);
+        self.pending_focus = None;
+        self.update_tile_timer();
+    }
     fn show_feedback(&mut self) {
         let target = Retained::as_ptr(&self.target) as Obj;
         self.feedback_panel
@@ -5592,8 +5608,10 @@ fn show_tab_menu(button: Obj, event: Obj) {
             // Validate and focus only after AppKit has ended menu tracking.
             match a.tile_manager.perform_tab_action(&menu.context, action) {
                 Ok(()) => {
-                    a.update_tile_timer();
-                    if !matches!(action, crate::tile_manager::TabAction::Close) {
+                    if matches!(action, crate::tile_manager::TabAction::Close) {
+                        a.tab_close_requested();
+                    } else {
+                        a.update_tile_timer();
                         a.settle_focus();
                     }
                 }
@@ -5642,12 +5660,9 @@ fn apply_tab_action(a: &mut App, sender: Obj, action: tab_delivery::Action) {
             else {
                 return;
             };
-            if a.tile_manager.close_tab(id) {
-                a.hover_resume = Instant::now() + Duration::from_millis(600);
-                a.update_tile_timer();
-            }
-            if let Some(error) = a.tile_manager.last_error.take() {
-                a.show_notice(&error, crate::discovery::NoticeKind::Error);
+            match a.tile_manager.close_tab(id) {
+                Ok(()) => a.tab_close_requested(),
+                Err(reason) => a.show_notice(reason, crate::discovery::NoticeKind::Error),
             }
             // No settle_focus here: the application's save dialog owns focus.
         }
@@ -5760,6 +5775,7 @@ extern "C-unwind" fn screens_changed(target: Obj, selector: Sel, _: Obj) {
                     new.id != old.id || new.frame != old.frame || new.scale != old.scale
                 });
         a.screen_configuration = configuration;
+        a.dismiss_notice();
         keyboard::invalidate();
         a.cancel_tile_inputs();
         a.dismiss_layout_picker();
@@ -5853,6 +5869,7 @@ extern "C-unwind" fn deliver_power(target: Obj, selector: Sel, _: Obj) {
             a.switching = None;
             a.transfer = None;
             a.desktop_preview.hide();
+            a.dismiss_notice();
             a.stop_permission_watch();
             a.update_presentation_timer();
             a.configure_hover();

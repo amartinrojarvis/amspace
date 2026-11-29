@@ -1508,20 +1508,17 @@ impl Manager {
             && ax::focus_only_window(window.element.0)
     }
 
-    /// Only an explicit tab click activates/raises a foreign window.
-    pub fn activate_tab(&mut self, id: u32) -> bool {
-        if self.presentation_blocks_input()
+    fn tab_input_blocked(&mut self) -> bool {
+        self.presentation_blocks_input()
             || !ax::trusted()
             || crate::focus::secure_input()
             || self.drag.is_some()
             || self.tab_drag.is_some()
             || self.pending_drop.is_some()
-        {
-            return false;
-        }
-        let Some(window) = self.windows.get(&id) else {
-            return false;
-        };
+    }
+
+    fn tab_activation_target(&self, id: u32) -> Option<&Managed> {
+        let window = self.windows.get(&id)?;
         if self.floating.contains(&id)
             || !self
                 .active_areas
@@ -1536,8 +1533,19 @@ impl Manager {
                 .get(&window.space)
                 .is_some_and(|d| d.tab_role(id).is_some())
         {
+            return None;
+        }
+        Some(window)
+    }
+
+    /// Only explicit tab actions activate/raise a foreign window.
+    pub fn activate_tab(&mut self, id: u32) -> bool {
+        if self.tab_input_blocked() {
             return false;
         }
+        let Some(window) = self.tab_activation_target(id) else {
+            return false;
+        };
         if !self.focus_tab_window(window, id) {
             self.last_error =
                 Some(crate::i18n::tr("La aplicación no ha aceptado activar esta ventana.").into());
@@ -1547,36 +1555,49 @@ impl Manager {
         true
     }
     /// Close is a native request, never an optimistic removal from the tree.
-    pub fn close_tab(&mut self, id: u32) -> bool {
+    pub fn close_tab(&mut self, id: u32) -> Result<(), &'static str> {
+        let not_ready =
+            crate::i18n::tr("La ventana no está lista para cerrarse; inténtalo de nuevo.");
+        let dialog = crate::i18n::tr("Un cuadro de diálogo de la aplicación tiene el foco.");
         if self.space_quiet_until.is_some()
             || self.space_reentry.is_some()
-            || !ax::trusted()
-            || crate::focus::secure_input()
-            || self.drag.is_some()
-            || self.tab_drag.is_some()
-            || self.pending_drop.is_some()
+            || self.tab_input_blocked()
         {
-            return false;
+            return Err(not_ready);
         }
-        let Some(window) = self.windows.get(&id) else {
-            return false;
-        };
-        // Do not move focus away from a save dialog. Explicitly selecting a
-        // hidden member before closing makes its own confirmation visible.
-        if ax::window_id(window.element.0) != Some(id)
-            || ax::focus_is_protected(window.pid)
-            || !self.activate_tab(id)
+        let window = self.tab_activation_target(id).ok_or(not_ready)?;
+        // Activate hidden members first so their own save confirmation is
+        // visible, but never move focus away from a protected dialog.
+        let pid = window.pid;
+        if ax::focus_is_protected(pid) {
+            return Err(dialog);
+        }
+        if !self.focus_tab_window(window, id) {
+            return Err(crate::i18n::tr(
+                "La aplicación no ha aceptado activar esta ventana.",
+            ));
+        }
+        if self.tab_input_blocked() {
+            return Err(not_ready);
+        }
+        let window = &self.windows[&id];
+        if spaces::window_space(id) != Some(window.space.1)
+            || ax::window_id(window.element.0) != Some(id)
         {
-            return false;
+            return Err(not_ready);
         }
-        if !ax::request_close(self.windows[&id].element.0) {
-            self.last_error =
-                Some(crate::i18n::tr("La aplicación no ha aceptado cerrar esta ventana.").into());
-            return false;
+        if ax::focus_is_protected(pid) {
+            return Err(dialog);
         }
+        if !ax::request_close(window.element.0) {
+            return Err(crate::i18n::tr(
+                "La aplicación no ha aceptado cerrar esta ventana.",
+            ));
+        }
+        self.select_tab_model(id);
         self.cancel_window_placement(id);
         self.invalidate();
-        true
+        Ok(())
     }
 
     fn select_tab_model(&mut self, id: u32) {
@@ -2075,18 +2096,7 @@ impl Manager {
             TabAction::Float => self.float_tab(id, area),
             TabAction::MoveToGroup(target) => self.move_tab_to_group(context, target, area),
             TabAction::Place(index) => self.place_tab(context, index, area),
-            TabAction::Close => {
-                if self.close_tab(id) {
-                    return Ok(());
-                }
-                let reason = if self.last_error.is_some() {
-                    crate::i18n::tr("La aplicación no ha aceptado cerrar esta ventana.")
-                } else {
-                    crate::i18n::tr("La ventana no está lista para cerrarse; inténtalo de nuevo.")
-                };
-                self.last_error = None;
-                Err(reason)
-            }
+            TabAction::Close => self.close_tab(id),
         }
     }
 
@@ -11229,13 +11239,13 @@ mod tests {
             let before = manager.desktops[&(1, 7)].clone();
             let applied = manager.applied.clone();
             // A recognized drag must never turn into a close action.
-            assert!(!manager.close_tab(id));
+            assert!(manager.close_tab(id).is_err());
             assert!(manager.desktops[&(1, 7)] == before);
             assert_eq!(manager.applied, applied);
             manager.cancel_tab_drag();
             // The fixture's AX element identifies an application, not this
             // window. No close can be sent even when AX is authorized.
-            assert!(!manager.close_tab(id));
+            assert!(manager.close_tab(id).is_err());
             assert!(manager.desktops[&(1, 7)] == before);
             assert_eq!(manager.applied, applied);
         }

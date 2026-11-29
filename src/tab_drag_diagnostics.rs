@@ -204,11 +204,21 @@ pub(super) fn check(
 
         prepare(manager, ids, space, area, layout, animated)?;
         let dragged = button(manager, ids[0])?;
+        let (_, targets) = tab_drag_layout(&manager.desktops[&space], ids[0], area);
+        let (_, slot) = targets
+            .last()
+            .ok_or("Sin destino para separar la pestaña")?;
+        // Use the bottom part of a real slot. A global fraction can land in
+        // a gap or the stacking band on a different template or screen size.
+        let detach_at = NSPoint::new(
+            slot.origin.x + slot.size.width * 0.25,
+            slot.origin.y + slot.size.height * 0.7,
+        );
         check_tab_pan(
             manager,
             &dragged,
-            outside,
-            outside,
+            detach_at,
+            detach_at,
             TabPanDelivery::Reentrant,
             true,
             |pending| {

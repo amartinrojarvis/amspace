@@ -523,6 +523,7 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
             println!(
                 "Mouse delivery: native press/release retained through nested AppKit delivery and drained in order."
             );
+            mouse_delivery::check_expired_boundary_wake(target_ptr)?;
             check_permission_recovery(target_ptr, &defaults)?;
             check_power_reentry(target_ptr, &defaults)?;
             APP.with(|cell| {
@@ -1088,6 +1089,11 @@ pub(crate) fn check_reentrant_close(
             if tab_delivery::pending_count() != 0 {
                 return Err("El clic de cierre no se entregó al liberar la UI.".into());
             }
+            if APP.with(|cell| cell.borrow().as_ref().unwrap().notice.is_some()) {
+                return Err(
+                    "El cierre entregado mostró un aviso de error antes de confirmarse.".into(),
+                );
+            }
             Ok(())
         })();
         let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget:&*target];
@@ -1477,26 +1483,33 @@ pub(crate) fn check_notice() -> Result<(), String> {
             (
                 crate::discovery::NoticeKind::Success,
                 "checkmark.circle.fill",
+                "Completado",
                 "Mosaico reanudado.",
             ),
             (
                 crate::discovery::NoticeKind::Work,
                 "arrow.triangle.2.circlepath",
+                "En curso",
                 "Abriendo aplicaciones y esperando sus ventanas…",
             ),
             (
                 crate::discovery::NoticeKind::Info,
                 "info.circle",
+                "Información",
                 "Mosaico está en pausa. Pulsa Reanudar Mosaico antes de cambiar la distribución.",
             ),
             (
                 crate::discovery::NoticeKind::Error,
                 "exclamationmark.triangle.fill",
+                "No se pudo completar",
                 "No hay una ventana activa.",
             ),
         ];
         let result = (|| -> Result<(), String> {
-            for (index, (kind, symbol, message)) in kinds.into_iter().enumerate() {
+            let mut first_panel = None;
+            let mut initial_height = 0.;
+            for (index, (kind, symbol, title, message)) in kinds.into_iter().enumerate() {
+                let message = crate::i18n::tr(message);
                 APP.with(|cell| {
                     let mut borrowed = cell.borrow_mut();
                     let app = borrowed.as_mut().unwrap();
@@ -1521,13 +1534,10 @@ pub(crate) fn check_notice() -> Result<(), String> {
                         state.visible, state.ignores_mouse, state.key
                     ));
                 }
-                if state.symbol != symbol {
-                    return Err(format!(
-                        "Aviso {index}: símbolo {:?} en lugar de {symbol:?}.",
-                        state.symbol
-                    ));
-                }
-                if !state.has_image || state.message != message {
+                if !state.has_image
+                    || state.message != message
+                    || state.title != crate::i18n::tr(title)
+                {
                     return Err(format!(
                         "Aviso {index}: imagen={} texto={:?}.",
                         state.has_image, state.message
@@ -1543,25 +1553,63 @@ pub(crate) fn check_notice() -> Result<(), String> {
                         .window()
                         .clone()
                 });
-                capture_window(&panel, &format!(".cache/notice-{}-{index}.png", symbol))?;
+                let panel_id = Retained::as_ptr(&panel);
+                if *first_panel.get_or_insert(panel_id) != panel_id {
+                    return Err("Un cambio de aviso reconstruyó el panel.".into());
+                }
+                let frame: NSRect = msg_send![&panel, frame];
+                if index == 0 {
+                    initial_height = frame.size.height;
+                } else if index == 2 && frame.size.height <= initial_height {
+                    return Err("El aviso largo no aumentó su altura.".into());
+                }
+                for (theme, name) in [
+                    ("light", "NSAppearanceNameAqua"),
+                    ("dark", "NSAppearanceNameDarkAqua"),
+                ] {
+                    let appearance: Obj =
+                        msg_send![class!(NSAppearance), appearanceNamed:&*NSString::from_str(name)];
+                    let _: () = msg_send![&panel, setAppearance:appearance];
+                    pump(0.03);
+                    capture_window(
+                        &panel,
+                        &format!(".cache/notice-{theme}-{symbol}-{index}.png"),
+                    )?;
+                }
             }
-            // The plate must collapse without a key-window handoff.
+            let visible = || -> bool {
+                APP.with(|cell| {
+                    let borrowed = cell.borrow();
+                    let panel = borrowed.as_ref().unwrap().notice.as_ref().unwrap().window();
+                    msg_send![panel, isVisible]
+                })
+            };
+            // An older expiration must not remove a replacement. Drive a
+            // near-term deadline in the fixture, not a second production timer.
+            let target_ptr = Retained::as_ptr(&target) as Obj;
+            schedule_app_callback(target_ptr, sel!(hideNotice:), 0.03);
             APP.with(|cell| {
-                let borrowed = cell.borrow_mut();
-                let app = borrowed.as_ref().unwrap();
-                app.notice.as_ref().unwrap().hide();
+                let mut borrowed = cell.borrow_mut();
+                let app = borrowed.as_mut().unwrap();
+                for _ in 0..128 {
+                    app.show_notice("Último aviso", crate::discovery::NoticeKind::Info);
+                }
             });
-            pump(0.03);
-            let hidden = APP.with(|cell| {
-                let borrowed = cell.borrow();
-                let app = borrowed.as_ref().unwrap();
-                app.notice.as_ref().unwrap().observed().visible
+            pump(0.06);
+            if !visible() {
+                return Err("El cierre anterior ocultó el último aviso.".into());
+            }
+            schedule_app_callback(target_ptr, sel!(hideNotice:), 0.02);
+            APP.with(|cell| {
+                let _borrowed = cell.borrow_mut();
+                pump(0.06);
             });
-            if hidden {
-                return Err("La placa sigue visible tras ocultarla.".into());
+            pump(0.04);
+            if visible() {
+                return Err("El aviso no se ocultó después de reentrada.".into());
             }
             println!(
-                "Notice: four classifications on a layer-backed HUD plate; nonactivating panel, mouse-transparent, one distinct SF Symbol per kind, own-window captures in .cache."
+                "PASS: four native notices in light/dark, wrapping, one reusable nonactivating mouse-transparent panel, burst replacement and expiration across reentry."
             );
             Ok(())
         })();

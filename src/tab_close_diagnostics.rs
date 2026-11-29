@@ -14,9 +14,14 @@ const UPDATED_TITLE: &str = "AMSpace · nuevo título del fixture";
 thread_local! {
     static WINDOWS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
     static ALLOW_CLOSE: Cell<bool> = const { Cell::new(false) };
+    static DELAY_CLOSE: Cell<bool> = const { Cell::new(false) };
 }
 
 extern "C-unwind" fn should_close(_: Obj, _: Sel, _: Obj) -> Bool {
+    if DELAY_CLOSE.replace(false) {
+        // AX can give up on the reply while the target finishes the action.
+        std::thread::sleep(Duration::from_millis(420));
+    }
     if ALLOW_CLOSE.get() {
         Bool::YES
     } else {
@@ -31,6 +36,11 @@ extern "C-unwind" fn command(_: Obj, _: Sel, value: Obj) {
         let app: Obj = msg_send![class!(NSApplication), sharedApplication];
         match command.as_str() {
             "allow" => ALLOW_CLOSE.set(true),
+            "delay-close-once" => DELAY_CLOSE.set(true),
+            "disable-close" | "enable-close" => {
+                let button: Obj = msg_send![&*windows[0], standardWindowButton:0usize];
+                let _: () = msg_send![button, setEnabled:command == "enable-close"];
+            }
             "focus-last" => {
                 let _: () = msg_send![app, activateIgnoringOtherApps:true];
                 let _: () = msg_send![&**windows.last().unwrap(), makeKeyAndOrderFront:ptr::null::<AnyObject>()];
@@ -641,17 +651,27 @@ pub fn check(mode: &str) -> Result<(), String> {
     };
     let (position, size) = ax::geometry(first.0).ok_or("Sin geometría AX")?;
     let native_space = spaces::window_space(ids[0]).ok_or("Sin Space del fixture")?;
-    let (space, area) = spaces::visible_desktops()
+    let visible_areas: Vec<_> = spaces::visible_desktops()
         .into_iter()
-        .filter(|key| key.1 == native_space)
         .filter_map(|key| area(key.0).map(|area| (key, area)))
+        .collect();
+    let (space, area) = visible_areas
+        .iter()
+        .copied()
+        .filter(|(key, _)| key.1 == native_space)
         .max_by(|(_, a), (_, b)| {
             overlap(NSRect::new(position, size), *a)
                 .total_cmp(&overlap(NSRect::new(position, size), *b))
         })
         .ok_or("Sin área visible del fixture")?;
     let mut manager = Manager::default();
-    manager.active_areas.push((space, area));
+    if mode == "--check-tab-close" {
+        // The production mouse-up compares the whole current topology.
+        // The manager still owns only the fixture's windows.
+        manager.active_areas = visible_areas;
+    } else {
+        manager.active_areas.push((space, area));
+    }
     for id in &ids[..if scenes_only { 3 } else { expected }] {
         let element = ax::window_for_id(pid, *id).ok_or("Falta miembro AX")?;
         let (p, s) = ax::geometry(element.0).ok_or("Falta geometría AX")?;
@@ -857,14 +877,18 @@ pub fn check(mode: &str) -> Result<(), String> {
         manager.retire_closed_windows(&HashSet::new(), Some(&identities));
         Ok(())
     };
-    if !manager.close_tab(ids[0]) {
-        return Err("La pestaña oculta no aceptó la petición AX".into());
-    }
+    manager.close_tab(ids[0])?;
     pump(0.15);
     retire(&mut manager)?;
     if manager.windows.len() != 3 || manager.desktops[&space].groups()[0].members.len() != 3 {
         return Err("Un cierre vetado eliminó un miembro".into());
     }
+    send("disable-close", &mut input, &mut output)?;
+    let before = manager.desktops[&space].clone();
+    if manager.close_tab(ids[0]).is_ok() || manager.desktops[&space] != before {
+        return Err("Un botón de cierre deshabilitado se trató como enviado.".into());
+    }
+    send("enable-close", &mut input, &mut output)?;
     for command in ["minimize", "restore", "hide", "show"] {
         send(command, &mut input, &mut output)?;
         retire(&mut manager)?;
@@ -884,11 +908,13 @@ pub fn check(mode: &str) -> Result<(), String> {
             return Err("La prueba no cubre cierre inactivo y activo".into());
         }
         if index == 0 {
+            send("delay-close-once", &mut input, &mut output)?;
             crate::ui::diagnostics::check_reentrant_close(&mut manager, closing)?;
-        } else if !manager.close_tab(closing) {
-            return Err(format!("Cierre rechazado: {closing}"));
+        } else {
+            let context = manager.tab_context(closing)?;
+            manager.perform_tab_action(&context, TabAction::Close)?;
         }
-        pump(0.15);
+        pump(if index == 0 { 0.5 } else { 0.15 });
         if ws::ordered_in(closing) != Some(false)
             || !ax::destroyed(manager.windows[&closing].element.0)
         {

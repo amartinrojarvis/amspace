@@ -78,6 +78,10 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "No se pudo copiar. Selecciona la dirección de arriba y cópiala manualmente." => {
             "Copying failed. Select the address above and copy it manually."
         }
+        "Completado" => "Complete",
+        "En curso" => "In progress",
+        "Información" => "Information",
+        "No se pudo completar" => "Could not complete",
         _ => return None,
     })
 }

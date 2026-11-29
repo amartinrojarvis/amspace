@@ -92,6 +92,51 @@ pub(super) fn enqueue(
     }
 }
 
+/// Exercise an expired boundary after it has intercepted a due tiling turn.
+/// No global input or event monitor is needed.
+pub(super) fn check_expired_boundary_wake(target: Obj) -> Result<(), String> {
+    PENDING.with(|pending| {
+        pending.borrow_mut().push(Boundary {
+            down: true,
+            point: NSPoint::ZERO,
+            grab: None,
+            queued: Instant::now() - MAX_AGE,
+            token: Token::EMPTY,
+        });
+    });
+    let mut intercepted = false;
+    with_app(|app| {
+        app.sleeping = false;
+        app.tile_active = true;
+        crate::tile_manager::save(Retained::as_ptr(&app.defaults) as Obj, "tile.enabled", 1);
+        app.tile_manager.invalidate();
+        app.kick_tiling();
+        let armed = app.tile_clock.armed();
+        app.deliver_tiling(target, ptr::null_mut());
+        intercepted = armed && !app.tile_clock.armed();
+    });
+    drain(target, sel!(tileMouseEvent:), ptr::null_mut());
+    let mut recovered = false;
+    with_app(|app| {
+        recovered = app.tile_clock.armed();
+        app.tile_active = false;
+        app.sleeping = true;
+        app.tile_fallback_at = None;
+        app.update_tile_timer();
+        unsafe {
+            let _: () =
+                msg_send![&*app.defaults, removeObjectForKey:&*NSString::from_str("tile.enabled")];
+        }
+    });
+    if !intercepted || !recovered || pending_count() != 0 {
+        return Err("Una frontera vencida dejó trabajo de Mosaico sin despertar.".into());
+    }
+    println!(
+        "PASS: an expired mouse boundary recovered the intercepted tiling wake without delivering stale input."
+    );
+    Ok(())
+}
+
 pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
     loop {
         let mut found_app = false;
@@ -135,6 +180,10 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
                     app.show_notice(&error, crate::discovery::NoticeKind::Error);
                 }
                 motion_delivery::sync_capture(app);
+                app.update_tile_timer();
+            } else if cancel {
+                // The tiling clock yields to queued native boundaries. A
+                // discarded boundary still owns returning that turn to it.
                 app.update_tile_timer();
             }
         });

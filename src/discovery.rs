@@ -336,8 +336,7 @@ impl Feedback {
     }
 }
 
-/// Explicit classification for a user-facing notice. Every kind owns one SF Symbol
-/// and one tint, so the plate is recognisable without reading the text.
+/// Status is conveyed by text and symbol; tint is supplementary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeKind {
     /// A finished operation.
@@ -359,26 +358,59 @@ impl NoticeKind {
             Self::Error => "exclamationmark.triangle.fill",
         }
     }
-    pub(crate) fn rgb(self) -> [f64; 3] {
-        match self {
-            Self::Success => [0.40, 0.86, 0.55],
-            Self::Work => [0.62, 0.79, 1.00],
-            Self::Info => [0.86, 0.90, 1.00],
-            Self::Error => [1.00, 0.55, 0.48],
+    fn title(self) -> &'static str {
+        crate::i18n::tr(match self {
+            Self::Success => "Completado",
+            Self::Work => "En curso",
+            Self::Info => "Información",
+            Self::Error => "No se pudo completar",
+        })
+    }
+
+    unsafe fn tint(self) -> Obj {
+        unsafe {
+            match self {
+                Self::Success => msg_send![class!(NSColor), systemGreenColor],
+                Self::Work => msg_send![class!(NSColor), controlAccentColor],
+                Self::Info => msg_send![class!(NSColor), secondaryLabelColor],
+                Self::Error => msg_send![class!(NSColor), systemRedColor],
+            }
         }
     }
 }
 
-const NOTICE_WIDTH: f64 = 480.;
-const NOTICE_MARGIN: f64 = 18.;
-const NOTICE_TEXT_X: f64 = 44.;
-const NOTICE_TEXT_WIDTH: f64 = NOTICE_WIDTH - NOTICE_TEXT_X - NOTICE_MARGIN;
+const NOTICE_WIDTH: f64 = 420.;
+const NOTICE_PADDING: f64 = 16.;
+const NOTICE_ICON_SIZE: f64 = 22.;
+const NOTICE_TEXT_X: f64 = NOTICE_PADDING + NOTICE_ICON_SIZE + 12.;
+const NOTICE_TITLE_HEIGHT: f64 = 18.;
+const NOTICE_LINE_GAP: f64 = 3.;
 
-/// A layer-backed HUD plate with a per-kind symbol; never becomes key, so the
-/// focused window of the user keeps the keyboard.
+unsafe fn notice_screen() -> Obj {
+    unsafe {
+        let pointer: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+        let screens: Obj = msg_send![class!(NSScreen), screens];
+        let count: usize = msg_send![screens, count];
+        for index in 0..count {
+            let screen: Obj = msg_send![screens, objectAtIndex:index];
+            let frame: NSRect = msg_send![screen, frame];
+            if pointer.x >= frame.origin.x
+                && pointer.x < frame.origin.x + frame.size.width
+                && pointer.y >= frame.origin.y
+                && pointer.y < frame.origin.y + frame.size.height
+            {
+                return screen;
+            }
+        }
+        msg_send![class!(NSScreen), mainScreen]
+    }
+}
+
+/// A reusable AppKit popover surface. It never becomes key or receives clicks.
 pub struct Notice {
     window: Retained<AnyObject>,
     icon: Obj,
+    title: Obj,
     label: Obj,
     kind: Option<NoticeKind>,
 }
@@ -399,25 +431,30 @@ impl Notice {
             let _: () = msg_send![&window, setLevel:3isize];
             let _: () = msg_send![&window, setHidesOnDeactivate:false];
             let _: () = msg_send![&window, setCollectionBehavior:1usize | 64 | 256];
-            let root: Obj = msg_send![&window, contentView];
-            let _: () = msg_send![root, setWantsLayer:true];
-            crate::native::hud_surface(root, false, 0.95);
-            let icon = alloc_view(class!(NSImageView), rect(NOTICE_MARGIN, 41., 18., 18.));
+            let root = alloc_view(class!(NSVisualEffectView), rect(0., 0., NOTICE_WIDTH, 74.));
+            let _: () = msg_send![&root, setMaterial:6isize]; // Popover.
+            let _: () = msg_send![&root, setBlendingMode:0isize]; // Behind window.
+            let _: () = msg_send![&root, setState:1isize]; // Active, without taking focus.
+            let _: () = msg_send![&root, setWantsLayer:true];
+            let layer: Obj = msg_send![&root, layer];
+            let _: () = msg_send![layer, setCornerRadius:14f64];
+            let _: () = msg_send![layer, setCornerCurve:&*NSString::from_str("continuous")];
+            let _: () = msg_send![layer, setMasksToBounds:true];
+            let _: () = msg_send![&window, setContentView:&*root];
+            let root = Retained::as_ptr(&root) as Obj;
+            let icon = alloc_view(class!(NSImageView), NSRect::ZERO);
+            let _: () = msg_send![&icon, setAccessibilityElement:false];
             let _: () = msg_send![&icon, setImageScaling:0usize];
             let _: () = msg_send![root, addSubview:&*icon];
-            let label = wrapping_label(
-                root,
-                rect(NOTICE_TEXT_X, 16., NOTICE_TEXT_WIDTH, 42.),
-                "",
-                13.,
-            );
-            // Fixed near-white ink: the plate is always dark, so the muted
-            // system color of an inactive appearance would drop the contrast.
-            let ink = color(0.96, 0.97, 1., 1.);
+            let title = label(root, NSRect::ZERO, "", 13., 0.3, false);
+            let label = wrapping_label(root, NSRect::ZERO, "", 13.);
+            let _: () = msg_send![label, setSelectable:false];
+            let ink: Obj = msg_send![class!(NSColor), labelColor];
             let _: () = msg_send![label, setTextColor:ink];
             Self {
                 window,
                 icon: Retained::as_ptr(&icon) as Obj,
+                title,
                 label,
                 kind: None,
             }
@@ -425,43 +462,57 @@ impl Notice {
     }
 
     pub fn show(&mut self, message: &str, kind: NoticeKind) {
-        self.kind = Some(kind);
         unsafe {
-            text(self.label, message);
-            let _: () = msg_send![self.label, setPreferredMaxLayoutWidth:NOTICE_TEXT_WIDTH];
-            let intrinsic: NSSize = msg_send![self.label, intrinsicContentSize];
-            let body = intrinsic.height.clamp(18., 112.);
-            let height = body + 32.;
-            let _: () = msg_send![
-                self.label,
-                setFrame:NSRect::new(NSPoint::new(NOTICE_TEXT_X, 16.), NSSize::new(NOTICE_TEXT_WIDTH, body))
-            ];
-            let _: () = msg_send![
-                self.icon,
-                setFrame:NSRect::new(NSPoint::new(NOTICE_MARGIN, 16. + body - 18.), NSSize::new(18., 18.))
-            ];
-            let symbol = NSString::from_str(kind.symbol());
-            let description = NSString::from_str(message);
-            let image: Option<Retained<AnyObject>> = msg_send![
-                class!(NSImage),
-                imageWithSystemSymbolName:&*symbol,
-                accessibilityDescription:&*description
-            ];
-            if let Some(image) = image {
-                let _: () = msg_send![self.icon, setImage:&*image];
-            }
-            let [red, green, blue] = kind.rgb();
-            let tint = color(red, green, blue, 1.);
-            let _: () = msg_send![self.icon, setContentTintColor:tint];
-            let _: () = msg_send![&self.window, setContentSize:NSSize::new(NOTICE_WIDTH, height)];
-            let screen: Obj = msg_send![class!(NSScreen), mainScreen];
+            let screen = notice_screen();
             if screen.is_null() {
+                self.hide();
                 return;
             }
             let visible: NSRect = msg_send![screen, visibleFrame];
-            let x = visible.origin.x + (visible.size.width - NOTICE_WIDTH) / 2.;
-            let y = visible.origin.y + visible.size.height - height - 24.;
-            let _: () = msg_send![&self.window, setFrameOrigin:NSPoint::new(x, y)];
+            let width = NOTICE_WIDTH.min(visible.size.width - 2. * NOTICE_PADDING);
+            let text_width = width - NOTICE_TEXT_X - NOTICE_PADDING;
+            let height_limit = visible.size.height - 2. * NOTICE_PADDING;
+            let chrome_height = 2. * NOTICE_PADDING + NOTICE_TITLE_HEIGHT + NOTICE_LINE_GAP;
+            if text_width < 64. || height_limit < chrome_height + 18. {
+                self.hide();
+                return;
+            }
+            let first = self.kind.is_none();
+            let previous: NSRect = msg_send![&self.window, frame];
+            if self.kind != Some(kind) {
+                self.kind = Some(kind);
+                text(self.title, kind.title());
+                let symbol = NSString::from_str(kind.symbol());
+                let image: Option<Retained<AnyObject>> = msg_send![
+                    class!(NSImage),
+                    imageWithSystemSymbolName:&*symbol,
+                    accessibilityDescription:std::ptr::null::<NSString>()
+                ];
+                let _: () = msg_send![self.icon, setImage:image.as_deref()];
+                let _: () = msg_send![self.icon, setContentTintColor:kind.tint()];
+            }
+            text(self.label, message);
+            if first || width != previous.size.width {
+                let _: () = msg_send![self.label, setPreferredMaxLayoutWidth:text_width];
+            }
+            let intrinsic: NSSize = msg_send![self.label, intrinsicContentSize];
+            let body = intrinsic
+                .height
+                .ceil()
+                .clamp(18., (height_limit - chrome_height).min(130.));
+            let height = body + chrome_height;
+            let x = visible.origin.x + ((visible.size.width - width) / 2.).floor();
+            let y = visible.origin.y + visible.size.height - height - NOTICE_PADDING;
+            let frame = rect(x, y, width, height);
+            if frame != previous {
+                let _: () = msg_send![&self.window, setFrame:frame, display:false];
+            }
+            if first || frame.size != previous.size {
+                let _: () = msg_send![self.label, setFrame:rect(NOTICE_TEXT_X, NOTICE_PADDING, text_width, body)];
+                let _: () = msg_send![self.title, setFrame:rect(NOTICE_TEXT_X, NOTICE_PADDING + body + NOTICE_LINE_GAP, text_width, NOTICE_TITLE_HEIGHT)];
+                let _: () = msg_send![self.icon, setFrame:rect(NOTICE_PADDING, height - NOTICE_PADDING - NOTICE_ICON_SIZE, NOTICE_ICON_SIZE, NOTICE_ICON_SIZE)];
+                let _: () = msg_send![&self.window, invalidateShadow];
+            }
             let _: () = msg_send![&self.window, orderFrontRegardless];
         }
     }
@@ -484,8 +535,8 @@ impl Notice {
                 .as_ref()
                 .map(|value| value.to_string())
                 .unwrap_or_default();
-            // The image view keeps the exact symbol authored for this kind.
-            let symbol = self.kind.unwrap_or(NoticeKind::Info).symbol().to_string();
+            let title: *mut NSString = msg_send![self.title, stringValue];
+            let title = title.as_ref().map(ToString::to_string).unwrap_or_default();
             let key: bool = msg_send![&self.window, isKeyWindow];
             let visible: bool = msg_send![&self.window, isVisible];
             NoticeState {
@@ -493,7 +544,7 @@ impl Notice {
                 ignores_mouse,
                 has_image,
                 message,
-                symbol,
+                title,
                 key,
                 visible,
             }
@@ -507,7 +558,7 @@ pub(crate) struct NoticeState {
     pub(crate) ignores_mouse: bool,
     pub(crate) has_image: bool,
     pub(crate) message: String,
-    pub(crate) symbol: String,
+    pub(crate) title: String,
     pub(crate) key: bool,
     pub(crate) visible: bool,
 }
