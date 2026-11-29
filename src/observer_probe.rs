@@ -19,8 +19,39 @@ pub(crate) struct ObserverProbe {
 impl ObserverProbe {
     pub(crate) fn new(pid: i32) -> Option<Self> {
         NOTICES.with_borrow_mut(Vec::clear);
-        let mut observer = Process::using(pid, observed)?;
-        observer.sync(pid);
+        let running: Option<Retained<AnyObject>> = unsafe {
+            msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier:pid]
+        };
+        let mut observers = TilingObservers::default();
+        observers.owners.insert(
+            pid,
+            Owner {
+                running: running?,
+                process: None,
+                seen: 0,
+                pending: true,
+                complete: false,
+                attempt: None,
+                recovery: Recovery::default(),
+            },
+        );
+        assert_eq!(observers.install_next_using(|_| None), None);
+        assert!(!observers.has_pending());
+        let deadline = observers.retry_at()?;
+        observers.promote_retries(deadline - Duration::from_millis(1));
+        assert!(!observers.has_pending());
+        observers.promote_retries(deadline);
+        if observers.install_next_using(|id| Process::using(id, observed)) != Some(pid) {
+            return None;
+        }
+        assert!(
+            observers.retry_at().is_none(),
+            "el fixture dejó armada una recuperación AX"
+        );
+        let observer = observers.owners.remove(&pid)?.process?;
+        println!(
+            "PASS: alta AX recuperada tras una instalación fallida, sin otro evento ni plazo residual."
+        );
         Some(Self {
             pid,
             _observer: observer,

@@ -48,6 +48,7 @@ struct Process {
     handle: Owned,
     app: Owned,
     create: bool,
+    focus_pending: bool,
     windows: HashMap<u32, Watched>,
 }
 fn add(handle: Cf, element: Cf, name: &NSString, ctx: *mut c_void) -> i32 {
@@ -87,12 +88,6 @@ impl Process {
             return None;
         }
         let create = success(status);
-        let _ = add(
-            handle.0,
-            app.0,
-            ns_string!("AXFocusedWindowChanged"),
-            context(pid, 0),
-        );
         unsafe {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
         }
@@ -100,18 +95,28 @@ impl Process {
             handle,
             app,
             create,
+            focus_pending: true,
             windows: HashMap::new(),
         })
     }
-    fn sync(&mut self, pid: i32) -> bool {
+    fn sync(&mut self, pid: i32) -> Sync {
+        if self.focus_pending {
+            self.focus_pending = add(
+                self.handle.0,
+                self.app.0,
+                ns_string!("AXFocusedWindowChanged"),
+                context(pid, 0),
+            ) == TRANSPORT;
+        }
         let Some(list) = attr(self.app.0, "AXWindows") else {
-            return false;
+            return Sync::RETRY;
         };
         if unsafe { CFGetTypeID(list.0) != CFArrayGetTypeID() } {
-            return false;
+            return Sync::INCOMPLETE;
         }
         let mut complete = self.create;
         let mut authoritative = true;
+        let mut transport = false;
         for item in self.windows.values_mut() {
             item.seen = false;
         }
@@ -166,6 +171,7 @@ impl Process {
             }
             complete &= w.mask & REQUIRED == REQUIRED;
             if w.retry {
+                transport = true;
                 authoritative = false;
                 break;
             }
@@ -180,7 +186,10 @@ impl Process {
                 w.seen
             });
         }
-        complete && authoritative
+        Sync {
+            covered: complete && authoritative,
+            retry: transport || self.focus_pending,
+        }
     }
     fn remove(handle: Cf, w: &Watched) {
         for i in 0..signals().len() {
@@ -231,6 +240,49 @@ extern "C" fn changed(_: Cf, _: Cf, notice: Cf, ctx: *mut c_void) {
         crate::window_server::queue_tiling_ax(pid, (id != 0).then_some(id), !geometry);
     }
 }
+struct Sync {
+    covered: bool,
+    retry: bool,
+}
+impl Sync {
+    const INCOMPLETE: Self = Self {
+        covered: false,
+        retry: false,
+    };
+    const RETRY: Self = Self {
+        covered: false,
+        retry: true,
+    };
+}
+
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
+
+#[derive(Default)]
+struct Recovery {
+    used: usize,
+    at: Option<Instant>,
+}
+impl Recovery {
+    fn finish(&mut self, now: Instant, retry: bool) {
+        if !retry {
+            *self = Self::default();
+        } else if let Some(delay) = RETRY_DELAYS.get(self.used) {
+            self.used += 1;
+            self.at = Some(now + *delay);
+        } else {
+            self.at = None;
+        }
+    }
+
+    fn promote(&mut self, now: Instant) -> bool {
+        if self.at.is_some_and(|at| at <= now) {
+            self.at = None;
+            return true;
+        }
+        false
+    }
+}
+
 struct Owner {
     running: Retained<AnyObject>,
     process: Option<Process>,
@@ -238,6 +290,7 @@ struct Owner {
     pending: bool,
     complete: bool,
     attempt: Option<Instant>,
+    recovery: Recovery,
 }
 #[derive(Default)]
 pub(crate) struct TilingObservers {
@@ -245,12 +298,14 @@ pub(crate) struct TilingObservers {
     generation: u64,
     listed: bool,
     complete: bool,
+    retry_at: Option<Instant>,
 }
 impl TilingObservers {
     pub(crate) fn clear(&mut self) {
         self.owners.clear();
         self.listed = false;
         self.complete = false;
+        self.retry_at = None;
     }
     pub(crate) fn covered(&self) -> bool {
         self.complete
@@ -258,9 +313,24 @@ impl TilingObservers {
     pub(crate) fn has_pending(&self) -> bool {
         self.owners.values().any(|p| p.pending)
     }
+    pub(crate) fn retry_at(&self) -> Option<Instant> {
+        self.retry_at
+    }
+    pub(crate) fn promote_retries(&mut self, now: Instant) {
+        for owner in self.owners.values_mut() {
+            owner.pending |= owner.recovery.promote(now);
+        }
+        self.update_retry_at();
+    }
     pub(crate) fn window_change(&mut self, pid: i32) {
         if let Some(owner) = self.owners.get_mut(&pid) {
+            if owner.pending || owner.recovery.at.is_some() {
+                return;
+            }
             owner.pending = true;
+            if owner.process.is_some() {
+                owner.recovery = Recovery::default();
+            }
             self.complete = false;
         }
     }
@@ -291,11 +361,14 @@ impl TilingObservers {
                     if same {
                         owner.seen = self.generation;
                         if !owner.complete
+                            && !owner.pending
+                            && owner.recovery.at.is_none()
                             && owner
                                 .attempt
                                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
                         {
                             owner.pending = true;
+                            owner.recovery = Recovery::default();
                         }
                         continue;
                     }
@@ -313,6 +386,7 @@ impl TilingObservers {
                         pending: true,
                         complete: false,
                         attempt: None,
+                        recovery: Recovery::default(),
                     },
                 );
             }
@@ -320,21 +394,39 @@ impl TilingObservers {
                 self.owners.retain(|_, o| o.seen == self.generation);
             }
             self.coverage();
+            self.update_retry_at();
         }
     }
     pub(crate) fn install_next(&mut self) -> Option<i32> {
+        self.install_next_using(Process::new)
+    }
+
+    fn install_next_using(&mut self, install: impl FnOnce(i32) -> Option<Process>) -> Option<i32> {
         let (&pid, owner) = self.owners.iter_mut().find(|(_, o)| o.pending)?;
+        if unsafe { msg_send![&owner.running, isTerminated] } {
+            self.owners.remove(&pid);
+            self.coverage();
+            self.update_retry_at();
+            return None;
+        }
         owner.pending = false;
+        owner.recovery.at = None;
         owner.attempt = Some(Instant::now());
         let installing = owner.process.is_none();
         if owner.process.is_none() {
-            owner.process = Process::new(pid);
+            owner.process = install(pid);
         }
         let before = owner.complete;
-        owner.complete = owner.process.as_mut().is_some_and(|p| p.sync(pid));
+        let result = owner.process.as_mut().map_or(Sync::RETRY, |p| p.sync(pid));
+        owner.complete = result.covered;
+        owner.recovery.finish(Instant::now(), result.retry);
         let reconcile = (installing && owner.process.is_some()) || (!before && owner.complete);
         self.coverage();
+        self.update_retry_at();
         reconcile.then_some(pid)
+    }
+    fn update_retry_at(&mut self) {
+        self.retry_at = self.owners.values().filter_map(|o| o.recovery.at).min();
     }
     fn coverage(&mut self) {
         self.complete = self.listed && self.owners.values().all(|o| o.complete && !o.pending);
@@ -346,3 +438,37 @@ impl TilingObservers {
 #[path = "observer_probe.rs"]
 mod probe;
 pub(crate) use probe::ObserverProbe;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_observer_failure_retries_then_disarms_on_recovery() {
+        let start = Instant::now();
+        let mut retry = Recovery::default();
+        retry.finish(start, true);
+        assert!(!retry.promote(start));
+        assert!(retry.promote(start + Duration::from_secs(1)));
+        assert!(!retry.promote(start + Duration::from_secs(1)));
+        retry.finish(start + Duration::from_secs(1), false);
+        assert!(retry.at.is_none());
+        retry.finish(start + Duration::from_secs(3), true);
+        assert_eq!(retry.at, Some(start + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn a_persistently_failed_or_unsupported_observer_does_not_poll() {
+        let start = Instant::now();
+        let mut retry = Recovery::default();
+        retry.finish(start, true);
+        assert!(retry.promote(start + Duration::from_secs(1)));
+        retry.finish(start + Duration::from_secs(1), true);
+        assert!(!retry.promote(start + Duration::from_secs(2)));
+        assert!(retry.promote(start + Duration::from_secs(3)));
+        retry.finish(start + Duration::from_secs(3), true);
+        assert!(retry.at.is_none());
+        retry.finish(start, false);
+        assert!(retry.at.is_none());
+    }
+}

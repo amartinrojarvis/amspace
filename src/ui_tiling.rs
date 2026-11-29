@@ -272,10 +272,23 @@ impl App {
             .tile_manager
             .next_wake(now, self.tile_motion.is_some())
             .map(|delay| now + delay);
-        match work.into_iter().chain(self.tile_fallback_at).min() {
+        let observer = self
+            .tile_observers
+            .retry_at()
+            .filter(|_| !self.gesture_owns_tiling_turn());
+        match work
+            .into_iter()
+            .chain(self.tile_fallback_at)
+            .chain(observer)
+            .min()
+        {
             Some(at) => self.tile_clock.at(target, at, now),
             None => self.tile_clock.clear(target),
         }
+    }
+    fn gesture_owns_tiling_turn(&self) -> bool {
+        self.tile_manager.gesture_captured()
+            && (self.tile_motion.is_some() || !self.tile_manager.native_pointer_captured())
     }
     pub(super) fn deliver_tiling(&mut self, target: Obj, timer: Obj) {
         let now = Instant::now();
@@ -291,9 +304,7 @@ impl App {
             // down and up, even if an old verification deadline fired here.
             return;
         }
-        if self.tile_manager.gesture_captured()
-            && (self.tile_motion.is_some() || !self.tile_manager.native_pointer_captured())
-        {
+        if self.gesture_owns_tiling_turn() {
             self.tile_manager.capture_watchdog(now);
             motion_delivery::sync_capture(self);
             // Defer degraded inventory until the native gesture has returned;
@@ -307,6 +318,19 @@ impl App {
         if self.tile_manager.drain_direct() {
             self.update_tile_timer();
             return;
+        }
+        if self.tile_observers.retry_at().is_some_and(|at| at <= now) {
+            self.tile_observers.promote_retries(now);
+            self.schedule_tile_observer();
+            if self.tile_fallback_at.is_none_or(|at| at > now)
+                && self
+                    .tile_manager
+                    .next_wake(now, self.tile_motion.is_some())
+                    .is_none()
+            {
+                self.update_tile_timer();
+                return;
+            }
         }
         if self.tile_fallback_at.is_some_and(|due| due <= now) {
             trace::count(Counter::Fallback);
