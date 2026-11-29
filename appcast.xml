@@ -1,20 +1,22 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.0</title><pubDate>Sun, 29 Nov 2026 17:44:23 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.0 — Respuesta del mosaico por eventos.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.1</title><pubDate>Sun, 29 Nov 2026 18:01:55 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.1 — Corrección del mosaico y Finder.
 
-- El mosaico atiende cambios de ventanas incluso con Borde apagado. Los atajos no dependen del movimiento del puntero. Al soltar un borde no se vuelve a animar el gesto que acabas de hacer.
-- «Ajustar vecinas durante el arrastre», desactivado de fábrica, es independiente de la guía. macOS conserva el control de la ventana agarrada. Se respeta Reducir movimiento sin sobrescribir las preferencias.
+- Las carpetas normales de Finder vuelven a entrar en el mosaico. El escritorio y los paneles auxiliares de Finder no ocupan huecos.
+- Si una app abre varias ventanas a la vez, admitir una no cancela la comprobación pendiente de sus hermanas.
+- El atajo flotante/mosaico indica si la ventana activa no está gestionada o no cabe, en vez de esperar otro evento para mostrar el aviso.
 
 English
 
-- Tiling responds to window changes even with the border disabled. Shortcuts do not depend on pointer motion. Releasing a resize does not replay the gesture as a second animation.
-- “Adjust neighboring windows while dragging” is independent of the guide and off by default. macOS retains control of the grabbed window. Reduce Motion does not overwrite your animation preference.
+- Finder folder windows tile again without treating the desktop or utility panels as tiles.
+- When an app opens several windows at once, admitting one no longer cancels a pending check for another.
+- The floating/tiling shortcut now reports an unmanaged active window or a layout that cannot fit it, without waiting for another event.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 La validación física de latencia y consumo sigue pendiente / Physical latency and energy validation is still pending.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.0/AMSpace-universal.zip" length="3553356" type="application/octet-stream" sparkle:version="108" sparkle:shortVersionString="0.10.0" sparkle:edSignature="C+dQ7Degpboo4vQNxHLQp6QUJJEL1MUpvK8qtlvRQf2ulRHk8SvM0wtXXicfe1Tew+2TblOH+TyFQ51u5nJRAQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: JhKYOXOPX/YpWh274IGoO6jfW79ZojoNY0NpAI6QTNDWXTk0GjMGim0VDYUfPAsa1tAz5nmo6qNUzTMg8t/TDw==
-length: 2319
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.1/AMSpace-universal.zip" length="3554207" type="application/octet-stream" sparkle:version="109" sparkle:shortVersionString="0.10.1" sparkle:edSignature="Zaz02HceuciWGvr+Je4gDShhRKjH1pcVPS9TrmCENqd7QciPu9VnKuTE/zOBUtpWHIwS+tpAbr+DnxEsLnCmAg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: OjyK+soX2oHWcscgTnigqJIUmM/0DabS8JdW1l0eK4tpXvECiMZJwlLJa8imrzdlT0RspQgdl5FsuMSaeLH1Bw==
+length: 2251
 -->
