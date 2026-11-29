@@ -1,22 +1,18 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.2</title><pubDate>Sun, 29 Nov 2026 18:34:10 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.2 — Cierre de pestañas, avisos nativos y robustez.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.3</title><pubDate>Sun, 29 Nov 2026 19:11:08 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.3 — Recuperación de avisos de Accesibilidad.
 
-- Cerrar una pestaña ya no muestra un rechazo cuando macOS devuelve una respuesta ambigua y la ventana se cierra después. Guardar o cancelar sigue en manos de la aplicación.
-- Los avisos usan tarjetas AppKit redondeadas, con icono y título, texto que se ajusta y aspecto claro u oscuro. No bloquean el ratón ni el teclado.
-- Si una pulsación de ratón caduca durante una llamada de Accesibilidad, Mosaico retoma su trabajo pendiente sin repetir el gesto.
+- Si macOS interrumpe temporalmente el alta de un observador de ventanas, Mosaico vuelve a intentarlo sin esperar un cambio de escritorio ni añadir sondeo permanente. Esto restaura la recepción de avisos de las apps afectadas.
 
 English
 
-- Closing a tab no longer reports a refusal when the Accessibility reply is ambiguous and the window closes afterward. Saving and cancelling remain with the owning app.
-- Feedback uses rounded AppKit cards with an icon, heading, wrapping text and light or dark appearance. The cards never take pointer or keyboard focus.
-- When queued pointer input expires during an Accessibility call, Tiling resumes its pending work without replaying the gesture.
+- Tiling retries a window observer when macOS temporarily interrupts its Accessibility registration. This restores notifications for affected apps without waiting for a desktop change or adding permanent polling.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 La validación física de latencia y consumo sigue pendiente / Physical latency and energy validation is still pending.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.2/AMSpace-universal.zip" length="3563845" type="application/octet-stream" sparkle:version="110" sparkle:shortVersionString="0.10.2" sparkle:edSignature="QgoCI5OBlqR8qrAxO5fp+87VH877LA1kKv/zoSiLybiG+i982Z1xeCx6xq+NYxZrIn2WaZpVgUW8fUF8tLozCg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: vDeHbR5DY0rKa+PP/TetY9aAxWskEnJW2jViOSESK//Ss7RiGOdOYawsqEn18sSGnNEBrdr8vCDQP9R/N1QKAg==
-length: 2457
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.3/AMSpace-universal.zip" length="3568155" type="application/octet-stream" sparkle:version="111" sparkle:shortVersionString="0.10.3" sparkle:edSignature="B0aRyt86R/sRKAbXTeOYmuOo7S4F7kLIMCH7PIXpcok06+hcsirZ42RPDqCAmUq0liOI9YqTGSsj8WZnpj9sBw=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: WooQIUd9WvhF6vzlT111Hn9B6a+TnlJuOK+FcClVCA5dan3mDoPWzPvW4kNpAcYICpGFIn7vhUz5TV+8bAExAQ==
+length: 1982
 -->

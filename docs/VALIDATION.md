@@ -1,3 +1,11 @@
+## 0.10.3/build 111 — Recuperación de observadores AX
+
+- [#1](https://github.com/amartinrojarvis/amspace/issues/1): tras un fallo transitorio de alta, cada propietario puede reintentar dos veces sin otro evento de ciclo de vida. Un plazo de observador comparte el reloj de una sola ejecución de Mosaico. Las pruebas de estado pasan la recuperación, el agotamiento del presupuesto y la ausencia de un plazo residual.
+- En el árbol aislado de `78c98eea97`, `./scripts/check.sh` aprobó 324 pruebas (diez ignoradas), formato, Clippy y plist. Pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46299117189) y se generó el bundle universal arm64/x86_64.
+- Pasaron los 13 diagnósticos nativos y la comprobación de preferencias intactas en macOS 27.2.1 arm64. El diagnóstico AX fuerza un alta fallida, adelanta el plazo de prueba y registra un observador real sin otro evento de ciclo de vida; recibió alta, título, tamaño, minimización y restauración, sin un plazo residual. El escenario de apilado espera que AX publique los PID/ID de sus fixtures antes de comprobar orden, marcos y foco.
+- Las cinco descargas de [v0.10.3](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.3) coincidieron con los originales firmados. El ZIP inmutable (`c0b84980d5`) y el DMG pasaron la firma Ed25519. El instalador público conservó la disposición y contenía el build 111 exacto, con firma ad hoc válida.
+- La prueba no certifica la cobertura AX de todos los proveedores, el consumo total ni la ejecución en un Mac Intel. No sustituyó la instalación en uso.
+
 ## 0.10.2/build 110 — Cierre, avisos y robustez
 
 - `./scripts/check.sh` sobre las fuentes de la candidata: 322 pruebas aprobadas, diez ignoradas, formato, Clippy y plist correctos. El bundle universal tiene ejecutables arm64 y x86_64 y firma ad hoc.
