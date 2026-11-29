@@ -1,3 +1,9 @@
+## 0.10.1/build 109 — Alta de ventanas de Finder
+
+- En macOS 27.2.1 arm64, WindowServer veía la carpeta de Finder en el Space correcto y AX la declaraba apta. Su `AXWindows` también devolvía `AXDesktop` sin ID nativo; la 0.10.0 descartaba el inventario entero y el atajo no encontraba la carpeta. El filtro ahora omite únicamente la superficie de escritorio confirmada.
+- La regresión de solo lectura pasó con la carpeta afectada: el inventario de producción conservó su ID y su elegibilidad en presencia de `AXDesktop`. Repetir con Accesibilidad y una carpeta de prueba visible: `AMSPACE_FINDER_PID=<pid> AMSPACE_FINDER_WINDOW=<id> cargo test --locked finder_desktop_does_not_hide_real_folder_windows -- --ignored --nocapture` (sustituir ambos marcadores por números). No mueve ventanas ni modifica preferencias.
+- La revisión también encontró que una ventana recién admitida cancelaba los reintentos de todas sus hermanas y que el atajo flotante/mosaico podía aplazar indefinidamente un aviso si no quedaba trabajo pendiente. El alta ahora cancela por identidad y el aviso se muestra al procesar el atajo.
+
 ## 0.10.0/build 108 — Canal estable
 
 El build 108 conserva el código de la candidata build 107; solo cambian el número de build y las notas. Se distribuye por el canal habitual por decisión del mantenedor. Esta decisión no certifica que se hayan superado las puertas de latencia física o consumo del [PRD](PRD_0.10.md).

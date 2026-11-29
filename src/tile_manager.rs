@@ -3588,36 +3588,34 @@ impl Manager {
         self.membership_grace.since.remove(&id);
         self.invalidate();
     }
-    pub fn toggle_float(&mut self, defaults: Obj) {
+    pub fn toggle_float(&mut self, defaults: Obj) -> Result<(), &'static str> {
         if self.presentation_blocks_input() {
-            return;
+            return Err(crate::i18n::tr(
+                "Mosaico está en pausa o el Escritorio está activo.",
+            ));
         }
         unsafe {
             let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
             let app: Obj = msg_send![workspace, frontmostApplication];
             let pid: i32 = msg_send![app, processIdentifier];
-            let Some(id) = ax::focused_id(pid) else {
-                return;
-            };
-            let Some(w) = self.windows.get(&id) else {
-                return;
-            };
-            if w.pid != pid || pref(defaults, &format!("tile.off.{}", w.space.1)) != 0 {
-                return;
-            }
-            let Some(current) = area(w.space.0) else {
-                return;
-            };
-            let Some((position, size)) = ax::geometry(w.element.0) else {
-                return;
-            };
+            let id = ax::focused_id(pid).ok_or(crate::i18n::tr("No hay una ventana activa."))?;
+            let w = self
+                .windows
+                .get(&id)
+                .filter(|w| w.pid == pid && pref(defaults, &format!("tile.off.{}", w.space.1)) == 0)
+                .ok_or(crate::i18n::tr(
+                    "Esa ventana no está gestionada por Mosaico.",
+                ))?;
+            let current =
+                area(w.space.0).ok_or(crate::i18n::tr("La pantalla no está disponible."))?;
+            let (position, size) = ax::geometry(w.element.0).ok_or(crate::i18n::tr(
+                "No se pudo leer la geometría de la ventana.",
+            ))?;
             let from = NSRect::new(position, size);
             if !self.floating.contains(&id) {
                 ax::raise(w.element.0);
             }
-            if let Err(error) = self.toggle_float_window(id, from, current) {
-                self.interaction_error = Some(error.into());
-            }
+            self.toggle_float_window(id, from, current)
         }
     }
 
@@ -5402,7 +5400,7 @@ impl Manager {
             || self.last_scan.is_none()
             || settling
             || !place_windows;
-        self.events.changes(&candidates);
+        self.events.changes(&candidates, Instant::now());
         self.events.inventory = false;
         self.events.full = false;
         if !full {
@@ -5561,6 +5559,7 @@ impl Manager {
                 continue;
             };
             self.apply_desktop_float(pid, id);
+            self.events.admitted(pid, id);
             if let std::collections::hash_map::Entry::Vacant(entry) = self.windows.entry(id) {
                 if !self.floating.contains(&id) && crate::tile_rules::floats(defaults, pid) {
                     self.floating.insert(id);
@@ -5573,7 +5572,6 @@ impl Manager {
                     element: element.clone(),
                 });
                 self.dirty = true;
-                self.events.admitted(pid);
                 crate::interaction_trace::mark(crate::interaction_trace::Stage::Eligible);
             }
             let w = self.windows.get_mut(&id).unwrap();

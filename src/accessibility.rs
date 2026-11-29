@@ -316,6 +316,24 @@ pub fn window_for_id(pid: i32, id: u32) -> Option<Owned> {
     }
     None
 }
+
+/// AXWindows includes Finder's desktop surface, which has no WindowServer ID.
+/// Skip only a positively identified desktop; any other missing ID leaves the
+/// snapshot incomplete rather than silently making a real window disappear.
+fn inventory_window_id(window: Cf) -> Result<Option<u32>, ()> {
+    if !bounded_window(window) {
+        return Err(());
+    }
+    if let Some(id) = window_id(window) {
+        return Ok(Some(id));
+    }
+    if attr(window, "AXSubrole").is_some_and(|role| equals_text(role.0, "AXDesktop")) {
+        Ok(None)
+    } else {
+        Err(())
+    }
+}
+
 /// One per-process snapshot for a reconciliation pass. A failed read is not an
 /// empty application; callers cache that failure only until the next pass.
 pub fn application_windows(pid: i32) -> Option<std::collections::HashMap<u32, Owned>> {
@@ -323,14 +341,13 @@ pub fn application_windows(pid: i32) -> Option<std::collections::HashMap<u32, Ow
     if unsafe { CFGetTypeID(windows.0) != CFArrayGetTypeID() } {
         return None;
     }
-    array(windows.0)
-        .map(|window| {
-            if !bounded_window(window) {
-                return None;
-            }
-            Some((window_id(window)?, Owned::new(unsafe { CFRetain(window) })?))
-        })
-        .collect()
+    let mut identified = std::collections::HashMap::new();
+    for window in array(windows.0) {
+        if let Some(id) = inventory_window_id(window).ok()? {
+            identified.insert(id, Owned::new(unsafe { CFRetain(window) })?);
+        }
+    }
+    Some(identified)
 }
 /// The AXTabGroup element identifies the native tabbed window across selected
 /// NSWindow IDs. Retain that identity; tab buttons and titles are not stable.
@@ -1124,6 +1141,37 @@ mod placement_tests {
             }
         });
     }
+    #[test]
+    #[ignore = "read-only Finder inventory; requires AX and a visible disposable Finder folder"]
+    fn finder_desktop_does_not_hide_real_folder_windows() {
+        objc2::rc::autoreleasepool(|_| {
+            assert!(trusted(), "Accessibility is required");
+            let pid = std::env::var("AMSPACE_FINDER_PID")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let folder = std::env::var("AMSPACE_FINDER_WINDOW")
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert_eq!(
+                crate::tile_rules::application_id(pid).as_deref(),
+                Some("com.apple.finder")
+            );
+            let app = application(pid).unwrap();
+            let rows = attr(app.0, "AXWindows").unwrap();
+            assert!(array(rows.0).any(|w| {
+                window_id(w).is_none()
+                    && attr(w, "AXSubrole").is_some_and(|role| equals_text(role.0, "AXDesktop"))
+            }));
+            let windows = application_windows(pid).expect("Finder inventory must remain valid");
+            let window = windows
+                .get(&folder)
+                .expect("Folder must remain in inventory");
+            assert!(tileable(window.0));
+        });
+    }
+
     #[test]
     #[ignore = "read-only AX benchmark; set AMSPACE_BENCH_PID to a process with a stable window"]
     fn benchmark_window_geometry() {

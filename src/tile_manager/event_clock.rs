@@ -2,6 +2,13 @@
 use super::*;
 const FALLBACK: Duration = Duration::from_millis(500);
 const FRAME: Duration = Duration::from_nanos(16_666_667);
+
+struct Admission {
+    at: Instant,
+    expires: Instant,
+    remaining: u8,
+}
+
 #[derive(Default)]
 pub(super) struct Work {
     pub(super) reduced: bool,
@@ -12,10 +19,10 @@ pub(super) struct Work {
     pub(super) grace_at: Option<Instant>,
     epoch: u64,
     rows: HashMap<u32, (i32, NSRect, u64)>,
-    admissions: HashMap<i32, (Instant, Instant, u8)>,
+    admissions: HashMap<(i32, Option<u32>), Admission>,
 }
 impl Work {
-    pub(super) fn changes(&mut self, rows: &[(i32, u32, NSRect)]) {
+    pub(super) fn changes(&mut self, rows: &[(i32, u32, NSRect)], now: Instant) {
         self.epoch = self.epoch.wrapping_add(1);
         let generation = self.epoch;
         for &(pid, id, frame) in rows {
@@ -24,48 +31,55 @@ impl Work {
                 Some((old, _, _)) => {
                     self.owners.insert(old);
                     self.owners.insert(pid);
+                    if old != pid {
+                        self.admitted(old, id);
+                        self.admit_later(pid, Some(id), now);
+                    }
                 }
                 None => {
                     self.owners.insert(pid);
-                    self.admit_later(pid, Instant::now());
+                    self.admit_later(pid, Some(id), now);
                 }
             }
         }
-        self.rows.retain(|_, (old, _, seen)| {
+        let admissions = &mut self.admissions;
+        self.rows.retain(|&id, (old, _, seen)| {
             if *seen == generation {
                 true
             } else {
                 self.owners.insert(*old);
+                admissions.remove(&(*old, Some(id)));
                 false
             }
         });
     }
-    pub(super) fn admit_later(&mut self, pid: i32, now: Instant) {
+    pub(super) fn admit_later(&mut self, pid: i32, id: Option<u32>, now: Instant) {
         if self.admissions.len() < 32 {
-            self.admissions.entry(pid).or_insert((
-                now + Duration::from_millis(80),
-                now + FALLBACK,
-                2,
-            ));
+            self.admissions.entry((pid, id)).or_insert(Admission {
+                at: now + Duration::from_millis(80),
+                expires: now + FALLBACK,
+                remaining: 2,
+            });
         }
     }
-    pub(super) fn admitted(&mut self, pid: i32) {
-        self.admissions.remove(&pid);
+    pub(super) fn admitted(&mut self, pid: i32, id: u32) {
+        // An AX sibling can arrive before this one, even in the same scan.
+        self.admissions.remove(&(pid, Some(id)));
     }
     pub(super) fn due(&mut self, now: Instant) {
-        self.admissions.retain(|&pid, (at, expires, left)| {
-            if now >= *expires {
+        self.admissions.retain(|&(pid, _), entry| {
+            if now >= entry.expires {
                 return false;
             }
-            if now >= *at {
+            if now >= entry.at {
                 self.inventory = true;
                 if pid > 0 {
                     self.owners.insert(pid);
                 }
-                *left -= 1;
-                *at = now + Duration::from_millis(180);
+                entry.remaining -= 1;
+                entry.at = now + Duration::from_millis(180);
             }
-            *left != 0
+            entry.remaining != 0
         });
     }
     pub(super) fn reset_pending(&mut self) {
@@ -168,7 +182,7 @@ impl Manager {
                 self.events
                     .admissions
                     .values()
-                    .map(|(at, expires, _)| (*at).min(*expires)),
+                    .map(|entry| entry.at.min(entry.expires)),
             )
             .chain(
                 self.space_settle
@@ -240,7 +254,7 @@ impl Manager {
         }
         if lifecycle && id.is_none() {
             self.events
-                .admit_later(owner.unwrap_or_default(), Instant::now());
+                .admit_later(owner.unwrap_or_default(), None, Instant::now());
         }
         !self.gesture_captured()
     }
@@ -264,15 +278,38 @@ mod tests {
     #[test]
     fn unchanged_snapshot_stays_quiet_and_reused_id_invalidates_both_owners() {
         let mut work = Work::default();
+        let now = Instant::now();
         let frame = rect(0., 0., 800., 500.);
-        work.changes(&[(101, 9, frame)]);
+        work.changes(&[(101, 9, frame)], now);
         work.owners.clear();
-        work.changes(&[(101, 9, frame)]);
+        work.changes(&[(101, 9, frame)], now);
         assert!(work.owners.is_empty());
-        work.changes(&[(102, 9, frame)]);
+        work.changes(&[(102, 9, frame)], now);
         assert_eq!(work.owners, HashSet::from([101, 102]));
         work.owners.clear();
-        work.changes(&[]);
+        work.changes(&[], now);
         assert_eq!(work.owners, HashSet::from([102]));
+    }
+
+    #[test]
+    fn a_ready_sibling_does_not_cancel_the_delayed_windows_retry() {
+        let mut work = Work::default();
+        let now = Instant::now();
+        let frame = rect(0., 0., 800., 500.);
+        // WindowServer already lists both windows; only the first is in AX yet.
+        work.changes(&[(101, 9, frame), (101, 10, frame)], now);
+        work.admitted(101, 9);
+        work.owners.clear();
+
+        work.due(now + Duration::from_millis(80));
+        assert!(work.inventory);
+        assert_eq!(work.owners, HashSet::from([101]));
+
+        // Once AX identifies the second, a settled desktop stays quiet.
+        work.admitted(101, 10);
+        work.owners.clear();
+        work.inventory = false;
+        work.due(now + Duration::from_millis(260));
+        assert!(!work.inventory);
     }
 }

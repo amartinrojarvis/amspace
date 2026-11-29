@@ -2012,9 +2012,15 @@ impl App {
             }
             Action::Float => {
                 if !self.tiling_paused && self.switching.is_none() && self.layout_picker.is_none() {
-                    self.tile_manager
-                        .toggle_float(Retained::as_ptr(&self.defaults) as Obj);
-                    self.update_tile_timer();
+                    match self
+                        .tile_manager
+                        .toggle_float(Retained::as_ptr(&self.defaults) as Obj)
+                    {
+                        Ok(()) => self.update_tile_timer(),
+                        Err(reason) => {
+                            self.show_notice(reason, crate::discovery::NoticeKind::Error)
+                        }
+                    }
                 }
             }
             Action::Layouts => self.toggle_picker(),

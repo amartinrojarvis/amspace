@@ -116,13 +116,13 @@ impl Process {
             item.seen = false;
         }
         for raw in array(list.0) {
-            if !bounded_window(raw) {
-                authoritative = false;
-                continue;
-            }
-            let Some(id) = window_id(raw) else {
-                authoritative = false;
-                continue;
+            let id = match inventory_window_id(raw) {
+                Ok(Some(id)) => id,
+                Ok(None) => continue,
+                Err(()) => {
+                    authoritative = false;
+                    continue;
+                }
             };
             if self
                 .windows
