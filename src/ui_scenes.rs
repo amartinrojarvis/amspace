@@ -1166,6 +1166,14 @@ pub(crate) fn check_scene_fixture(
             std::mem::swap(&mut app.tile_manager, &mut manager);
             APP.with(|cell| *cell.borrow_mut() = Some(app));
             let _: () = msg_send![&card, performClick:ptr::null::<AnyObject>()];
+            // The native card queues the command in common run-loop modes.
+            // Keep the real App alive until that turn, just as in production.
+            let deadline = Instant::now() + Duration::from_millis(350);
+            while APP.with_borrow(|app| app.as_ref().is_some_and(|a| a.layout_picker.is_some()))
+                && Instant::now() < deadline
+            {
+                super::diagnostics::pump(0.005);
+            }
             let mut app = APP.with(|cell| cell.borrow_mut().take()).unwrap();
             std::mem::swap(&mut app.tile_manager, &mut manager);
             let visible: bool = msg_send![&gallery, isVisible];
