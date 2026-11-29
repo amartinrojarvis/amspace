@@ -4,6 +4,7 @@
 - En el árbol aislado de `78c98eea97`, `./scripts/check.sh` aprobó 324 pruebas (diez ignoradas), formato, Clippy y plist. Pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46299117189) y se generó el bundle universal arm64/x86_64.
 - Pasaron los 13 diagnósticos nativos y la comprobación de preferencias intactas en macOS 27.2.1 arm64. El diagnóstico AX fuerza un alta fallida, adelanta el plazo de prueba y registra un observador real sin otro evento de ciclo de vida; recibió alta, título, tamaño, minimización y restauración, sin un plazo residual. El escenario de apilado espera que AX publique los PID/ID de sus fixtures antes de comprobar orden, marcos y foco.
 - Las cinco descargas de [v0.10.3](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.3) coincidieron con los originales firmados. El ZIP inmutable (`c0b84980d5`) y el DMG pasaron la firma Ed25519. El instalador público conservó la disposición y contenía el build 111 exacto, con firma ad hoc válida.
+- El catálogo `60a5751d3f` devolvió 0.10.3, build 111, con la firma Ed25519 intacta en la URL de Sparkle, tanto sin compresión como con las cabeceras de AMSpace 0.10.2. No se instaló sobre el cliente en uso.
 - La prueba no certifica la cobertura AX de todos los proveedores, el consumo total ni la ejecución en un Mac Intel. No sustituyó la instalación en uso.
 
 ## 0.10.2/build 110 — Cierre, avisos y robustez
