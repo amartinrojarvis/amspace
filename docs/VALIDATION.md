@@ -2,6 +2,9 @@
 
 El build 108 conserva el código de la candidata build 107; solo cambian el número de build y las notas. Se distribuye por el canal habitual por decisión del mantenedor. Esta decisión no certifica que se hayan superado las puertas de latencia física o consumo del [PRD](PRD_0.10.md).
 
+- El commit `9044b43181` pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46291139694). En el árbol limpio: 319 pruebas aprobadas, nueve ignoradas y bundle universal.
+- Las cinco descargas de [v0.10.0](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.0) coincidieron con los archivos locales. El ZIP inmutable de `updates` (`f80cbb75e7`) coincidió con el ZIP público y pasó la verificación Ed25519. El DMG público se montó en solo lectura: disposición de Finder, fondo, guía y enlace a Aplicaciones presentes; firma ad hoc válida y ejecutable idéntico al empaquetado. No se sustituyó la app instalada ni se probó el reinicio tras actualizar.
+
 ## 0.10.0/build 107 — Candidata de instalación manual
 
 **Referencia medida en esta sesión:** macOS 27.2.1 (26B131), MacBookPro18,4 arm64; `NSScreen.maximumFramesPerSecond` de la pantalla principal informó 60. El ejecutable instalado coincide con el del ZIP inmutable de 0.9.51, SHA-256 del ejecutable `f0e054716bbfdedc975b6ec3ff15fa6554774b25089ae270a4624c1b9fd18cf4`. No se sustituyó la instalación ni se restableció TCC.

@@ -1,19 +1,20 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.9.51</title><pubDate>Sat, 28 Nov 2026 08:24:04 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.9.51 — Ventanas flotantes y pestañas.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.0</title><pubDate>Sun, 29 Nov 2026 17:44:23 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.0 — Respuesta del mosaico por eventos.
 
-- Las ventanas flotantes en primer plano cubren las pestañas del mosaico, también al volver a un escritorio. La tira ya no intercepta los clics en la parte cubierta.
-- Puedes enviar una ventana flotante a otro escritorio de la misma pantalla, aunque sea de tamaño fijo. Conserva su posición y tamaño sin ocupar una celda en el destino.
+- El mosaico atiende cambios de ventanas incluso con Borde apagado. Los atajos no dependen del movimiento del puntero. Al soltar un borde no se vuelve a animar el gesto que acabas de hacer.
+- «Ajustar vecinas durante el arrastre», desactivado de fábrica, es independiente de la guía. macOS conserva el control de la ventana agarrada. Se respeta Reducir movimiento sin sobrescribir las preferencias.
 
 English
 
-- Floating windows in front cover tiling tabs, including when returning to a desktop. The tab strip no longer intercepts clicks in the covered area.
-- You can send a floating window to another desktop on the same display, even if it cannot be resized. It keeps its position and size without taking a tiling slot at the destination.
+- Tiling responds to window changes even with the border disabled. Shortcuts do not depend on pointer motion. Releasing a resize does not replay the gesture as a second animation.
+- “Adjust neighboring windows while dragging” is independent of the guide and off by default. macOS retains control of the grabbed window. Reduce Motion does not overwrite your animation preference.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
+La validación física de latencia y consumo sigue pendiente / Physical latency and energy validation is still pending.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.9.51/AMSpace-universal.zip" length="3427525" type="application/octet-stream" sparkle:version="106" sparkle:shortVersionString="0.9.51" sparkle:edSignature="1okPXRX8lyZ0tBQeCPP0EBUJXzs4ly8UEQFX/U+LNmDFzwWfo/c/CoP3o3ZV8oYVcJ0a2A4z41Dv7uaBhL3gDQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: nE00rA7i+xhRKXJKOEFSl+Qx2ODoME3a9ksTlcjD5j5HIfd1HjCKvj4oqN1IssYFxlW6daQ/UR8gx43AzWYrDQ==
-length: 2083
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.0/AMSpace-universal.zip" length="3553356" type="application/octet-stream" sparkle:version="108" sparkle:shortVersionString="0.10.0" sparkle:edSignature="C+dQ7Degpboo4vQNxHLQp6QUJJEL1MUpvK8qtlvRQf2ulRHk8SvM0wtXXicfe1Tew+2TblOH+TyFQ51u5nJRAQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: JhKYOXOPX/YpWh274IGoO6jfW79ZojoNY0NpAI6QTNDWXTk0GjMGim0VDYUfPAsa1tAz5nmo6qNUzTMg8t/TDw==
+length: 2319
 -->
