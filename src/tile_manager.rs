@@ -8885,7 +8885,7 @@ mod tests {
         // touching AX, screen geometry, preferences or the desktop membership.
         manager.tick_mode(ptr::null_mut(), true);
         manager.refresh_for_picker(ptr::null_mut());
-        manager.toggle_float(ptr::null_mut());
+        assert!(manager.toggle_float(ptr::null_mut()).is_err());
         assert_eq!(manager.desktops[&workspace].frames(area, 10.), before);
         let after = HashSet::from([(7, 1), (7, 2), (9, 3), (9, 4), (8, 30)]);
         // Repeated desktop notifications cannot reset the original baseline.
