@@ -842,6 +842,7 @@ impl App {
                 .collect();
             if !pending.is_empty() {
                 self.tile_manager.invalidate();
+                self.update_tile_timer();
                 self.show_notice(
                     tr("Abriendo aplicaciones y esperando sus ventanas…"),
                     crate::discovery::NoticeKind::Work,

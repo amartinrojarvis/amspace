@@ -19,12 +19,22 @@ use std::{
 
 #[path = "ui_diagnostics.rs"]
 pub(crate) mod diagnostics;
+#[path = "ui_keyboard.rs"]
+mod keyboard;
+#[path = "ui_motion.rs"]
+mod motion_delivery;
 #[path = "ui_mouse.rs"]
 mod mouse_delivery;
 #[path = "ui_scenes.rs"]
 mod scenes;
 #[path = "ui_tabs.rs"]
 mod tab_delivery;
+#[path = "ui_tiling.rs"]
+mod tiling_delivery;
+pub(crate) use keyboard::{
+    ShortcutOrigin, cancel_layout_picker, focus_changed as keyboard_focus_changed,
+    layout_picker_key, queue_shortcut,
+};
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {}
 #[link(name = "QuartzCore", kind = "framework")]
@@ -32,10 +42,33 @@ unsafe extern "C" {}
 #[link(name = "ServiceManagement", kind = "framework")]
 unsafe extern "C" {}
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
+
+// These notifications can arrive inside synchronous AX IPC, before App can
+// process them. Invalidate authority immediately, not after the deferred turn.
+const SPACE_BARRIER: u8 = 1;
+const SCREEN_BARRIER: u8 = 2;
+thread_local! { static TOPOLOGY_BARRIERS: Cell<u8> = const { Cell::new(0) }; }
+pub(crate) fn geometry_barrier_pending() -> bool {
+    TOPOLOGY_BARRIERS.get() != 0 || PENDING_POWER.get().is_some()
+}
+pub(crate) fn input_boundary_pending() -> bool {
+    geometry_barrier_pending()
+        || mouse_delivery::pending_count() != 0
+        || crate::desktop_mode::active()
+}
 static SEND_QUEUED: AtomicU64 = AtomicU64::new(0);
 static SEND_DELIVERED: AtomicU64 = AtomicU64::new(0);
 static SEND_EXPIRED: AtomicU64 = AtomicU64::new(0);
 static SEND_RETRIED: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn check_carbon_delivery() -> Result<(), String> {
+    if APP.with_borrow(Option::is_some) {
+        return Err("La prueba de Carbon necesita un proceso aislado.".into());
+    }
+    unsafe {
+        let _: Obj = msg_send![class!(NSApplication), sharedApplication];
+    }
+    crate::tile_hotkey::check_local_delivery(|| SEND_QUEUED.load(Ordering::Relaxed))
+}
 #[derive(Debug, PartialEq)]
 enum ShortcutDelivery {
     Done,
@@ -44,13 +77,13 @@ enum ShortcutDelivery {
     Changed,
     Inactive,
 }
-fn deliver_shortcut<T>(
+fn deliver_shortcut<T, A>(
     state: &RefCell<Option<T>>,
     queued: Instant,
     generation: u64,
     current: u64,
-    action: crate::tile_hotkey::Action,
-    run: impl FnOnce(&mut T, crate::tile_hotkey::Action),
+    action: A,
+    run: impl FnOnce(&mut T, A),
 ) -> ShortcutDelivery {
     if generation != current {
         return ShortcutDelivery::Changed;
@@ -133,9 +166,14 @@ struct TabMenuState {
 }
 struct App {
     tile_manager: crate::tile_manager::Manager,
-    tile_timer: Option<Retained<AnyObject>>,
+    tile_active: bool,
+    tile_clock: tiling_delivery::Clock,
+    tile_observers: ax::TilingObservers,
+    tile_observer_queued: bool,
+    tile_ws_covered: bool,
+    tile_fallback_at: Option<Instant>,
     tile_mouse: Option<crate::tile_mouse::Monitor>,
-    tile_interval: f64,
+    tile_motion: Option<crate::tile_mouse::Monitor>,
     tiling_paused: bool,
     pause_button: Obj,
     tab_menu: Option<TabMenuState>,
@@ -506,7 +544,7 @@ const SETTINGS_GENERAL_HEIGHT: f64 = 488.;
 fn settings_tile_height(width: f64) -> f64 {
     let columns = if width >= 560. { 4 } else { 3 };
     let rows = crate::tiling::Layout::ALL.len().div_ceil(columns);
-    1100. + rows.saturating_sub(2) as f64 * 108.
+    1134. + rows.saturating_sub(2) as f64 * 108.
 }
 
 fn settings_window_size(visible: NSSize) -> NSSize {
@@ -575,7 +613,7 @@ unsafe fn primary_height() -> Option<f64> {
 impl App {
     fn refresh_workspace(&mut self) {
         self.ensure_desktop_observer();
-        self.tile_manager.invalidate();
+        self.update_tile_timer();
         // The retained settings panel can be closed for days. Only a visible
         // panel needs to solve all eight layout choices on app activation.
         if self
@@ -594,6 +632,7 @@ impl App {
     fn dismiss_layout_picker(&mut self) {
         self.layout_picker = None;
         self.hover_resume = Instant::now() + Duration::from_millis(300);
+        self.update_tile_timer();
     }
 
     unsafe fn new(target: Retained<AnyObject>) -> Self {
@@ -679,9 +718,14 @@ impl App {
                 hover_enabled: value(Retained::as_ptr(&defaults) as Obj, "hover"),
                 raise_enabled: value(Retained::as_ptr(&defaults) as Obj, "raise"),
                 tile_manager,
-                tile_timer: None,
+                tile_active: false,
+                tile_clock: tiling_delivery::Clock::new(target.clone()),
+                tile_observers: Default::default(),
+                tile_observer_queued: false,
+                tile_ws_covered: false,
+                tile_fallback_at: None,
                 tile_mouse: None,
-                tile_interval: 0.,
+                tile_motion: None,
                 tiling_paused: false,
                 pause_button: ptr::null_mut(),
                 tab_menu: None,
@@ -1022,6 +1066,7 @@ impl App {
                 self.switching = None;
                 self.pause_border_for_space();
                 self.tile_manager.space_changed();
+                self.update_tile_timer();
                 self.hover_resume = Instant::now() + Duration::from_millis(400);
                 self.refresh_spaces();
                 self.update_window();
@@ -1162,6 +1207,11 @@ impl App {
         }
     }
     fn update_window(&mut self) {
+        // Disabled/suspended tracking has no consumer for a pending focus
+        // claim. A late geometry/settle delivery must not carry it into wake.
+        if self.sleeping || (!self.border_enabled && !self.hover_enabled) {
+            self.focus_target = None;
+        }
         if self.border_space_pause.pending(Instant::now()) {
             self.hide_border();
             return;
@@ -1930,8 +1980,22 @@ impl App {
             || self.transfer.is_some()
             || self.tab_menu.is_some()
             || focus::secure_input()
+            || geometry_barrier_pending()
             || crate::desktop_mode::active()
         {
+            crate::interaction_trace::mark(crate::interaction_trace::Stage::Rejected);
+            return;
+        }
+        if matches!(
+            action,
+            Action::Float
+                | Action::DetachTab
+                | Action::SendSpace(_)
+                | Action::MonitorLeft
+                | Action::MonitorRight
+        ) && self.tile_manager.gesture_captured()
+        {
+            crate::interaction_trace::mark(crate::interaction_trace::Stage::Rejected);
             return;
         }
         self.desktop_preview.hide();
@@ -1940,6 +2004,7 @@ impl App {
                 if let Some(id) = spaces::shortcut_desktop(index as usize) {
                     self.select_desktop(id);
                 } else {
+                    crate::interaction_trace::mark(crate::interaction_trace::Stage::Rejected);
                     self.feedback(crate::i18n::tr(
                         "Ese escritorio no existe en la pantalla principal.",
                     ));
@@ -1955,6 +2020,7 @@ impl App {
             Action::Layouts => self.toggle_picker(),
             Action::PreviousTab | Action::NextTab | Action::DetachTab => {
                 if let Some(reason) = self.tab_block_reason() {
+                    crate::interaction_trace::mark(crate::interaction_trace::Stage::Rejected);
                     self.show_notice(reason, crate::discovery::NoticeKind::Info);
                     return;
                 }
@@ -2048,6 +2114,14 @@ impl App {
             result => {
                 let arrived =
                     matches!(result, crate::window_move::Progress::Arrived) && pending.arrived();
+                crate::interaction_trace::mark_for(
+                    pending.cause,
+                    if arrived {
+                        crate::interaction_trace::Stage::Confirmed
+                    } else {
+                        crate::interaction_trace::Stage::Rejected
+                    },
+                );
                 let follow = pending.follow && arrived;
                 let destination = pending.plan.destination.1;
                 let capacity_fallback = pending.plan.floats_for_capacity();
@@ -2408,75 +2482,6 @@ impl App {
             self.refresh_shortcut_status();
         }
     }
-    fn configure_tiling(&mut self) {
-        unsafe {
-            let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget:&*self.target, selector:sel!(tileTick:), object:ptr::null::<AnyObject>()];
-        }
-        mouse_delivery::clear(Retained::as_ptr(&self.target) as Obj);
-        tab_delivery::clear(Retained::as_ptr(&self.target) as Obj);
-        self.tile_manager.cancel_tab_drag();
-        self.ensure_desktop_observer();
-        unsafe {
-            if let Some(t) = self.tile_timer.take() {
-                let _: () = msg_send![&t, invalidate];
-            }
-            self.configure_shortcuts();
-            self.tile_mouse = None;
-            let defaults = Retained::as_ptr(&self.defaults) as Obj;
-            if crate::tile_manager::pref(defaults, "tile.enabled") == 0
-                || self.sleeping
-                || self.tiling_paused
-                || crate::desktop_mode::active()
-                || !ax::trusted()
-            {
-                self.layout_picker = None;
-                self.scene_restore = None;
-                self.tile_manager.cancel_drag();
-                return;
-            }
-            let target = Retained::as_ptr(&self.target) as Obj;
-            self.tile_mouse = crate::tile_mouse::Monitor::new(move |down, point, grab| {
-                mouse_delivery::enqueue(target, down, point, grab);
-            });
-            self.refresh_picker_hint();
-            self.tile_manager.invalidate();
-            self.tile_manager.resume_space_strips();
-            self.replace_tile_timer(self.tile_manager.tick_interval());
-        }
-    }
-    fn update_tile_timer(&mut self) {
-        if self.tiling_paused {
-            if let Some(timer) = self.tile_timer.take() {
-                unsafe {
-                    let _: () = msg_send![&timer, invalidate];
-                }
-            }
-            return;
-        }
-        // Only configure_tiling may start the clock after checking permission,
-        // presentation and the enabled preference. Settings merely adjust it.
-        if self.tile_timer.is_none() {
-            return;
-        }
-        let interval = self.tile_manager.tick_interval();
-        if self.tile_interval == interval {
-            return;
-        }
-        self.replace_tile_timer(interval);
-    }
-    fn replace_tile_timer(&mut self, interval: f64) {
-        unsafe {
-            if let Some(timer) = self.tile_timer.take() {
-                let _: () = msg_send![&timer, invalidate];
-            }
-            let timer: Retained<AnyObject> = msg_send![class!(NSTimer),timerWithTimeInterval:interval,target:&*self.target,selector:sel!(tileTick:),userInfo:ptr::null::<AnyObject>(),repeats:true];
-            let _: () = msg_send![&timer,setTolerance:if interval>0.02 {0.01f64}else{0.001f64}];
-            let run: Obj = msg_send![class!(NSRunLoop), mainRunLoop];
-            add_common_timer(run, &timer);
-            self.tile_timer = Some(timer);
-            self.tile_interval = interval;
-        }
-    }
     fn refresh_tile_controls(&mut self) {
         self.tile_space = self
             .tile_manager
@@ -2719,9 +2724,9 @@ impl App {
                 target,
                 57,
             );
-            let tabs_top = gestures_top - 204.;
+            let tabs_top = gestures_top - 238.;
             for (top, height, title) in [
-                (gestures_top, 190., "Colocación y gestos"),
+                (gestures_top, 224., "Colocación y gestos"),
                 (tabs_top, 156., "Pestañas del mosaico"),
             ] {
                 card(root, rect(0., top - height, width, height));
@@ -2746,7 +2751,8 @@ impl App {
             let simple_row = gestures_top - 72.;
             let animation_row = simple_row - 34.;
             let preview_row = animation_row - 34.;
-            let float_drop_row = preview_row - 34.;
+            let live_row = preview_row - 34.;
+            let float_drop_row = live_row - 34.;
             let groups_row = tabs_top - 72.;
             let max_row = groups_row - 34.;
             let alignment_row = max_row - 34.;
@@ -2830,6 +2836,31 @@ impl App {
                 61,
                 crate::tile_manager::pref(defaults, "tile.resize.preview") != 0,
             );
+            let live_title = crate::i18n::tr("Ajustar vecinas durante el arrastre");
+            let live_label = label(
+                root,
+                rect(18., live_row, width - 90., 22.),
+                live_title,
+                13.,
+                0.,
+                false,
+            );
+            let live_switch = toggle(
+                root,
+                width - 58.,
+                live_row,
+                live_title,
+                target,
+                69,
+                crate::tile_manager::pref(defaults, "tile.resize.live") != 0,
+            );
+            let help = NSString::from_str(crate::i18n::tr(
+                "Mueve las ventanas vecinas al redimensionar. Si se desactiva, se ajustan al soltar; la guía es independiente.",
+            ));
+            for view in [live_label, live_switch] {
+                let _: () = msg_send![view, setToolTip:&*help];
+            }
+            let _: () = msg_send![live_switch, setAccessibilityHelp:&*help];
             label(
                 root,
                 rect(18., groups_row, width - 90., 22.),
@@ -3062,7 +3093,8 @@ impl App {
             );
             return;
         }
-        if self.layout_picker.take().is_some() {
+        if self.layout_picker.is_some() {
+            self.dismiss_layout_picker();
             return;
         }
         if self.transfer.is_some() || self.tab_menu.is_some() {
@@ -3104,6 +3136,7 @@ impl App {
             return;
         };
         picker.show();
+        crate::interaction_trace::mark(crate::interaction_trace::Stage::Preview);
         self.update_tile_timer();
     }
     fn commit_picker(&mut self) {
@@ -4043,13 +4076,11 @@ impl App {
             self.stop_permission_watch();
         }
         if changed {
+            keyboard::invalidate();
             self.configure_hover();
             self.configure_tiling();
             self.update_window();
-            if trusted && self.tile_timer.is_some() {
-                // Start on the next main-thread turn, not on a later window event.
-                schedule_app_callback(Retained::as_ptr(&self.target) as Obj, sel!(tileTick:), 0.);
-            } else if !trusted && !self.sleeping && self.wants_accessibility() {
+            if !trusted && !self.sleeping && self.wants_accessibility() {
                 self.watch_permission();
             }
         }
@@ -4203,6 +4234,7 @@ impl App {
             );
             return;
         }
+        keyboard::invalidate();
         self.tiling_paused = !self.tiling_paused;
         self.layout_picker = None;
         if self.tiling_paused {
@@ -4235,7 +4267,7 @@ impl App {
             let process: Obj = msg_send![class!(NSProcessInfo), processInfo];
             let os: *mut NSString = msg_send![process, operatingSystemVersionString];
             let mut report = format!(
-                "AMSpace {} · {}\nmacOS: {}\nAccessibility (app): {}\nNative Space transfer: {}\nPriority requested={} active={} unavailable={:?}\nSend queued={} delivered={} expired={} busy_retries={}\nSpaces: {:?}\nVisible: {:?}\nScreens: {:?}\n",
+                "AMSpace {} · {}\nmacOS: {}\nAccessibility (app): {}\nNative Space transfer: {}\nPriority requested={} active={} unavailable={:?}\nSend queued={} delivered={} expired={} busy_retries={}; keyboard_fifo_overflow={}\nSpaces: {:?}\nVisible: {:?}\nScreens: {:?}\n",
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::ARCH,
                 os.as_ref().map(ToString::to_string).unwrap_or_default(),
@@ -4251,18 +4283,21 @@ impl App {
                 SEND_DELIVERED.load(Ordering::Relaxed),
                 SEND_EXPIRED.load(Ordering::Relaxed),
                 SEND_RETRIED.load(Ordering::Relaxed),
+                keyboard::overflows(),
                 spaces::snapshot(),
                 spaces::visible_desktops(),
                 screen_configuration()
             );
             report.push_str(&format!(
-                "Navigation enabled={} Mosaic enabled={}\n",
+                "Navigation enabled={} Mosaic enabled={} source={} clock_armed={}\n",
                 crate::tile_manager::pref(
                     Retained::as_ptr(&self.defaults) as Obj,
                     "shortcuts.enabled"
                 ) != 0,
                 crate::tile_manager::pref(Retained::as_ptr(&self.defaults) as Obj, "tile.enabled")
-                    != 0
+                    != 0,
+                self.tile_coverage_label(),
+                self.tile_clock.armed()
             ));
             for binding in crate::shortcuts::bindings(Retained::as_ptr(&self.defaults) as Obj, true)
             {
@@ -4332,9 +4367,11 @@ impl App {
                     40 => Some(crate::tile_manager::pref(defaults, "tile.enabled")),
                     43 => Some(1 - crate::tile_manager::pref(defaults, "tile.simple")),
                     50 => Some(crate::tile_manager::pref(defaults, "tile.grid.enabled")),
+                    61 => Some(crate::tile_manager::pref(defaults, "tile.resize.preview")),
                     63 => Some(crate::tile_manager::pref_or(defaults, "tile.animate", 1)),
                     65 => Some(crate::tile_manager::pref_or(defaults, "tile.groups", 1)),
                     68 => Some(crate::tile_manager::pref_or(defaults, "tile.shake", 1)),
+                    69 => Some(crate::tile_manager::pref(defaults, "tile.resize.live")),
                     _ => None,
                 };
                 if let Some(state) = state {
@@ -4665,11 +4702,15 @@ impl App {
                     self.status_detail.clear();
                     self.refresh_spaces();
                 }
-                61 => {
+                61 | 69 => {
                     let selected: isize = msg_send![sender, state];
                     crate::tile_manager::save(
                         Retained::as_ptr(&self.defaults) as Obj,
-                        "tile.resize.preview",
+                        if tag == 69 {
+                            "tile.resize.live"
+                        } else {
+                            "tile.resize.preview"
+                        },
                         selected,
                     );
                 }
@@ -4856,8 +4897,41 @@ unsafe fn open_url(url: &str) {
     }
 }
 // Native notifications retain their flags outside APP while AX reenters.
-pub fn window_server_event(focus_changed: bool, lifecycle: bool, accessibility: bool) -> bool {
+pub fn window_server_event(
+    focus_changed: bool,
+    lifecycle: bool,
+    accessibility: bool,
+    tiles: &ws::TileEvents,
+    border_event: bool,
+) -> bool {
     try_with_app(|a| {
+        if a.tile_active {
+            crate::interaction_trace::mark(crate::interaction_trace::Stage::Delivered);
+            let mut changed = false;
+            if tiles.overflowed() {
+                changed = a.tile_manager.native_change(None, None, true);
+            } else {
+                for (pid, id, lifecycle) in tiles.changes() {
+                    if lifecycle && let Some(owner) = pid {
+                        a.tile_observers.window_change(owner);
+                        a.schedule_tile_observer();
+                    }
+                    if !lifecycle && let Some(id) = id {
+                        motion_delivery::geometry_arrived(a, pid, id);
+                    }
+                    changed |= a.tile_manager.native_change(pid, id, lifecycle);
+                }
+                for (pid, id) in tiles.titles() {
+                    a.tile_manager.native_title(pid, id);
+                }
+            }
+            if changed {
+                a.kick_tiling();
+            }
+        }
+        if !border_event {
+            return;
+        }
         if accessibility {
             if focus_changed
                 && a.focus_target
@@ -4865,7 +4939,9 @@ pub fn window_server_event(focus_changed: bool, lifecycle: bool, accessibility: 
             {
                 a.focus_target = None;
             }
-            a.update_window();
+            if !a.sleeping && (a.border_enabled || a.hover_enabled) {
+                a.update_window();
+            }
         } else if !a.sleeping && a.border_enabled {
             if focus_changed {
                 a.update_window();
@@ -4906,78 +4982,6 @@ fn desktop_button_class() -> &'static AnyClass {
             desktop_draw as extern "C-unwind" fn(Obj, Sel, NSRect),
         );
         builder.register()
-    }
-}
-pub fn queue_shortcut(action: crate::tile_hotkey::Action) {
-    queue_shortcut_generation(action, crate::shortcuts::generation());
-}
-pub fn queue_shortcut_generation(action: crate::tile_hotkey::Action, generation: u64) {
-    unsafe extern "C" {
-        static _dispatch_main_q: std::ffi::c_void;
-        fn dispatch_async_f(
-            queue: *const std::ffi::c_void,
-            context: *mut std::ffi::c_void,
-            callback: extern "C" fn(*mut std::ffi::c_void),
-        );
-        fn dispatch_after_f(
-            when: u64,
-            queue: *const std::ffi::c_void,
-            context: *mut std::ffi::c_void,
-            callback: extern "C" fn(*mut std::ffi::c_void),
-        );
-        fn dispatch_time(when: u64, delta: i64) -> u64;
-    }
-    type Delivery = (crate::tile_hotkey::Action, Instant, u64);
-    extern "C" fn deliver(context: *mut std::ffi::c_void) {
-        let delivery = unsafe { Box::from_raw(context.cast::<Delivery>()) };
-        let (action, queued, generation) = *delivery;
-        let send = matches!(action, crate::tile_hotkey::Action::SendSpace(_));
-        let result = autoreleasepool(|_| {
-            APP.with(|state| {
-                deliver_shortcut(
-                    state,
-                    queued,
-                    generation,
-                    crate::shortcuts::generation(),
-                    action,
-                    |app, action| {
-                        if send {
-                            SEND_DELIVERED.fetch_add(1, Ordering::Relaxed);
-                        }
-                        app.shortcut_action(action);
-                    },
-                )
-            })
-        });
-        match result {
-            ShortcutDelivery::Busy => unsafe {
-                if send {
-                    SEND_RETRIED.fetch_add(1, Ordering::Relaxed);
-                }
-                // AX can run a nested loop with App already borrowed. Defer
-                // rather than losing the action or spinning inside that loop.
-                dispatch_after_f(
-                    dispatch_time(0, 5_000_000),
-                    std::ptr::addr_of!(_dispatch_main_q),
-                    Box::into_raw(delivery).cast(),
-                    deliver,
-                );
-            },
-            ShortcutDelivery::Expired if send => {
-                SEND_EXPIRED.fetch_add(1, Ordering::Relaxed);
-            }
-            _ => {}
-        }
-    }
-    if matches!(action, crate::tile_hotkey::Action::SendSpace(_)) {
-        SEND_QUEUED.fetch_add(1, Ordering::Relaxed);
-    }
-    unsafe {
-        dispatch_async_f(
-            std::ptr::addr_of!(_dispatch_main_q),
-            Box::into_raw(Box::new((action, Instant::now(), generation))).cast(),
-            deliver,
-        );
     }
 }
 extern "C-unwind" fn transfer_tick(target: Obj, selector: Sel, _: Obj) {
@@ -5232,51 +5236,26 @@ extern "C-unwind" fn show_feedback(_: Obj, _: Sel, _: Obj) {
     with_app(|a| a.show_feedback());
 }
 extern "C-unwind" fn change(_: Obj, _: Sel, sender: Obj) {
-    with_app(|a| a.change(sender));
+    with_app(|a| {
+        a.change(sender);
+        a.update_tile_timer();
+    });
 }
 extern "C-unwind" fn focus_pending(target: Obj, selector: Sel, _: Obj) {
     with_app_deferred(target, selector, App::finish_focus);
 }
-pub fn cancel_layout_picker() {
-    with_app(App::dismiss_layout_picker);
-}
-pub fn layout_picker_hover(index: usize) {
+pub fn layout_picker_hover(panel: Obj, index: usize) {
     with_app(|a| {
         if let Some(picker) = &mut a.layout_picker {
-            picker.select(index);
-        }
-    });
-}
-pub fn layout_picker_key(key: u16, shift: bool) {
-    with_app(|a| {
-        let Some(picker) = &mut a.layout_picker else {
-            return;
-        };
-        match crate::tile_picker::key_input(key, picker.columns, shift) {
-            Some(crate::tile_picker::Input::Select(index)) => picker.select_number(index),
-            Some(crate::tile_picker::Input::Move(offset)) => picker.move_selection(offset),
-            Some(crate::tile_picker::Input::FirstScene) => picker.select_first_scene(),
-            Some(crate::tile_picker::Input::Confirm) => a.commit_picker(),
-            Some(crate::tile_picker::Input::Cancel) => a.layout_picker = None,
-            None => {}
+            picker.hover(panel, index);
         }
     });
 }
 extern "C-unwind" fn layout_choice(_: Obj, _: Sel, sender: Obj) {
-    let index: isize = unsafe { msg_send![sender, tag] };
-    with_app(|a| {
-        if index == -2 && a.layout_picker.is_some() {
-            a.dismiss_layout_picker();
-            a.scene_action(130);
-        } else if index < 0 {
-            a.layout_picker = None;
-        } else if let Some(picker) = &mut a.layout_picker {
-            picker.select(index as usize);
-            a.commit_picker();
-        }
-    });
+    keyboard::choice(sender);
 }
 pub fn desktop_presentation_changed(mode: crate::desktop_mode::Mode) -> bool {
+    keyboard::invalidate();
     try_with_app(|a| {
         a.pending_focus = None;
         a.focus_target = None;
@@ -5285,11 +5264,8 @@ pub fn desktop_presentation_changed(mode: crate::desktop_mode::Mode) -> bool {
         a.tile_manager.set_presentation(mode);
         a.update_presentation_timer();
         if mode != crate::desktop_mode::Mode::Normal {
-            a.tile_mouse = None;
+            a.suspend_tile_sources();
             unsafe {
-                if let Some(timer) = a.tile_timer.take() {
-                    let _: () = msg_send![&timer, invalidate];
-                }
                 if let Some(timer) = a.hover_timer.take() {
                     let _: () = msg_send![&timer, invalidate];
                 }
@@ -5309,8 +5285,45 @@ pub fn desktop_presentation_changed(mode: crate::desktop_mode::Mode) -> bool {
         }
     })
 }
-extern "C-unwind" fn desktop_lifecycle(target: Obj, selector: Sel, _: Obj) {
-    with_app_deferred(target, selector, App::ensure_desktop_observer);
+fn workspace_owner(notification: Obj) -> Option<i32> {
+    if notification.is_null() {
+        return None;
+    }
+    unsafe {
+        unsafe extern "C" {
+            static NSWorkspaceApplicationKey: *const NSString;
+        }
+        let info: Obj = msg_send![notification, userInfo];
+        let process: Obj = msg_send![info, objectForKey:NSWorkspaceApplicationKey];
+        (!process.is_null())
+            .then(|| {
+                let pid: i32 = msg_send![process, processIdentifier];
+                pid
+            })
+            .filter(|pid| *pid > 0)
+    }
+}
+extern "C-unwind" fn desktop_lifecycle(target: Obj, selector: Sel, note: Obj) {
+    ws::queue_tiling_lifecycle(workspace_owner(note));
+    with_app_deferred(target, selector, |app| {
+        app.ensure_desktop_observer();
+        if app.tile_active {
+            app.tile_observers.refresh();
+            app.schedule_tile_observer();
+            app.update_tile_timer();
+        }
+    });
+}
+extern "C-unwind" fn workspace_visibility(target: Obj, selector: Sel, note: Obj) {
+    ws::queue_tiling_lifecycle(workspace_owner(note));
+    with_app_deferred(target, selector, App::refresh_workspace);
+}
+extern "C-unwind" fn visual_options(target: Obj, selector: Sel, _: Obj) {
+    with_app_deferred(target, selector, |app| {
+        if app.tile_active {
+            app.update_reduce_motion();
+        }
+    });
 }
 extern "C-unwind" fn presentation_tick(_: Obj, _: Sel, _: Obj) {
     autoreleasepool(|_| crate::desktop_mode::refresh());
@@ -5562,6 +5575,7 @@ fn show_tab_menu(button: Obj, event: Obj) {
                 return;
             };
             a.hover_resume = Instant::now() + Duration::from_millis(600);
+            a.update_tile_timer();
             let Some(action) = menu.selected else {
                 return;
             };
@@ -5590,7 +5604,7 @@ extern "C-unwind" fn close_tile_tab(target: Obj, _: Sel, sender: Obj) {
     tab_delivery::enqueue(target, sender, tab_delivery::Action::Close);
 }
 fn apply_tab_action(a: &mut App, sender: Obj, action: tab_delivery::Action) {
-    if a.tab_block_reason().is_some() || a.tab_menu.is_some() {
+    if geometry_barrier_pending() || a.tab_block_reason().is_some() || a.tab_menu.is_some() {
         // No queued action may reactivate a paused or transitioning manager.
         a.tile_manager.cancel_tab_drag();
         return;
@@ -5641,12 +5655,11 @@ fn apply_tab_action(a: &mut App, sender: Obj, action: tab_delivery::Action) {
 /// Native pan coordinates choose reordering, floating or a tile destination.
 extern "C-unwind" fn drag_tile_tab(target: Obj, _: Sel, sender: Obj) {
     // A recognizer is mutable: snapshot its phase and point before deferring.
-    let state: isize = unsafe { msg_send![sender, state] };
+    let (state, location, stamp) = crate::tile_manager::tab_pan_sample(sender);
     let view: Option<Retained<AnyObject>> = unsafe { msg_send![sender, view] };
-    let location: NSPoint = unsafe { msg_send![sender, locationInView:ptr::null::<AnyObject>()] };
     let modifiers: usize = unsafe { msg_send![sender, dragModifierFlags] };
     if let Some(view) = view {
-        tab_delivery::enqueue(
+        tab_delivery::enqueue_sample(
             target,
             Retained::as_ptr(&view) as Obj,
             tab_delivery::Action::Drag {
@@ -5654,6 +5667,7 @@ extern "C-unwind" fn drag_tile_tab(target: Obj, _: Sel, sender: Obj) {
                 location,
                 independent: modifiers & (1 << 19) != 0,
             },
+            Some(stamp),
         );
     } else {
         tab_delivery::cancel_drag(target);
@@ -5682,43 +5696,10 @@ fn apply_tab_drag(a: &mut App, view: Obj, state: isize, location: NSPoint, indep
 }
 extern "C-unwind" fn tile_tick(target: Obj, selector: Sel, timer: Obj) {
     autoreleasepool(|_| {
-        let delivered = try_with_app(|a| {
-            if a.tile_timer.is_none()
-                || a.tiling_paused
-                || a.tab_menu.is_some()
-                || a.layout_picker.is_some()
-                || a.transfer.is_some()
-            {
-                return;
-            }
-            if a.switching.is_some() {
-                // The switch already cancelled incompatible work at its start.
-                // General cancellation here would hide the retained tab strips.
-                a.update_tile_timer();
-                return;
-            }
-            if !a.tile_manager.tick(Retained::as_ptr(&a.defaults) as Obj) {
-                a.configure_tiling();
-                return;
-            }
-            a.update_tile_timer();
-            if let Some(error) = a.tile_manager.interaction_error.take() {
-                a.show_notice(&error, crate::discovery::NoticeKind::Error);
-            }
-            if let Some(error) = a.tile_manager.last_error.take() {
-                a.last_tiling_feedback = error.clone();
-                if a.transfer_feedback_at
-                    .is_none_or(|at| at.elapsed() > Duration::from_secs(30))
-                {
-                    a.feedback(&error);
-                }
-            }
-        });
-        // A repeating NSTimer already schedules the next sample. Replaying
-        // a missed frame after AX reentry only adds work between two ticks.
-        // The explicit kick after permission recovery is a one-shot (nil).
-        if !delivered && timer.is_null() {
-            schedule_app_callback(target, selector, 0.01);
+        if !try_with_app(|a| a.deliver_tiling(target, timer)) {
+            // AX can run a nested event loop. The armed source retains the
+            // operation; retry outside that borrow, never spin or lose a deadline.
+            schedule_app_callback(target, selector, 0.005);
         }
     });
 }
@@ -5739,23 +5720,30 @@ extern "C-unwind" fn hide_flash(target: Obj, selector: Sel, _: Obj) {
     with_app_deferred(target, selector, App::hide_flash);
 }
 extern "C-unwind" fn space_changed(target: Obj, selector: Sel, _: Obj) {
+    TOPOLOGY_BARRIERS.set(TOPOLOGY_BARRIERS.get() | SPACE_BARRIER);
+    keyboard::invalidate();
     with_app_deferred(target, selector, |a| {
+        TOPOLOGY_BARRIERS.set(TOPOLOGY_BARRIERS.get() & !SPACE_BARRIER);
+        a.cancel_tile_inputs();
         a.desktop_preview.hide();
         a.pause_border_for_space();
         a.mouse_since = Instant::now();
         a.hover_probe.reset();
         a.layout_picker = None;
         a.tile_manager.space_changed();
-        if a.tile_timer.is_some() && !a.tiling_paused && !a.sleeping {
+        if a.tile_active {
             a.tile_manager.resume_space_strips();
         }
         a.refresh_workspace();
     });
 }
 extern "C-unwind" fn screens_changed(target: Obj, selector: Sel, _: Obj) {
+    TOPOLOGY_BARRIERS.set(TOPOLOGY_BARRIERS.get() | SCREEN_BARRIER);
     with_app_deferred(target, selector, |a| {
+        TOPOLOGY_BARRIERS.set(TOPOLOGY_BARRIERS.get() & !SCREEN_BARRIER);
         let configuration = screen_configuration();
         if configuration == a.screen_configuration {
+            a.update_tile_timer();
             return;
         }
         let physical_change = configuration.len() != a.screen_configuration.len()
@@ -5766,6 +5754,8 @@ extern "C-unwind" fn screens_changed(target: Obj, selector: Sel, _: Obj) {
                     new.id != old.id || new.frame != old.frame || new.scale != old.scale
                 });
         a.screen_configuration = configuration;
+        keyboard::invalidate();
+        a.cancel_tile_inputs();
         a.dismiss_layout_picker();
         if physical_change {
             a.tile_manager.screens_changed();
@@ -5776,7 +5766,15 @@ extern "C-unwind" fn screens_changed(target: Obj, selector: Sel, _: Obj) {
         a.refresh_workspace();
     });
 }
-extern "C-unwind" fn workspace(target: Obj, selector: Sel, _: Obj) {
+extern "C-unwind" fn workspace(target: Obj, selector: Sel, note: Obj) {
+    keyboard_focus_changed();
+    // Activation can expose a silently restored/created window. Reconcile the
+    // notified owner, not every display; a focus change alone is not a drop.
+    let pid = workspace_owner(note);
+    if let Some(pid) = pid {
+        ax::note_front_pid(pid);
+    }
+    ws::queue_tiling_lifecycle(pid);
     with_app_deferred(target, selector, App::refresh_workspace);
 }
 extern "C-unwind" fn permission_changed(target: Obj, selector: Sel, _: Obj) {
@@ -5825,6 +5823,7 @@ thread_local! {
     static PENDING_POWER: Cell<Option<PowerChange>> = const { Cell::new(None) };
 }
 extern "C-unwind" fn sleep(target: Obj, _: Sel, _: Obj) {
+    keyboard::invalidate();
     PENDING_POWER.set(Some(PowerChange::Sleep));
     deliver_power(target, sel!(deliverPower:), ptr::null_mut());
 }
@@ -5958,14 +5957,19 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(sceneLaunchProgress:), scenes::launch_progress),
                 (sel!(hover:), hover),
                 (sel!(tileTick:), tile_tick),
+                (sel!(tileObserverStep:), tiling_delivery::observer_step),
                 (sel!(tileMouseEvent:), mouse_delivery::drain),
+                (sel!(tileMotionFrame:), motion_delivery::frame),
                 (sel!(selectTileTab:), select_tile_tab),
                 (sel!(closeTileTab:), close_tile_tab),
                 (sel!(tileTabClick:), tab_delivery::drain),
+                (sel!(tileTabFrame:), tab_delivery::frame),
                 (sel!(dragTileTab:), drag_tile_tab),
                 (sel!(layoutChoice:), layout_choice),
                 (sel!(screensChanged:), screens_changed),
                 (sel!(desktopLifecycle:), desktop_lifecycle),
+                (sel!(workspaceVisibility:), workspace_visibility),
+                (sel!(visualOptions:), visual_options),
                 (sel!(desktopDistributed:), desktop_distributed),
                 (sel!(presentationTick:), presentation_tick),
                 (sel!(resumeDesktop:), resume_desktop),
@@ -6035,21 +6039,29 @@ pub fn run() {
         );
         let ws: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
         let center: Obj = msg_send![ws, notificationCenter];
-        for name in [
-            "NSWorkspaceActiveSpaceDidChangeNotification",
-            "NSWorkspaceDidActivateApplicationNotification",
-            "NSWorkspaceDidUnhideApplicationNotification",
+        for (name, selector) in [
+            (
+                "NSWorkspaceActiveSpaceDidChangeNotification",
+                sel!(spaceChanged:),
+            ),
+            (
+                "NSWorkspaceDidActivateApplicationNotification",
+                sel!(workspace:),
+            ),
+            (
+                "NSWorkspaceDidHideApplicationNotification",
+                sel!(workspaceVisibility:),
+            ),
+            (
+                "NSWorkspaceDidUnhideApplicationNotification",
+                sel!(workspaceVisibility:),
+            ),
+            (
+                "NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification",
+                sel!(visualOptions:),
+            ),
         ] {
-            observe(
-                center,
-                Retained::as_ptr(&target) as Obj,
-                name,
-                if name == "NSWorkspaceActiveSpaceDidChangeNotification" {
-                    sel!(spaceChanged:)
-                } else {
-                    sel!(workspace:)
-                },
-            );
+            observe(center, Retained::as_ptr(&target) as Obj, name, selector);
         }
         for name in [
             "NSWorkspaceWillSleepNotification",

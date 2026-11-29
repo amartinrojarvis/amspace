@@ -1,3 +1,32 @@
+## 0.10.0/build 107 — Candidata, no publicada
+
+**Referencia medida en esta sesión:** macOS 27.2.1 (26B131), MacBookPro18,4 arm64; `NSScreen.maximumFramesPerSecond` de la pantalla principal informó 60. El ejecutable instalado coincide con el del ZIP inmutable de 0.9.51, SHA-256 del ejecutable `f0e054716bbfdedc975b6ec3ff15fa6554774b25089ae270a4624c1b9fd18cf4`. No se sustituyó la instalación ni se restableció TCC.
+
+- `--check-window-motion` de **0.9.51**: tres ventanas AppKit desechables, cuatro pasos, 92,87 ms de trabajo mediano por paso y máximo de 265,82 ms; confirmación de los destinos AX y WindowServer a los 503,53 ms. Incluye el coste del propio observador. No comienza en down, atajo ni movimiento físico. No comparar estas cifras con las históricas de otro día como si fuera una mejora del motor.
+- Dos observaciones pasivas del proceso **0.9.51** de una sesión normal: 122,94 s, 1,505 % de un núcleo, RSS 46,56–55,73 MiB; otras 122,43 s, 0,98 % y RSS 48,77–55,64 MiB, 13,967 despertares por interrupción/s y 0 de paquete/s. No se controló la interacción del usuario; son muestras de contexto, no reposo controlado ni una comparación energética A/B.
+
+**Comprobaciones nativas de 0.10 en Apple Silicon.** Se ejecutaron los diagnósticos en procesos separados de la instancia instalada, con ventanas desechables o eventos locales, sin inyectar combinaciones en el escritorio.
+
+- `--check-tiling-observers`: el observador AX de producción recibió cambio de título, redimensionado, minimización, restauración y creación del PID esperado, con Borde apagado y sin acción del ratón. Confirma esa app AppKit, no la cobertura de todos los proveedores de AX.
+- `--check-tab-controls`: 256 invalidaciones produjeron una entrega en modos comunes; un `CADisplayLink` real de `NSScreen` entregó un único cuadro y quedó en pausa. El gesto local conservó ⌥ con el puntero inmóvil y usó el punto y los modificadores del up. El `NSPanel` respondió a número, Tab, Mayús-Tab, Intro repetido y Escape sin aplicar una plantilla por una repetición. También pasaron cancelación de navegación, topología, pausa y 12.000 callbacks en 16 ráfagas reentrantes. Estos casos no suspenden físicamente el Mac ni prueban presentación en pantalla a 120 Hz.
+- `--check-priority-shortcuts`: 20 ciclos de alta/baja del tap y una reserva Carbon real; dos pulsaciones dirigidas al destino local Carbon se entregaron al presionar, sin duplicado por mantener o soltar. No se verificó prioridad frente a otro gestor ni se accionaron teclas globales. Los recorridos nativos de Ajustes y Ayuda pasaron en español e inglés.
+- `--check-window-motion` de la candidata: ocho pasos para tres ventanas externas desechables; trabajo mediano 6,70 ms, máximo 30,92 ms y confirmación por AX y WindowServer a 227,24 ms. Es una ejecución de **colocación programática animada**, no de resize con la mano. Ni este dato ni el de 0.9.51 estiman por sí solos el ahorro atribuible a la nueva arquitectura.
+
+**Manipulación directa, `--check-tiling-interaction`.** Dos ventanas de un proceso AppKit externo. La prueba espera el cambio de tamaño real del propietario, entrega el punto al gestor y observa el reparto con AX y WindowServer. No espera al ratón físico ni mide el instante de presentación. Una ejecución release con traza local produjo:
+
+| Modo y orden en el mismo proceso | Movimiento → guía enviada | Up → primera petición AX | Up → vecina observada en WindowServer | Up → todos los destinos confirmados |
+|---|---:|---:|---:|---:|
+| Predeterminado, primer gesto/paneles fríos | 24,52 ms | 11,69 ms | 40,36 ms | 40,50 ms |
+| En vivo, segundo gesto/paneles reutilizados | 0,32 ms | 10,04 ms | 37,41 ms | 37,93 ms |
+
+En ambos casos la ventana en mano conservó el tamaño impuesto por su propietario. La vecina cambió antes del up **solo** en modo en vivo. El reparto final coincidió en los dos modos, sin una segunda animación. Una observación por fila no permite comparar modos, calcular p95 de producción ni atribuir causalidad: se confunden modalidad y calentamiento. La primera guía superó un intervalo nominal de 60 Hz; el primer marco vecino observado tras el up superó dos. Una consulta de WindowServer puede ver el cambio más tarde de lo que lo dibujó el sistema. No hay base para afirmar que ya se cumplan las puertas del PRD.
+
+La prueba final del selector también entregó `mouseEntered:` a otra tarjeta tras la navegación: el puntero inmóvil no sustituyó la selección del teclado al desplazarse la lista. La regresión del modelo comprueba que activar Reducir movimiento durante una interpolación alcanza el destino en la siguiente muestra autorizada; no se cambió esa preferencia del sistema.
+
+**Integración:** `./scripts/check.sh` pasó en el árbol de trabajo: formato, Clippy sin advertencias, 320 pruebas aprobadas, nueve ignoradas y plist válido. `./scripts/bundle.sh --universal` produjo `dist/AMSpace.app` con firma ad hoc verificada y ejecutable `x86_64 arm64`. Los diagnósticos se ejecutaron en la arquitectura arm64; compilar la otra arquitectura no equivale a probar un Mac Intel. No se modificó `appcast.xml`.
+
+**Puerta estable pendiente:** faltan los pares controlados A/A y A/B del [PRD, sección 7](PRD_0.10.md), coste del conjunto AMSpace + WindowServer + propietarios, energía, teclado/trackpad físicos, 120 Hz/VRR, sesión prolongada, VoiceOver y hardware Intel/macOS 13. No se ha acreditado «cero impacto» ni latencia física nula. Sin aprobación de esas puertas no se anuncia el catálogo.
+
 ## 0.9.51/build 106 — Flotantes sobre pestañas y envío entre escritorios
 
 - En Apple Silicon, `--check-floating-tabs` confirmó en WindowServer el orden flotante → tira → ventana del grupo, tanto al crear la tira como al restaurarla. En el solapamiento, la tira no capturó el punto y la flotante mantuvo el foco AX. Pasaron también `--check-tab-stacking` y `--check-tab-controls`.

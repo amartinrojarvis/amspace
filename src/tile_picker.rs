@@ -10,7 +10,7 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel},
     sel,
 };
-use objc2_foundation::{NSRect, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSString};
 use std::{ptr, sync::OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,17 +280,24 @@ extern "C-unwind" fn send_event(panel: Obj, _: Sel, event: Obj) {
         let flags: usize = msg_send![event, modifierFlags];
         if kind == 10 && flags & ((1 << 18) | (1 << 19) | (1 << 20)) == 0 {
             let key: u16 = msg_send![event, keyCode];
-            crate::ui::layout_picker_key(key, flags & (1 << 17) != 0);
-        } else {
-            let _: () = msg_send![super(panel, class!(NSPanel)), sendEvent:event];
+            let shift = flags & (1 << 17) != 0;
+            if let Some(input) = key_input(key, 1, shift) {
+                let repeated: Bool = msg_send![event, isARepeat];
+                if !repeated.as_bool() || matches!(input, Input::Move(_)) {
+                    let timestamp: f64 = msg_send![event, timestamp];
+                    crate::ui::layout_picker_key(panel, key, shift, Some(timestamp));
+                }
+                return;
+            }
         }
+        let _: () = msg_send![super(panel, class!(NSPanel)), sendEvent:event];
     }
 }
 extern "C-unwind" fn resign(panel: Obj, _: Sel) {
     unsafe {
         let _keep = Retained::retain(panel);
         let _: () = msg_send![super(panel, class!(NSPanel)), resignKeyWindow];
-        crate::ui::cancel_layout_picker();
+        crate::ui::cancel_layout_picker(panel);
     }
 }
 fn button_class() -> &'static AnyClass {
@@ -301,13 +308,20 @@ fn button_class() -> &'static AnyClass {
             sel!(mouseEntered:),
             entered as extern "C-unwind" fn(Obj, Sel, Obj),
         );
+        b.add_method(
+            sel!(mouseMoved:),
+            entered as extern "C-unwind" fn(Obj, Sel, Obj),
+        );
         b.register()
     })
 }
 extern "C-unwind" fn entered(button: Obj, _: Sel, _: Obj) {
     let tag: isize = unsafe { msg_send![button, tag] };
     if tag >= 0 {
-        crate::ui::layout_picker_hover(tag as usize);
+        let panel: Obj = unsafe { msg_send![button, window] };
+        if !panel.is_null() {
+            crate::ui::layout_picker_hover(panel, tag as usize);
+        }
     }
 }
 unsafe fn choice(
@@ -329,7 +343,7 @@ unsafe fn choice(
         let _: () = msg_send![&button,setAccessibilityLabel:&*NSString::from_str(name)];
         if index >= 0 && enabled {
             let tracking: Allocated<AnyObject> = msg_send![class!(NSTrackingArea), alloc];
-            let tracking: Retained<AnyObject> = msg_send![tracking,initWithRect:NSRect::ZERO,options:(1usize|128|512),owner:&*button,userInfo:ptr::null::<AnyObject>()];
+            let tracking: Retained<AnyObject> = msg_send![tracking,initWithRect:NSRect::ZERO,options:(1usize|2|128|512),owner:&*button,userInfo:ptr::null::<AnyObject>()];
             let _: () = msg_send![&button,addTrackingArea:&*tracking];
         }
         let _: () = msg_send![parent,addSubview:&*button];
@@ -406,6 +420,9 @@ pub struct Picker {
     pub context: PickerContext,
     pub selected: usize,
     pub columns: usize,
+    // Scrolling a keyboard-selected card under a stationary pointer may emit
+    // mouseEntered. Do not turn that geometry change into a user selection.
+    keyboard_pointer: Option<NSPoint>,
     valid: Vec<bool>,
     titles: Vec<String>,
     custom: Vec<crate::custom_templates::Template>,
@@ -415,6 +432,10 @@ pub struct Picker {
     status: Obj,
 }
 impl Picker {
+    pub fn is_panel_id(&self, id: isize) -> bool {
+        let number: isize = unsafe { msg_send![&*self.panel, windowNumber] };
+        number == id
+    }
     pub fn new(context: PickerContext, target: Obj, defaults: Obj) -> Option<Self> {
         unsafe {
             let screens: Obj = msg_send![class!(NSScreen), screens];
@@ -686,6 +707,7 @@ impl Picker {
                 context,
                 selected,
                 columns,
+                keyboard_pointer: None,
                 valid,
                 titles,
                 custom,
@@ -702,6 +724,22 @@ impl Picker {
         unsafe {
             let _: () = msg_send![&self.panel,makeKeyAndOrderFront:ptr::null::<AnyObject>()];
         }
+    }
+    pub(crate) fn keyboard_navigation(&mut self) {
+        self.keyboard_pointer = Some(unsafe { msg_send![class!(NSEvent), mouseLocation] });
+    }
+    pub(crate) fn hover(&mut self, panel: Obj, index: usize) {
+        if !std::ptr::eq(Retained::as_ptr(&self.panel), panel) {
+            return;
+        }
+        if let Some(origin) = self.keyboard_pointer {
+            let now: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+            if (now.x - origin.x).abs().max((now.y - origin.y).abs()) < 0.5 {
+                return;
+            }
+            self.keyboard_pointer = None;
+        }
+        self.select(index);
     }
     pub(crate) fn select_number(&mut self, index: usize) {
         if index < self.template_count() {
@@ -720,6 +758,7 @@ impl Picker {
         if index < self.valid.len() && self.valid[index] && index != self.selected {
             let previous = std::mem::replace(&mut self.selected, index);
             self.render(Some(previous));
+            crate::interaction_trace::mark(crate::interaction_trace::Stage::Preview);
         }
     }
     pub fn move_selection(&mut self, offset: isize) {

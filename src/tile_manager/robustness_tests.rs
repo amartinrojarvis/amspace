@@ -42,6 +42,26 @@ fn geometry(desktop: &Desktop, area: NSRect, case: &str) {
 }
 
 #[test]
+fn lagging_compositor_never_triggers_a_duplicate_write_or_false_confirmation() {
+    let bounds = rect(20., 40., 480., 320.);
+    let before = rect(90., 80., 620., 450.);
+    let mut v = Verification::new(bounds);
+    let now = v.due;
+    assert_eq!(
+        v.observed(Some(bounds), before, now),
+        VerificationStep::Wait
+    );
+    assert_eq!(
+        v.observed(Some(bounds), before, v.due),
+        VerificationStep::Rejected
+    );
+    assert_eq!(
+        v.observed(Some(bounds), bounds, v.due),
+        VerificationStep::Complete
+    );
+}
+
+#[test]
 fn placement_faults_are_bounded_and_repeated_notifications_do_not_restart_limits() {
     let start = Instant::now();
     let target = rect(-1080., -300., 1060., 600.);
@@ -50,6 +70,7 @@ fn placement_faults_are_bounded_and_repeated_notifications_do_not_restart_limits
     for accepted in [false, true] {
         for delay in [0, 1, 59, 60, 61, 600, 5000] {
             let mut verification = Verification {
+                cause: Cause::EMPTY,
                 target,
                 due: start + Duration::from_millis(60),
                 retried: false,

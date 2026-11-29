@@ -117,7 +117,7 @@ The settings support keyboard navigation and Accessibility labels. With the app 
 
 In **Settings → Tiling → Default layouts**, choose one of the eight built-in layouts for landscape displays and another for portrait displays. Each display uses the orientation of its usable area, including when transferring a window to another desktop or monitor. Both initially use Spiral. Explicit desktop/display choices, including saved distributions you have applied, take precedence and are not replaced when these defaults change. Desktops without their own layout adopt changes through the existing reconciliation; changing defaults does not move windows while tiling is disabled or paused.
 
-The mosaic placements are interpolated with a smooth curve (160 ms, one write per changed attribute in each frame). You can disable that interpolation with **Animate placements** in Tiling: each window moves to its destination with a single AX write and the timer returns to the repair rhythm. When re-selecting the already active desktop there is no native slide, so AMSpace draws a soft full-screen red frame as confirmation; it turns off with **Border on re-selecting the desktop** in Menu bar. Both switches save their value in `tile.animate` and `flash`.
+**Animate placements** (`tile.animate`) controls decorative transitions. It does not add a second animation on resize release. macOS **Reduce Motion** does not overwrite your saved preference. **Border on re-selecting the desktop** (`flash`) independently controls the red confirmation when choosing the active desktop again.
 
 ### Tabs and helpers
 
@@ -240,13 +240,13 @@ This is a native adaptation of the interaction of [Omarchy/Hyprland](https://git
 
 Drag an edge or corner of a tiled window: macOS controls the window during the gesture and AMSpace computes the divisions from its initial geometry. If you enable **Preview when resizing**, it shows the proposed split; on release it confirms the proportion and places the neighbors. The outer limits stay fixed and each application's minimums are respected, besides the minimum of 120 × 90 points per sheet. Selecting a template, even the current one, rebuilds its initial split. Closing a window keeps the adjusted proportions of the other divisions; its sister takes the freed slot.
 
-The automatic repositionings are interpolated during 160 ms with a quintic ease-in/ease-out curve, with null velocity and acceleration at the ends. A real gesture interrupts the pending writes to give priority to the mouse; AMSpace does not compete with the native resizing through per-frame AX writes.
+**Adjust neighboring windows while dragging** is separate from the guide and off by default. macOS keeps control of the window you grabbed. With this option off, neighboring windows wait for release; when on, the tiler can adjust visible neighbors during the gesture. Slow applications may take longer to accept geometry: a requested frame is not a confirmed frame.
 
 In **Mosaic → Floating apps… → Add application…**, select an installed application. The list allows removing rules and is kept between restarts. Each rule is identified by the application's bundle ID and is applied when the manager incorporates a new window; it does not retroactively modify those already managed. The shortcut or top drop zone can return a specific window to tiling without removing its application's rule.
 
 The manager checks the real geometry when readjusting: an interrupted animation does not leave its destination marked as completed. The expansion is reapplied after placing the window, avoiding sizes limited by its previous position. When removing tiles, the remaining ones occupy the full usable area, respecting the margins and gaps. If a division produces tiles too small, their proportions are adjusted within the chosen template; the limits imposed by applications are notified without retrying indefinitely.
 
-The tiling timer runs at 60 Hz during animations and drags, at 12.5 Hz during settling/verification and at 4 Hz at rest. The ordinary reconciliation of screens and windows uses a 500 ms interval, except explicit changes and pending work. Intermediate frames only write the attributes that change. The macOS compositor presents the windows; AMSpace captures no textures nor adds a second graphical copy of foreign windows. These intervals are the programmer's targets, not an FPS guarantee: the AX response depends on each application.
+The tiler wakes for events and outstanding deadlines. AMSpace shortcuts do not wait for pointer movement. When another app changes geometry from its keyboard, AMSpace follows the window change rather than monitoring the keys you type. Full native coverage needs no idle tiling timer; partial coverage uses a shared fallback, not a timer per window. The macOS compositor presents the windows. AMSpace neither captures nor duplicates their contents.
 
 ### Virtual grid and saved layout
 
@@ -262,7 +262,7 @@ The review lists tiled windows on visible desktops. Tab groups keep their member
 
 Repositioning the windows of a snapped grid keeps their slots and proportions; it swaps or reorders which window occupies each slot. Resizing from an outer corner adjusts the opposite internal division keeping the screen limit, including the case of one left window and two stacked on the right.
 
-When switching Space, the manager keeps the mosaic and pauses the geometry queries and writes for 400 ms from the last notice to let the native transition finish. Then it demands stable samples and queries membership more frequently for another 600 ms, before returning to the usual polling. When moving a window to another Space, it removes its sheet from the origin without restarting the proportions and places it directly on the destination, avoiding a second animation. Transiently incomplete readings are not equivalent to closed windows.
+On a Space change, the manager preserves the mosaic and waits for the native transition and stable membership before writing. When moving a window, it removes the source leaf only after macOS confirms the destination; an incomplete inventory does not mean the window closed.
 
 In Spiral, new windows continue the turn of the last division, even if another window has the focus. The adjusted sizes and the turn direction are kept after closing windows. The application does not automatically replace Spiral with Grid: if the minimums do not fit, it shows a notice. You can rebuild the initial shape by choosing **Spiral** again in the template picker.
 

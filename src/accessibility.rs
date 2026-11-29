@@ -2,6 +2,9 @@
 use objc2_foundation::{NSPoint, NSSize, NSString, ns_string};
 use std::{ffi::c_void, ptr};
 pub type Cf = *const c_void;
+#[path = "tiling_observers.rs"]
+mod tiling_observers;
+pub(crate) use tiling_observers::{ObserverProbe, TilingObservers, note_front_pid};
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(value: Cf);
@@ -132,6 +135,9 @@ pub fn attr(element: Cf, key: &str) -> Option<Owned> {
     if element.is_null() {
         return None;
     }
+    if key == "AXWindows" {
+        crate::interaction_trace::count(crate::interaction_trace::Counter::AxInventory);
+    }
     let dynamic_key;
     let name = if let Some(name) = common_attribute_key(key) {
         name
@@ -192,10 +198,14 @@ pub fn request_permission() {
 }
 pub fn application(pid: i32) -> Option<Owned> {
     let app = Owned::new(unsafe { AXUIElementCreateApplication(pid) })?;
-    unsafe {
-        AXUIElementSetMessagingTimeout(app.0, 0.08);
-    }
-    Some(app)
+    (unsafe { AXUIElementSetMessagingTimeout(app.0, 0.08) } == 0).then_some(app)
+}
+fn bounded_window(window: Cf) -> bool {
+    !window.is_null()
+        && unsafe {
+            CFGetTypeID(window) == AXUIElementGetTypeID()
+                && AXUIElementSetMessagingTimeout(window, 0.08) == 0
+        }
 }
 pub fn window_id(window: Cf) -> Option<u32> {
     type GetId = unsafe extern "C" fn(Cf, *mut u32) -> i32;
@@ -300,7 +310,7 @@ pub fn destroyed(window: Cf) -> bool {
 pub fn window_for_id(pid: i32, id: u32) -> Option<Owned> {
     let windows = attr(application(pid)?.0, "AXWindows")?;
     for window in array(windows.0) {
-        if window_id(window) == Some(id) {
+        if bounded_window(window) && window_id(window) == Some(id) {
             return Owned::new(unsafe { CFRetain(window) });
         }
     }
@@ -313,13 +323,14 @@ pub fn application_windows(pid: i32) -> Option<std::collections::HashMap<u32, Ow
     if unsafe { CFGetTypeID(windows.0) != CFArrayGetTypeID() } {
         return None;
     }
-    Some(
-        array(windows.0)
-            .filter_map(|window| {
-                Some((window_id(window)?, Owned::new(unsafe { CFRetain(window) })?))
-            })
-            .collect(),
-    )
+    array(windows.0)
+        .map(|window| {
+            if !bounded_window(window) {
+                return None;
+            }
+            Some((window_id(window)?, Owned::new(unsafe { CFRetain(window) })?))
+        })
+        .collect()
 }
 /// The AXTabGroup element identifies the native tabbed window across selected
 /// NSWindow IDs. Retain that identity; tab buttons and titles are not stable.
@@ -381,23 +392,43 @@ pub fn geometry(window: Cf) -> Option<(NSPoint, NSSize)> {
             &mut values,
         )
     });
+    if !allows_individual_reads(status) {
+        return None;
+    }
     if status == 0
         && let Some(values) = Owned::new(values)
     {
         let mut entries = array(values.0);
         if entries.len() == 4 {
-            let minimized = boolean(entries.next()?);
-            let fullscreen = boolean(entries.next()?);
+            let [m, f, p, s] = [
+                entries.next()?,
+                entries.next()?,
+                entries.next()?,
+                entries.next()?,
+            ];
+            if [m, f, p, s].into_iter().any(|value| {
+                let mut error = 0_i32;
+                !value.is_null()
+                    && unsafe {
+                        CFGetTypeID(value) == AXValueGetTypeID()
+                            && AXValueGetValue(value, 5, ptr::addr_of_mut!(error).cast())
+                    }
+                    && !allows_individual_reads(error)
+            }) {
+                return None;
+            }
+            let minimized = boolean(m);
+            let fullscreen = boolean(f);
             if minimized == Some(true) || fullscreen == Some(true) {
                 return None;
             }
             // Some providers expose these optional flags only individually.
-            if (minimized.is_none() && flag(window, "AXMinimized"))
-                || (fullscreen.is_none() && flag(window, "AXFullScreen"))
+            if (minimized.is_none() && geometry_flag(window, ns_string!("AXMinimized"))?)
+                || (fullscreen.is_none() && geometry_flag(window, ns_string!("AXFullScreen"))?)
             {
                 return None;
             }
-            if let Some(frame) = decode_geometry(entries.next()?, entries.next()?) {
+            if let Some(frame) = decode_geometry(p, s) {
                 return Some(frame);
             }
         }
@@ -406,8 +437,25 @@ pub fn geometry(window: Cf) -> Option<(NSPoint, NSSize)> {
     geometry_individual(window)
 }
 
+// Only unsupported/incomplete batches warrant extra IPC. Invalid, busy and
+// disconnected elements are unknown, not a reason to issue four more calls.
+fn allows_individual_reads(status: i32) -> bool {
+    matches!(status, 0 | -25205 | -25208 | -25212)
+}
+fn geometry_flag(window: Cf, name: &NSString) -> Option<bool> {
+    let mut out = ptr::null();
+    let status = unsafe { AXUIElementCopyAttributeValue(window, cf(name), &mut out) };
+    match status {
+        0 => boolean(Owned::new(out)?.0),
+        -25205 | -25208 | -25212 => Some(false),
+        _ => None,
+    }
+}
+
 fn geometry_individual(window: Cf) -> Option<(NSPoint, NSSize)> {
-    if flag(window, "AXMinimized") || flag(window, "AXFullScreen") {
+    if geometry_flag(window, ns_string!("AXMinimized"))?
+        || geometry_flag(window, ns_string!("AXFullScreen"))?
+    {
         return None;
     }
     let p = attr(window, "AXPosition")?;
@@ -498,6 +546,7 @@ pub fn focus(window: Cf, pid: i32) -> bool {
         return false;
     };
     // Raising a background window alone does not make its app active.
+    crate::interaction_trace::mark(crate::interaction_trace::Stage::NativeRequest);
     unsafe {
         AXUIElementSetAttributeValue(app.0, cf(ns_string!("AXFrontmost")), kCFBooleanTrue);
     }
@@ -505,6 +554,7 @@ pub fn focus(window: Cf, pid: i32) -> bool {
 }
 
 pub(crate) fn focus_only_window(window: Cf) -> bool {
+    crate::interaction_trace::mark(crate::interaction_trace::Stage::NativeRequest);
     unsafe {
         AXUIElementSetAttributeValue(window, cf(ns_string!("AXMain")), kCFBooleanTrue);
         AXUIElementSetAttributeValue(window, cf(ns_string!("AXFocused")), kCFBooleanTrue);
@@ -784,9 +834,28 @@ pub(crate) fn integral_frame(frame: objc2_foundation::NSRect) -> objc2_foundatio
         (frame.origin.y + frame.size.height).round() - y,
     )
 }
+fn geometry_allowed() -> bool {
+    !crate::desktop_mode::active() && !crate::ui::geometry_barrier_pending()
+}
+fn write_geometry(window: Cf, attribute: &NSString, value: Cf) -> i32 {
+    if !geometry_allowed() {
+        return -25202;
+    }
+    crate::interaction_trace::mark(crate::interaction_trace::Stage::FirstAx);
+    crate::interaction_trace::count(crate::interaction_trace::Counter::AxWrite);
+    unsafe { AXUIElementSetAttributeValue(window, cf(attribute), value) }
+}
 pub fn set_frame(window: Cf, frame: objc2_foundation::NSRect) -> bool {
     crate::desktop_mode::refresh();
-    if crate::desktop_mode::active() {
+    set_frame_while(window, frame, || true)
+}
+/// The caller has refreshed presentation just before a bounded native batch.
+pub(crate) fn set_frame_while(
+    window: Cf,
+    frame: objc2_foundation::NSRect,
+    proceed: impl Fn() -> bool,
+) -> bool {
+    if !proceed() || !geometry_allowed() || !bounded_window(window) {
         return false;
     }
     unsafe extern "C" {
@@ -811,19 +880,22 @@ pub fn set_frame(window: Cf, frame: objc2_foundation::NSRect) -> bool {
     else {
         return false;
     };
-    unsafe {
-        // Size first permits movement from a larger display to a smaller one.
-        apply_frame(
-            || {
-                !crate::desktop_mode::active()
-                    && AXUIElementSetAttributeValue(window, cf(ns_string!("AXSize")), s.0) == 0
-            },
-            || {
-                !crate::desktop_mode::active()
-                    && AXUIElementSetAttributeValue(window, cf(ns_string!("AXPosition")), p.0) == 0
-            },
-        )
-    }
+    // A synchronous write can reenter AppKit: check barriers inside each setter.
+    let failed = std::cell::Cell::new(false);
+    let write = |attribute: &NSString, value: Cf| {
+        if failed.get() || !proceed() {
+            return false;
+        }
+        let status = write_geometry(window, attribute, value);
+        if matches!(status, -25202 | -25204 | -25211) {
+            failed.set(true);
+        }
+        status == 0
+    };
+    apply_frame(
+        || write(ns_string!("AXSize"), s.0),
+        || write(ns_string!("AXPosition"), p.0),
+    )
 }
 
 /// Intermediate animation frames only write attributes that changed. The final
@@ -833,6 +905,23 @@ pub fn set_frame_step(
     previous: objc2_foundation::NSRect,
     next: objc2_foundation::NSRect,
 ) -> bool {
+    frame_step(window, previous, next, true, || true)
+}
+pub(crate) fn set_frame_step_while(
+    window: Cf,
+    previous: objc2_foundation::NSRect,
+    next: objc2_foundation::NSRect,
+    proceed: impl Fn() -> bool,
+) -> bool {
+    frame_step(window, previous, next, false, proceed)
+}
+fn frame_step(
+    window: Cf,
+    previous: objc2_foundation::NSRect,
+    next: objc2_foundation::NSRect,
+    refresh: bool,
+    proceed: impl Fn() -> bool,
+) -> bool {
     let next = integral_frame(next);
     let changed = frame_changes(integral_frame(previous), next);
     if changed == (false, false) {
@@ -840,8 +929,11 @@ pub fn set_frame_step(
         // native write means no need to enumerate WindowServer for permission.
         return true;
     }
-    crate::desktop_mode::refresh();
-    if crate::desktop_mode::active() {
+    // A live batch already refreshed the compositor in its input turn.
+    if refresh {
+        crate::desktop_mode::refresh();
+    }
+    if !proceed() || !geometry_allowed() || !bounded_window(window) {
         return false;
     }
     unsafe extern "C" {
@@ -849,14 +941,14 @@ pub fn set_frame_step(
     }
     apply_changed_frame(
         changed,
-        || !crate::desktop_mode::active(),
+        || proceed() && geometry_allowed(),
         || {
             let Some(value) =
                 Owned::new(unsafe { AXValueCreate(2, (&next.size as *const NSSize).cast()) })
             else {
                 return false;
             };
-            unsafe { AXUIElementSetAttributeValue(window, cf(ns_string!("AXSize")), value.0) == 0 }
+            write_geometry(window, ns_string!("AXSize"), value.0) == 0
         },
         || {
             let Some(value) =
@@ -864,9 +956,7 @@ pub fn set_frame_step(
             else {
                 return false;
             };
-            unsafe {
-                AXUIElementSetAttributeValue(window, cf(ns_string!("AXPosition")), value.0) == 0
-            }
+            write_geometry(window, ns_string!("AXPosition"), value.0) == 0
         },
     )
 }
@@ -883,12 +973,8 @@ fn apply_changed_frame(
     size: impl FnOnce() -> bool,
     position: impl FnOnce() -> bool,
 ) -> bool {
-    let mut ok = true;
-    if changed.0 {
-        if !allowed() {
-            return false;
-        }
-        ok &= size();
+    if changed.0 && (!allowed() || !size()) {
+        return false;
     }
     if changed.1 {
         // An AX size write can run a nested loop and enter Mission Control.
@@ -896,9 +982,9 @@ fn apply_changed_frame(
         if !allowed() {
             return false;
         }
-        ok &= position();
+        return position();
     }
-    ok
+    true
 }
 
 // An app may clamp the first expansion against the old screen edge. Apply the
@@ -915,6 +1001,15 @@ fn apply_frame(mut size: impl FnMut() -> bool, mut position: impl FnMut() -> boo
 #[cfg(test)]
 mod placement_tests {
     use super::*;
+    #[test]
+    fn dead_ax_elements_do_not_trigger_individual_geometry_requests() {
+        for error in [-25204, -25202, -25211] {
+            assert!(!allows_individual_reads(error));
+        }
+        for supported_fallback in [-25205, -25208, -25212] {
+            assert!(allows_individual_reads(supported_fallback));
+        }
+    }
     #[test]
     fn null_create_copy_results_do_not_construct_an_owner() {
         assert!(Owned::new(ptr::null()).is_none());

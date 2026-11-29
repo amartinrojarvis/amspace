@@ -1,4 +1,5 @@
 //! Main-thread macOS adapter. Layout calculations live in `tiling`.
+use crate::interaction_trace::{self as timing, Stage as Effect, Token as Cause};
 use crate::model::{TAB_ICON_BACKING, TabAccent};
 use crate::{
     accessibility as ax,
@@ -81,15 +82,22 @@ fn centered_resize_request(
 }
 fn trace_tiling() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("AMSPACE_TRACE_TILING").is_some())
+    *ENABLED.get_or_init(|| std::env::var_os("AMSPACE_DEBUG_TILE_GEOMETRY").is_some())
 }
 pub type Workspace = (u32, u64); // Display identity + native Space identity.
 
+mod direct;
+#[path = "tile_manager/event_clock.rs"]
+mod event_clock;
 #[path = "tile_manager/float_drop.rs"]
 mod float_drop;
 #[cfg(test)]
 #[path = "tile_manager/float_drop_tests.rs"]
 mod float_drop_tests;
+mod interaction_fixture;
+mod live_resize;
+#[path = "tile_manager/native_identity.rs"]
+mod native_identity;
 #[cfg(test)]
 mod robustness_tests;
 
@@ -290,8 +298,7 @@ struct Drag {
     start: NSRect,
     point: NSPoint,
     drop: Option<(Workspace, DropIntent)>,
-    candidate: Option<(Workspace, DropIntent)>,
-    candidate_since: Instant,
+    drop_anchor: Option<NSPoint>,
     moved: bool,
     resized: bool,
     resize_gesture: bool,
@@ -601,6 +608,8 @@ impl PreviewContext {
     }
 }
 struct PendingDrop {
+    pid: i32,
+    cause: Cause,
     id: u32,
     source: Workspace,
     destination: Workspace,
@@ -643,6 +652,12 @@ fn arrival_proposal(
 }
 
 type TileFrames = Vec<(u32, NSRect)>;
+struct ResizeGuide {
+    id: u32,
+    frame: NSRect,
+    point: NSPoint,
+    frames: TileFrames,
+}
 
 fn fit_scan(
     desktop: &mut Desktop,
@@ -766,7 +781,7 @@ impl Drag {
         self.float_hover = contains(frame, point);
         if self.float_hover {
             self.drop = None;
-            self.candidate = None;
+            self.drop_anchor = None;
         }
         Some((frame, self.float_hover))
     }
@@ -780,21 +795,28 @@ impl Drag {
             && !self.resized
     }
 
+    /// Spatial hysteresis (R2): a band of at most 3 pt around the last
+    /// accepted sample, never wider than half the smaller zone side. Inside
+    /// the band the previous destination is retained without another solve;
+    /// crossing it adopts the new one on the very same sample, so the guide is
+    /// never one destination behind. The release always decides by its own
+    /// point, so a short gesture with no intermediate sample still commits.
     fn update_drop(
         &mut self,
         candidate: Option<(Workspace, DropIntent)>,
-        now: Instant,
+        point: NSPoint,
         released: bool,
     ) {
-        if candidate != self.candidate {
-            self.candidate = candidate;
-            self.candidate_since = now;
-        }
-        if released
-            || self.drop.is_none()
-            || now.duration_since(self.candidate_since) >= Duration::from_millis(70)
-        {
+        let band = 3f64.min(self.area.size.width.min(self.area.size.height) / 2.);
+        let inside = !released
+            && self.drop.is_some()
+            && candidate != self.drop
+            && self
+                .drop_anchor
+                .is_some_and(|a| (point.x - a.x).abs().max((point.y - a.y).abs()) <= band);
+        if !inside {
             self.drop = candidate;
+            self.drop_anchor = candidate.map(|_| point);
         }
     }
     fn resize_proposal(
@@ -897,6 +919,7 @@ fn resolve_gesture(
 }
 #[derive(Clone, Copy)]
 struct Verification {
+    cause: Cause,
     target: NSRect,
     due: Instant,
     retried: bool,
@@ -913,6 +936,7 @@ enum VerificationStep {
 impl Verification {
     fn new(target: NSRect) -> Self {
         Self {
+            cause: Cause::current(),
             target,
             due: Instant::now() + Duration::from_millis(60),
             retried: false,
@@ -946,8 +970,29 @@ impl Verification {
         self.due = now + Duration::from_millis(60);
         VerificationStep::Retry
     }
+    /// If AX is already correct, do not send the same setter to hurry the
+    /// compositor. Give its observation one bounded grace interval instead.
+    fn observed(
+        &mut self,
+        actual: Option<NSRect>,
+        frame: NSRect,
+        now: Instant,
+    ) -> VerificationStep {
+        if actual.is_some_and(|r| near(r, self.target)) && !near(frame, self.target) {
+            if now >= self.due {
+                if self.retried {
+                    return VerificationStep::Rejected;
+                }
+                self.retried = true;
+                self.due = now + Duration::from_millis(60);
+            }
+            return VerificationStep::Wait;
+        }
+        self.step(actual, now)
+    }
 }
 struct Transition {
+    cause: Cause,
     _geometry_session: Option<std::rc::Rc<ax::GeometrySession>>,
     from: NSRect,
     to: NSRect,
@@ -1009,7 +1054,12 @@ impl SpaceReentry {
     }
 }
 impl Transition {
-    fn sample(&mut self, now: Instant) -> (NSRect, bool) {
+    fn sample(&mut self, now: Instant, animate: bool) -> (NSRect, bool) {
+        // A change in Reduce Motion or the user's preference takes effect on
+        // the next authorized write, even for an already-running transition.
+        if !animate {
+            return (ax::integral_frame(self.to), true);
+        }
         // Preparing AX sessions for several apps can take time. Start the batch
         // on its first frame, so late enumeration cannot consume the animation.
         let started = *self.started.get_or_insert(now);
@@ -1031,14 +1081,25 @@ struct MembershipGrace {
     since: HashMap<u32, Instant>,
 }
 impl MembershipGrace {
+    #[cfg(test)]
     fn retained(
         &mut self,
         uncertain: &HashSet<u32>,
         native_confirmed: &HashSet<u32>,
         now: Instant,
     ) -> HashSet<u32> {
-        self.since
-            .retain(|id, _| uncertain.contains(id) && !native_confirmed.contains(id));
+        self.retained_in(uncertain, native_confirmed, now, |_| true)
+    }
+    fn retained_in(
+        &mut self,
+        uncertain: &HashSet<u32>,
+        native_confirmed: &HashSet<u32>,
+        now: Instant,
+        affected: impl Fn(u32) -> bool,
+    ) -> HashSet<u32> {
+        self.since.retain(|id, _| {
+            !affected(*id) || (uncertain.contains(id) && !native_confirmed.contains(id))
+        });
         uncertain
             .iter()
             .copied()
@@ -1247,6 +1308,10 @@ struct HintBadge {
 }
 #[derive(Default)]
 pub struct Manager {
+    events: event_clock::Work,
+    direct: std::collections::VecDeque<direct::Batch>,
+    live: live_resize::Live,
+    resize_guide: Option<ResizeGuide>,
     desktops: HashMap<Workspace, Desktop>,
     windows: HashMap<u32, Managed>,
     floating: HashSet<u32>,
@@ -1811,6 +1876,8 @@ impl Manager {
     fn commit_tab_detach(&mut self, drag: TabDrag) {
         if let Some(proposed) = drag.proposed {
             self.commit_tab_model(drag.space, drag.id, proposed);
+            self.queue_direct(drag.space, drag.id);
+            self.drain_direct();
         }
     }
 
@@ -2534,6 +2601,7 @@ impl Manager {
         self.dirty = true;
     }
     pub fn invalidate(&mut self) {
+        self.events.full = true;
         self.dirty = true;
         self.last_scan = None;
         self.last_area_update = None;
@@ -2593,6 +2661,8 @@ impl Manager {
         self.space_changed_with_visible_at(now, &[]);
     }
     fn space_changed_with_visible_at(&mut self, now: Instant, visible: &[Workspace]) {
+        self.direct.clear();
+        self.end_live_resize();
         self.reentry_preserved = self
             .active_areas
             .iter()
@@ -2902,9 +2972,15 @@ impl Manager {
         // and identities, but never replay unverified geometry after the gap.
         self.cancel_placements();
         self.dirty = false;
+        self.events.full = false;
+        self.events.inventory = false;
+        self.events.authority_missing = true;
         self.last_scan = Some(now);
     }
     pub fn cancel_drag(&mut self) {
+        self.direct.clear();
+        self.events.reset_pending();
+        self.end_live_resize();
         self.cancel_placements();
         if self.drag.is_some() || self.pending_drop.is_some() {
             self.invalidate();
@@ -3000,23 +3076,10 @@ impl Manager {
     }
 
     fn show_preview(&mut self, r: NSRect) {
-        self.show_previews(&[r]);
+        self.show_previews(std::iter::once(r));
     }
-    fn show_previews(&mut self, frames: &[NSRect]) {
+    fn show_previews(&mut self, mut frames: impl ExactSizeIterator<Item = NSRect>) {
         unsafe {
-            while self.preview.len() < frames.len() {
-                let p: Allocated<AnyObject> = msg_send![class!(NSPanel), alloc];
-                let p: Retained<AnyObject> = msg_send![p,initWithContentRect:rect(0.,0.,1.,1.),styleMask:128usize,backing:2usize,defer:false];
-                let _: () = msg_send![&p,setReleasedWhenClosed:false];
-                let _: () = msg_send![&p,setOpaque:false];
-                let _: () = msg_send![&p,setBackgroundColor:color(0.42,0.48,0.95,0.3)];
-                let _: () = msg_send![&p,setIgnoresMouseEvents:true];
-                let _: () = msg_send![&p,setHasShadow:false];
-                let _: () = msg_send![&p,setAnimationBehavior:2isize];
-                let _: () = msg_send![&p,setLevel:3isize];
-                let _: () = msg_send![&p,setCollectionBehavior:((1usize<<0)|(1<<3)|(1<<6)|(1<<8))];
-                self.preview.push(p);
-            }
             let screens: Obj = msg_send![class!(NSScreen), screens];
             let first: Obj = msg_send![screens, firstObject];
             if first.is_null() {
@@ -3024,8 +3087,24 @@ impl Manager {
                 return;
             }
             let primary: NSRect = msg_send![first, frame];
-            for (index, p) in self.preview.iter().enumerate() {
-                if let Some(r) = frames.get(index) {
+            // Submit the first visible guide before allocating a second panel.
+            for index in 0..frames.len().max(self.preview.len()) {
+                if index == self.preview.len() {
+                    let p: Allocated<AnyObject> = msg_send![class!(NSPanel), alloc];
+                    let p: Retained<AnyObject> = msg_send![p,initWithContentRect:rect(0.,0.,1.,1.),styleMask:128usize,backing:2usize,defer:false];
+                    let _: () = msg_send![&p,setReleasedWhenClosed:false];
+                    let _: () = msg_send![&p,setOpaque:false];
+                    let _: () = msg_send![&p,setBackgroundColor:color(0.42,0.48,0.95,0.3)];
+                    let _: () = msg_send![&p,setIgnoresMouseEvents:true];
+                    let _: () = msg_send![&p,setHasShadow:false];
+                    let _: () = msg_send![&p,setAnimationBehavior:2isize];
+                    let _: () = msg_send![&p,setLevel:3isize];
+                    let _: () =
+                        msg_send![&p,setCollectionBehavior:((1usize<<0)|(1<<3)|(1<<6)|(1<<8))];
+                    self.preview.push(p);
+                }
+                let p = &self.preview[index];
+                if let Some(r) = frames.next() {
                     let target = rect(
                         r.origin.x,
                         primary.size.height - r.origin.y - r.size.height,
@@ -3033,12 +3112,16 @@ impl Manager {
                         r.size.height,
                     );
                     let current: NSRect = msg_send![&**p, frame];
-                    if current != target {
-                        let _: () = msg_send![&**p,setFrame:target,display:true];
-                    }
                     let visible: bool = msg_send![&**p, isVisible];
+                    if current != target {
+                        let _: () = msg_send![&**p,setFrame:target,display:visible];
+                        if visible {
+                            timing::mark(Effect::Preview);
+                        }
+                    }
                     if !visible {
                         let _: () = msg_send![&**p, orderFrontRegardless];
+                        timing::mark(Effect::Preview);
                     }
                 } else {
                     let visible: bool = msg_send![&**p, isVisible];
@@ -3273,6 +3356,9 @@ impl Manager {
                         .any(|group| group.members.len() > 1 && group.members == strip.members)
                 })
         });
+        self.trim_badges(badges);
+    }
+    fn trim_badges(&mut self, badges: usize) {
         for badge in self.badges.iter().skip(badges) {
             unsafe {
                 let visible: bool = msg_send![&*badge.panel, isVisible];
@@ -3789,6 +3875,7 @@ impl Manager {
         self.constrained.remove(&id);
         let element = w.element.0;
         self.observed_frames.remove(&id);
+        timing::planned(id);
         let mut verification = Verification::new(frame);
         verification.accepted = ax::set_frame(element, frame);
         self.verifications.insert(id, verification);
@@ -3813,6 +3900,7 @@ impl Manager {
             }
             return;
         }
+        timing::planned(id);
         if self.animated == Some(false) {
             // One write per window: the eased batch is off, so the destination
             // commits directly and is verified like any other final frame.
@@ -3828,6 +3916,7 @@ impl Manager {
         self.transitions.insert(
             id,
             Transition {
+                cause: Cause::current(),
                 _geometry_session: self
                     .windows
                     .get(&id)
@@ -3859,7 +3948,15 @@ impl Manager {
             {
                 return false;
             }
-            let (frame, complete) = t.sample(now);
+            let _cause = timing::enter(t.cause);
+            if t.cause.present()
+                && visible
+                    .get(&(w.pid, *id))
+                    .is_some_and(|frame| !near(t.from, *frame))
+            {
+                timing::mark(Effect::Observed);
+            }
+            let (frame, complete) = t.sample(now, self.animated != Some(false));
             let accepted = if complete {
                 ax::set_frame(w.element.0, frame)
             } else {
@@ -3902,6 +3999,10 @@ impl Manager {
                 continue;
             }
             let verification = self.verifications[&id];
+            let _cause = timing::enter(verification.cause);
+            if near(frame, verification.target) {
+                timing::observed(id);
+            }
             // Before the repair deadline AX can only confirm early success.
             // Do not interrupt a sibling's animation to read a still-moving tile.
             if now < verification.due && !near(frame, verification.target) {
@@ -3916,6 +4017,9 @@ impl Manager {
                 if let Some(frame) = observed
                     && let Some((_, area)) = active.iter().find(|(key, _)| *key == w.space)
                 {
+                    if near(frame, verification.target) {
+                        timing::confirmed(id);
+                    }
                     self.observed_frames.insert(
                         id,
                         ObservedFrame {
@@ -3945,12 +4049,16 @@ impl Manager {
                     self.verifications[&id].target,
                 )
             {
+                if let Some(until) = self.space_settle.filter(|t| *t > now) {
+                    self.verifications.get_mut(&id).unwrap().due = until;
+                }
                 continue;
             }
             let verification = self.verifications.get_mut(&id).unwrap();
-            match verification.step(actual, now) {
+            match verification.observed(actual, frame, now) {
                 VerificationStep::Wait => {}
                 VerificationStep::Complete => {
+                    timing::confirmed(id);
                     let actual = actual.unwrap();
                     self.verifications.remove(&id);
                     self.constrained.remove(&id);
@@ -3983,6 +4091,7 @@ impl Manager {
                     }
                 }
                 VerificationStep::Rejected => {
+                    timing::mark(Effect::Rejected);
                     // A transport/permission failure is not an app-imposed
                     // size constraint. Let the next scan retry placement.
                     self.applied.remove(&id);
@@ -4019,13 +4128,13 @@ impl Manager {
         point: NSPoint,
         pointer_workspace: Option<Workspace>,
         preview: bool,
-    ) -> Option<Vec<NSRect>> {
+    ) -> Option<()> {
         // Move and resize overlays have separate owners. In particular, the
         // disabled resize preview must never hide an active move destination.
         if !self.drag.as_ref().is_some_and(|drag| drag.resized) {
             return None;
         }
-        if !final_sample && !preview {
+        if !final_sample && !preview && !self.live.wanted() {
             // No overlay means no per-frame layout/AX work during a native
             // resize. The gesture is still observed by the shared input path.
             return None;
@@ -4035,22 +4144,61 @@ impl Manager {
         if self.floating.contains(&drag.id) || spaces::window_space(drag.id) != Some(drag.space.1) {
             return None;
         }
-        let layout = drag.resize_proposal(frame, point, pointer_workspace)?;
-        if !final_sample {
-            return Some(
-                layout
-                    .window_frames(drag.area, 10.)
-                    .into_iter()
-                    .map(|(_, r)| r)
-                    .collect(),
-            );
+        if pointer_workspace != Some(drag.space) {
+            return None;
         }
-        let space = drag.space;
+        if !final_sample {
+            let (grabbed, key, area) = (drag.id, drag.space, drag.area);
+            // Only a centered primary uses pointer delta as well as native
+            // size; other layouts reuse the solution until bounds change.
+            let input = if drag.baseline.order.first() == Some(&grabbed)
+                && drag.baseline.layout.primary_center_axis().is_some()
+            {
+                point
+            } else {
+                drag.point
+            };
+            let cached = self
+                .resize_guide
+                .take()
+                .filter(|g| g.id == grabbed && g.frame == frame && g.point == input);
+            let guide = match cached {
+                Some(guide) => guide,
+                None => ResizeGuide {
+                    id: grabbed,
+                    frame,
+                    point: input,
+                    frames: drag
+                        .resize_proposal(frame, point, pointer_workspace)?
+                        .window_frames(area, 10.),
+                },
+            };
+            if preview {
+                self.show_previews(guide.frames.iter().map(|(_, r)| *r));
+            }
+            if self.live.wanted() {
+                self.live_neighbours(grabbed, key, area, &guide.frames);
+            }
+            self.resize_guide = Some(guide);
+            return preview.then_some(());
+        }
+        let layout = drag.resize_proposal(frame, point, pointer_workspace)?;
+        let (space, id) = (drag.space, drag.id);
+        if !self
+            .windows
+            .get(&id)
+            .is_some_and(|w| w.pid == drag.pid && ax::window_id(w.element.0) == Some(id))
+            || ws::owned_visible_frame(drag.pid, id).is_none()
+            || area(space.0) != Some(drag.area)
+            || crate::ui::input_boundary_pending()
+        {
+            return None;
+        }
         self.cancel_desktop_placements(&layout);
         // Use the normal bounded placement/verification path after release;
         // never mark an unverified AX request as an applied native frame.
         self.desktops.insert(space, layout);
-        self.invalidate();
+        self.queue_direct(space, id);
         None
     }
     pub fn current_workspace(&self) -> Option<Workspace> {
@@ -4330,34 +4478,7 @@ impl Manager {
         self.invalidate();
         true
     }
-    pub fn tick_interval(&self) -> f64 {
-        // A real pointer gesture must not fall back to 80 ms because cancelling
-        // an animation marked the model dirty.
-        if self.drag.is_some() {
-            return 1. / 60.;
-        }
-        // 0.08 while a bounded operation is in flight; 0.25 when the model is
-        // idle. The internal 500 ms scan gate is unchanged, so the coarser idle
-        // cadence cannot postpone a scan, and every notification, gesture or
-        // dirty flag still resumes a fast timer on the very tick it is set.
-        let animated = self.animated.unwrap_or(true);
-        if self.space_reentry.is_some() || self.space_quiet_until.is_some() {
-            0.08
-        } else if animated && !self.transitions.is_empty() {
-            1. / 60.
-        } else if self.dirty
-            || !self.verifications.is_empty()
-            || self.tab_drag.is_some()
-            || (!animated && !self.transitions.is_empty())
-        {
-            0.08
-        } else if !self.gesture_candidates.is_empty() || self.pending_drop.is_some() {
-            1. / 60.
-        } else {
-            0.25
-        }
-    }
-    /// False tells the UI to stop its timer after permission is revoked.
+    /// A rejected permission cancels all sources, not just the next deadline.
     pub fn tick(&mut self, defaults: Obj) -> bool {
         self.set_presentation(crate::desktop_mode::current());
         if self.presentation != crate::desktop_mode::Mode::Normal {
@@ -4451,8 +4572,15 @@ impl Manager {
         point: NSPoint,
         grab: Option<crate::tile_mouse::Grab>,
     ) {
-        if self.presentation_blocks_input() || !ax::trusted() {
+        if crate::ui::geometry_barrier_pending() || crate::desktop_mode::active() || !ax::trusted()
+        {
             return;
+        }
+        if down {
+            self.direct.clear();
+            self.end_live_resize();
+            self.live
+                .begin(pref_or(defaults, "tile.resize.live", 0) != 0);
         }
         self.tick_mode_input(defaults, true, Some((down, point, grab)));
     }
@@ -4482,48 +4610,88 @@ impl Manager {
             return;
         }
         // Read once per tick: absent keeps the eased batch, 0 commits directly.
-        self.animated = Some(pref_or(defaults, "tile.animate", 1) != 0);
+        self.animated = Some(!self.events.reduced && pref_or(defaults, "tile.animate", 1) != 0);
         let resuming_space = self.space_quiet_until.is_some();
         if self.waiting_for_space(Instant::now()) {
             return;
         }
-        let down: usize = input.map_or_else(buttons, |(down, _, _)| usize::from(down));
-        let scan_interval = if self.settling_space() { 100 } else { 500 };
-        if down & 1 != 0
-            || self.pressed
-            || self.pending_drop.is_some()
-            || !self.transitions.is_empty()
-            || !self.verifications.is_empty()
-            || self.dirty
-            || self
-                .last_area_update
-                .is_none_or(|last| last.elapsed() >= Duration::from_millis(500))
-            || self
-                .last_scan
-                .is_none_or(|last| last.elapsed() >= Duration::from_millis(scan_interval))
+        let down: usize = input.map_or_else(
+            || {
+                if self.gesture_captured() || self.pressed {
+                    buttons()
+                } else {
+                    0
+                }
+            },
+            |(down, _, _)| usize::from(down),
+        );
+        let now = Instant::now();
+        if input.is_none() && !self.gesture_captured() {
+            self.events.due(now);
+            if self.events.grace_at.is_some_and(|at| at <= now) {
+                self.events.grace_at = None;
+                self.events.inventory = true;
+                self.events.owners.extend(
+                    self.membership_grace
+                        .since
+                        .iter()
+                        .filter(|(_, at)| {
+                            now.saturating_duration_since(**at) >= Duration::from_millis(650)
+                        })
+                        .filter_map(|(id, _)| self.windows.get(id).map(|w| w.pid)),
+                );
+            }
+        }
+        let area_due = self.last_area_update.is_none()
+            || (!self.gesture_captured() && self.events.inventory)
+            || input.is_some_and(|(down, _, _)| !down);
+        // Native presentation notifications cancel a captured gesture. Do not
+        // enumerate every visible window just to repaint our own guide.
+        if (input.is_some() || !self.gesture_captured())
+            && (down & 1 != 0
+                || self.pressed
+                || self.pending_drop.is_some()
+                || !self.transitions.is_empty()
+                || !self.verifications.is_empty()
+                || self.dirty
+                || area_due)
         {
             crate::desktop_mode::refresh();
             if crate::desktop_mode::active() {
                 return;
             }
         }
-        if self
-            .last_area_update
-            .is_none_or(|last| last.elapsed() >= Duration::from_millis(500))
-        {
-            let areas: Vec<_> = spaces::visible_desktops()
+        if area_due {
+            let Some(snapshot) = spaces::desktop_inventory() else {
+                self.events.authority_missing = true;
+                self.events.inventory = false;
+                return;
+            };
+            let mut missing = !snapshot.complete;
+            let areas: Vec<_> = snapshot
+                .normal
                 .iter()
-                .filter_map(|(display, space)| {
+                .filter_map(|&(display, space)| {
                     if pref(defaults, &format!("tile.off.{space}")) != 0 {
-                        None
-                    } else {
-                        area(*display).map(|r| ((*display, *space), r))
+                        return None;
+                    }
+                    match area(display) {
+                        Some(r) => Some(((display, space), r)),
+                        None => {
+                            missing = true;
+                            None
+                        }
                     }
                 })
                 .collect();
+            self.events.authority_missing = missing;
+            if missing && areas.is_empty() {
+                self.events.inventory = false;
+                return;
+            }
             // Notifications may arrive late or be skipped during native reentry.
             // A changed visible Space also starts the quiet period before writes.
-            if !resuming_space && desktop_keys_changed(&self.active_areas, &areas) {
+            if !missing && !resuming_space && desktop_keys_changed(&self.active_areas, &areas) {
                 let visible: Vec<_> = areas.iter().map(|(key, _)| *key).collect();
                 self.space_changed_with_visible_at(Instant::now(), &visible);
                 self.restore_space_strips(&visible);
@@ -4572,7 +4740,7 @@ impl Manager {
             self.active_areas = areas;
             self.last_area_update = Some(Instant::now());
         }
-        let active = self.active_areas.clone();
+        let mut active = self.active_areas.clone();
         let group_limit = max_group_tabs(defaults);
         for (key, area) in &active {
             let desktop = self.desktops.entry(*key).or_insert_with(|| {
@@ -4590,19 +4758,31 @@ impl Manager {
             });
             desktop.max_group_tabs = group_limit;
         }
-        let down = place_windows && down & 1 != 0;
+        // A lifecycle/keyboard wake may coincide with a mouse button held in
+        // another app. Only a real down may start a gesture; never sample one into existence.
+        let native_captured = input.is_some_and(|(pressed, _, _)| pressed);
+        let down = place_windows
+            && down & 1 != 0
+            && (native_captured || self.gesture_captured() || self.pressed);
         // Preserve the persisted switch, including an explicit user opt-out.
         let float_enabled = (down || self.drag.is_some() || !self.gesture_candidates.is_empty())
             && pref_or(defaults, "tile.shake", 1) != 0;
         if self.defer_native_release(input.map(|(down, _, _)| down), down, Instant::now()) {
             return;
         }
-        let native_captured = input.is_some_and(|(down, _, _)| down);
         let capture_float = float_enabled && native_captured;
         let grab = input.and_then(|(_, _, grab)| grab);
-        let Some(p) = input.map(|(_, p, _)| p).or_else(cursor) else {
-            self.cancel_drag();
-            return;
+        let p = if let Some((_, p, _)) = input {
+            p
+        } else if down || self.gesture_captured() || self.pressed {
+            let Some(p) = cursor() else {
+                self.cancel_drag();
+                return;
+            };
+            p
+        } else {
+            // Non-pointer authority (AX, hotkeys, Space) never needs a cursor.
+            NSPoint::default()
         };
         if self.tab_drag.is_some() {
             if crate::focus::secure_input() {
@@ -4632,15 +4812,11 @@ impl Manager {
             handoff.expires > Instant::now()
                 && active.iter().any(|(key, _)| *key == handoff.destination)
         });
-        if down && !self.pressed {
+        if native_captured && down && !self.pressed {
             self.pending_drop = None;
             // Hit-test only once, at the native boundary when available. By
             // delivery time this point may belong to an entirely other window.
-            let hit = if native_captured {
-                grab.map(|grab| (grab.pid, grab.id))
-            } else {
-                ws::window_at(p)
-            };
+            let hit = grab.map(|grab| (grab.pid, grab.id));
             // A grouped sibling may have been raised outside AMSpace since the
             // last scan. Adopt that real hit before deciding if it owns a slot.
             if let Some((pid, id)) = hit
@@ -4724,8 +4900,7 @@ impl Manager {
                             start: frame,
                             point: p,
                             drop: None,
-                            candidate: None,
-                            candidate_since: Instant::now(),
+                            drop_anchor: None,
                             moved: false,
                             resized: false,
                             resize_gesture: edge <= 12.,
@@ -4798,8 +4973,7 @@ impl Manager {
                         start: frame,
                         point: p,
                         drop: None,
-                        candidate: None,
-                        candidate_since: Instant::now(),
+                        drop_anchor: None,
                         moved: false,
                         resized: false,
                         resize_gesture: edge <= 12.,
@@ -4814,7 +4988,8 @@ impl Manager {
                 })
                 .collect();
         }
-        if down && !self.pressed {
+        let onset = down && !self.pressed;
+        if onset {
             if let Some(drag) = &self.drag {
                 self.handoffs.remove(&drag.id);
             }
@@ -4919,7 +5094,7 @@ impl Manager {
                             }
                             proposed.map(|_| (*key, intent))
                         });
-                    drag.update_drop(candidate, Instant::now(), !down);
+                    drag.update_drop(candidate, p, !down);
                     if let Some((key, intent)) = drag.drop {
                         if let Some((_, area)) = active.iter().find(|(k, _)| *k == key) {
                             if let Some(d) = self.desktops.get(&key) {
@@ -4971,27 +5146,33 @@ impl Manager {
                     pref(defaults, "tile.resize.preview") != 0,
                 );
                 let primary = primary_height();
-                // One owner updates overlay visibility once per tick. Resize
-                // preference changes cannot hide a move destination afterwards.
-                // The alignment is read once per tick alongside the other prefs.
-                let centered = pref(defaults, "tile.groups.centered") == 1;
-                let mut strips = 0;
-                for (key, area) in active.iter().map(|(k, r)| (*k, *r)) {
-                    if let Some(desktop) = self
-                        .desktops
-                        .get(&key)
-                        .filter(|desktop| !desktop.groups().is_empty())
-                    {
-                        let frames = desktop.window_frames(area, 10.);
-                        strips = self.draw_strips(key, &frames, primary, strips, centered);
+                // A native drag never mutates group membership. Refresh the
+                // strip once for the actual hit/selection; don't walk other
+                // desktops, fetch AX titles or rebuild controls per sample.
+                if onset {
+                    let centered = pref(defaults, "tile.groups.centered") == 1;
+                    let mut strips = 0;
+                    for &(key, area) in &active {
+                        if let Some(desktop) =
+                            self.desktops.get(&key).filter(|d| !d.groups().is_empty())
+                        {
+                            strips = self.draw_strips(
+                                key,
+                                &desktop.window_frames(area, 10.),
+                                primary,
+                                strips,
+                                centered,
+                            );
+                        }
                     }
+                    self.trim_overlays(strips, 0);
                 }
-                if let Some(frames) = resize_preview {
-                    self.show_previews(&frames);
-                } else if let Some(r) = preview {
-                    self.show_preview(r);
-                } else {
-                    self.hide_preview_panels();
+                if resize_preview.is_none() {
+                    if let Some(r) = preview {
+                        self.show_preview(r);
+                    } else {
+                        self.hide_preview_panels();
+                    }
                 }
                 let badges = if let Some(hint) = hint {
                     self.show_badge(hint, primary);
@@ -4999,11 +5180,12 @@ impl Manager {
                 } else {
                     0
                 };
-                self.trim_overlays(strips, badges);
+                self.trim_badges(badges);
                 return; // Only previews change while macOS owns the native gesture.
             }
         }
         let _ = self.resize_drag(true, p, pointer_workspace, false);
+        self.end_live_resize();
         self.gesture_candidates.clear();
         if let Some(drag) = self.drag.take() {
             if trace_tiling() {
@@ -5032,6 +5214,8 @@ impl Manager {
                 if let Some((destination, intent)) = selected {
                     self.pending_drop = Some(PendingDrop {
                         id: drag.id,
+                        pid: drag.pid,
+                        cause: Cause::current(),
                         source: drag.space,
                         destination,
                         intent,
@@ -5040,12 +5224,27 @@ impl Manager {
                 }
             }
             if drag.moved || drag.resized {
-                self.dirty = true;
-                self.last_scan = None;
+                self.events.owners.insert(drag.pid);
+                self.events.inventory = true;
+                if drag.moved
+                    && !drag.resized
+                    && !drag.float_hover
+                    && self.pending_drop.is_none()
+                    && !drag.was_floating
+                {
+                    self.queue_direct(drag.space, drag.id);
+                }
             }
         }
         if let Some(drop) = self.pending_drop.take() {
-            if Instant::now() < drop.expires && !self.floating.contains(&drop.id) {
+            let _cause = timing::enter(drop.cause);
+            if Instant::now() < drop.expires
+                && !self.floating.contains(&drop.id)
+                && self.windows.get(&drop.id).is_some_and(|w| {
+                    w.pid == drop.pid && ax::window_id(w.element.0) == Some(drop.id)
+                })
+                && ws::owned_visible_frame(drop.pid, drop.id).is_some()
+            {
                 if spaces::window_space(drop.id) == Some(drop.destination.1) {
                     if let Some((_, area)) = active.iter().find(|(key, _)| *key == drop.destination)
                     {
@@ -5099,7 +5298,10 @@ impl Manager {
                                 }
                                 w.space = drop.destination;
                             }
-                            self.invalidate();
+                            self.queue_direct(drop.destination, drop.id);
+                            if drop.source != drop.destination {
+                                self.queue_direct(drop.source, drop.id);
+                            }
                         } else {
                             // A rejected gesture reports itself once; the next
                             // tick consumes it, so no frame repeats the notice.
@@ -5125,9 +5327,11 @@ impl Manager {
         if self.pending_drop.is_some() {
             return;
         }
-        // Native boundaries capture/finalize input only. Reconcile and place on
-        // the existing timer after the complete queued gesture has drained;
-        // nested AX enumeration here can otherwise delay the next boundary.
+        // Geometry goes first. The separate discovery pass can wait until the
+        // queued boundaries drain; it must never replay the release as easing.
+        if self.drain_direct() {
+            return;
+        }
         if input.is_some() {
             return;
         }
@@ -5137,10 +5341,15 @@ impl Manager {
                 return;
             }
         }
-        let scan_due = self.dirty
-            || self
+        let settling_scan = self.settling_space()
+            && self
                 .last_scan
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(scan_interval));
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(100));
+        let scan_due = self.dirty
+            || self.last_scan.is_none()
+            || self.events.full
+            || self.events.inventory
+            || settling_scan;
         if !scan_due && self.transitions.is_empty() && self.verifications.is_empty() {
             return;
         }
@@ -5148,6 +5357,8 @@ impl Manager {
         // membership for this tick: the same data three times over, instead of
         // three lists that can disagree during a native slide.
         let Some(candidates) = ws::try_tile_windows() else {
+            self.events.inventory = false;
+            self.events.full = false;
             if place_windows && !crate::desktop_mode::active() {
                 self.missed_placement_snapshot(Instant::now());
             }
@@ -5186,6 +5397,40 @@ impl Manager {
         if !scan_due {
             return;
         }
+        let full = self.dirty
+            || self.events.full
+            || self.last_scan.is_none()
+            || settling
+            || !place_windows;
+        self.events.changes(&candidates);
+        self.events.inventory = false;
+        self.events.full = false;
+        if !full {
+            let owners = &self.events.owners;
+            if owners.is_empty() {
+                return;
+            }
+            let mut touched: HashSet<Workspace> = self
+                .windows
+                .values()
+                .filter(|w| owners.contains(&w.pid))
+                .map(|w| w.space)
+                .collect();
+            for &(pid, id, frame) in &candidates {
+                if owners.contains(&pid)
+                    && let Some(space) = window_space_cached(id, &mut space_of)
+                {
+                    touched.extend(
+                        active
+                            .iter()
+                            .filter(|(key, area)| key.1 == space && overlap(*area, frame) > 0.)
+                            .map(|(key, _)| *key),
+                    );
+                }
+            }
+            active.retain(|(space, _)| touched.contains(space));
+        }
+        self.events.owners.clear();
         self.last_visible_windows =
             Some(candidates.iter().map(|(pid, id, _)| (*pid, *id)).collect());
         self.last_scan = Some(Instant::now());
@@ -5216,6 +5461,16 @@ impl Manager {
         let mut uncertain = HashSet::new();
         let mut native_confirmed = HashSet::new();
         for (pid, id, compositor_frame) in candidates {
+            if !full
+                && !active.iter().any(|(s, area)| {
+                    self.windows
+                        .get(&id)
+                        .is_some_and(|w| w.pid == pid && *s == w.space)
+                        || overlap(*area, compositor_frame) > 0.
+                })
+            {
+                continue;
+            }
             if self.windows.get(&id).is_some_and(|w| w.pid != pid) {
                 self.forget_window(id);
                 transferred.remove(&id);
@@ -5318,6 +5573,8 @@ impl Manager {
                     element: element.clone(),
                 });
                 self.dirty = true;
+                self.events.admitted(pid);
+                crate::interaction_trace::mark(crate::interaction_trace::Stage::Eligible);
             }
             let w = self.windows.get_mut(&id).unwrap();
             w.element = element;
@@ -5485,9 +5742,14 @@ impl Manager {
         }
         // A transient AX/Space read must not remove and reinsert a visible tile
         // around the focused window. Genuine ineligibility still expires promptly.
-        for id in self
-            .membership_grace
-            .retained(&uncertain, &native_confirmed, Instant::now())
+        for id in
+            self.membership_grace
+                .retained_in(&uncertain, &native_confirmed, Instant::now(), |id| {
+                    full || self
+                        .windows
+                        .get(&id)
+                        .is_none_or(|w| active.iter().any(|(key, _)| *key == w.space))
+                })
         {
             if let Some(w) = self.windows.get(&id) {
                 if !self.floating.contains(&id)
@@ -5498,6 +5760,14 @@ impl Manager {
                 }
             }
         }
+        let now = Instant::now();
+        self.events.grace_at = self
+            .membership_grace
+            .since
+            .values()
+            .map(|at| *at + Duration::from_millis(650))
+            .filter(|at| *at > now)
+            .min();
         for (id, handoff) in &self.handoffs {
             if self
                 .windows
@@ -5533,7 +5803,18 @@ impl Manager {
         let primary = primary_height();
         // Absent or invalid is 0, i.e. the left inset; 1 is centered.
         let centered = pref(defaults, "tile.groups.centered") == 1;
-        let mut strips_drawn = 0usize;
+        let mut strips_drawn = 0;
+        if !full {
+            for index in 0..self.strips.len() {
+                if !active
+                    .iter()
+                    .any(|(space, _)| *space == self.strips[index].space)
+                {
+                    self.strips.swap(index, strips_drawn);
+                    strips_drawn += 1;
+                }
+            }
+        }
         for (space, r) in active {
             let d = self.desktops.entry(space).or_default();
             d.grid = if pref(defaults, "tile.grid.enabled") != 0 {
@@ -5613,6 +5894,7 @@ impl Manager {
                     self.transitions.remove(&id);
                     self.verifications.remove(&id);
                     if let Some(w) = self.windows.get(&id) {
+                        timing::planned(id);
                         let mut verification = Verification::new(frame);
                         verification.accepted = ax::set_frame(w.element.0, frame);
                         self.verifications.insert(id, verification);
@@ -6254,6 +6536,29 @@ unsafe fn release_tab_cursor_in_view(view: Obj) {
 unsafe fn snapshot_tab_modifiers(gesture: Obj, event: Obj) {
     unsafe {
         let flags: usize = msg_send![event, modifierFlags];
+        let cls = (*gesture).class();
+        let timestamp: f64 = msg_send![event, timestamp];
+        cls.instance_variable(c"sampleTime")
+            .unwrap()
+            .load_ptr::<f64>(&*gesture)
+            .write(timestamp);
+        let kind: usize = msg_send![event, type];
+        if kind != 12 {
+            let mut point: NSPoint = msg_send![event, locationInWindow];
+            let source: Obj = msg_send![event, window];
+            let view: Obj = msg_send![gesture, view];
+            let dest: Obj = msg_send![view, window];
+            if !dest.is_null() && source != dest {
+                if !source.is_null() {
+                    point = msg_send![source,convertPointToScreen:point];
+                }
+                point = msg_send![dest,convertPointFromScreen:point];
+            }
+            cls.instance_variable(c"samplePoint")
+                .unwrap()
+                .load_ptr::<NSPoint>(&*gesture)
+                .write(point);
+        }
         (*gesture)
             .class()
             .instance_variable(c"dragModifiers")
@@ -6343,6 +6648,13 @@ fn tab_pan_class() -> &'static AnyClass {
         builder.add_ivar::<u8>(c"recognizedPan");
         builder.add_ivar::<u8>(c"cursorPushed");
         builder.add_ivar::<usize>(c"dragModifiers");
+        builder.add_ivar::<NSPoint>(c"samplePoint");
+        builder.add_ivar::<f64>(c"sampleTime");
+        builder.add_ivar::<u8>(c"flagDelivery");
+        builder.add_method(
+            sel!(flagsChanged:),
+            tab_pan_flags as extern "C-unwind" fn(Obj, Sel, Obj),
+        );
         builder.add_method(
             sel!(mouseDown:),
             tab_pan_down as extern "C-unwind" fn(Obj, Sel, Obj),
@@ -6377,6 +6689,58 @@ extern "C-unwind" fn tab_pan_modifiers(gesture: Obj, _: Sel) -> usize {
             .unwrap()
             .load_ptr::<usize>(&*gesture)
             .read()
+    }
+}
+
+/// Only the AMSpaceTabPan recognizer owns these event snapshots. A flagsChanged
+/// sample changes the proposal at the last pointer position, not the gesture phase.
+pub(crate) fn tab_pan_sample(gesture: Obj) -> (isize, NSPoint, f64) {
+    unsafe {
+        let cls = (*gesture).class();
+        let state: isize = if *cls
+            .instance_variable(c"flagDelivery")
+            .unwrap()
+            .load::<u8>(&*gesture)
+            != 0
+        {
+            2
+        } else {
+            msg_send![gesture, state]
+        };
+        (
+            state,
+            *cls.instance_variable(c"samplePoint")
+                .unwrap()
+                .load::<NSPoint>(&*gesture),
+            *cls.instance_variable(c"sampleTime")
+                .unwrap()
+                .load::<f64>(&*gesture),
+        )
+    }
+}
+extern "C-unwind" fn tab_pan_flags(gesture: Obj, _: Sel, event: Obj) {
+    unsafe {
+        let previous = tab_pan_modifiers(gesture, sel!(dragModifierFlags));
+        snapshot_tab_modifiers(gesture, event);
+        let state: isize = msg_send![gesture, state];
+        if matches!(state, 1 | 2)
+            && (previous ^ tab_pan_modifiers(gesture, sel!(dragModifierFlags))) & (1 << 19) != 0
+        {
+            let flag = (*gesture)
+                .class()
+                .instance_variable(c"flagDelivery")
+                .unwrap()
+                .load_ptr::<u8>(&*gesture);
+            flag.write(1);
+            let target: Obj = msg_send![gesture, target];
+            if !target.is_null() {
+                let action: Sel = msg_send![gesture, action];
+                let app: Obj = msg_send![class!(NSApplication), sharedApplication];
+                let _: bool = msg_send![app,sendAction:action,to:target,from:gesture];
+            }
+            flag.write(0);
+        }
+        let _: () = msg_send![super(gesture,class!(NSPanGestureRecognizer)),flagsChanged:event];
     }
 }
 
@@ -6526,7 +6890,7 @@ unsafe fn strip_content(
                 let _: () = msg_send![&root,addSubview:&*image];
                 text_x = inner + 16.;
             }
-            caption(
+            let caption_field = caption(
                 parent,
                 rect(text_x, 4., (x + width - 28. - text_x).max(8.), 14.),
                 name,
@@ -6584,6 +6948,12 @@ unsafe fn strip_content(
             // The root retains this view; fetch its current AppKit layer on retint.
             (*tab)
                 .class()
+                .instance_variable(c"captionField")
+                .unwrap()
+                .load_ptr::<Obj>(&tab)
+                .write(caption_field);
+            (*tab)
+                .class()
                 .instance_variable(c"accentPlate")
                 .unwrap()
                 .load_ptr::<Obj>(&tab)
@@ -6624,6 +6994,7 @@ fn tab_container_class() -> &'static AnyClass {
         builder.add_ivar::<*mut AnyObject>(c"close");
         builder.add_ivar::<u8>(c"active");
         builder.add_ivar::<Obj>(c"accentPlate");
+        builder.add_ivar::<Obj>(c"captionField");
         builder.add_method(
             sel!(mouseEntered:),
             tab_hover_entered as extern "C-unwind" fn(Obj, Sel, Obj),
@@ -7418,8 +7789,7 @@ mod tests {
             start: frame,
             point: NSPoint::new(frame.origin.x + 50., frame.origin.y),
             drop: None,
-            candidate: None,
-            candidate_since: Instant::now(),
+            drop_anchor: None,
             moved: false,
             resized: true,
             resize_gesture: true,
@@ -8149,7 +8519,6 @@ mod tests {
         manager.applied.insert(11, sample.windows[0].3);
         assert!(!manager.observe_reentry(Some(sample.clone()), now + Duration::from_millis(600)));
         assert_eq!(manager.verifications.len(), 1);
-        assert_eq!(manager.tick_interval(), 0.08);
         assert!(manager.observe_reentry(Some(sample), now + Duration::from_millis(760)));
         assert!(manager.verifications.is_empty());
         assert!(!manager.applied.contains_key(&11));
@@ -8995,13 +9364,22 @@ mod tests {
         manager.transition_from(2, from, target);
         let now = Instant::now() + Duration::from_secs(4);
         for transition in manager.transitions.values_mut() {
-            assert_eq!(transition.sample(now), (from, false));
+            assert_eq!(transition.sample(now, true), (from, false));
         }
         let halfway = now + Duration::from_millis(80);
-        let (sample, complete) = manager.transitions.get_mut(&1).unwrap().sample(halfway);
+        let (sample, complete) = manager
+            .transitions
+            .get_mut(&1)
+            .unwrap()
+            .sample(halfway, true);
         assert!(!complete);
         assert_eq!(
-            manager.transitions.get_mut(&2).unwrap().sample(halfway).0,
+            manager
+                .transitions
+                .get_mut(&2)
+                .unwrap()
+                .sample(halfway, true)
+                .0,
             sample
         );
         let transition = manager.transitions.get_mut(&1).unwrap();
@@ -9010,7 +9388,17 @@ mod tests {
         transition.record_write(sample, true);
         assert_eq!(transition.last, sample);
         assert_eq!(
-            transition.sample(now + Duration::from_millis(160)),
+            transition.sample(now + Duration::from_millis(160), true),
+            (ax::integral_frame(target), true)
+        );
+        manager.set_reduce_motion(true);
+        let enabled = manager.animated != Some(false);
+        assert_eq!(
+            manager
+                .transitions
+                .get_mut(&2)
+                .unwrap()
+                .sample(halfway, enabled),
             (ax::integral_frame(target), true)
         );
     }
@@ -9023,7 +9411,11 @@ mod tests {
             ..Default::default()
         };
         animated.transition_from(1, from, target);
-        assert_eq!(animated.tick_interval(), 1. / 60.);
+        assert!(
+            animated
+                .next_wake(Instant::now(), true)
+                .is_some_and(|delay| delay <= Duration::from_millis(17))
+        );
         assert!(animated.transitions.contains_key(&1));
         assert!(animated.verifications.is_empty());
         let element = ax::application(std::process::id() as i32).unwrap();
@@ -9048,7 +9440,10 @@ mod tests {
         // instead, so no second frame is ever written for the same window.
         assert!(instant.transitions.is_empty());
         assert_eq!(instant.verifications[&1].target, target);
-        assert_eq!(instant.tick_interval(), 0.08);
+        assert_eq!(
+            instant.next_wake(instant.verifications[&1].due, true),
+            Some(Duration::ZERO)
+        );
         // An identical destination still needs no work at all.
         instant.transition_from(2, target, target);
         assert!(!instant.verifications.contains_key(&2));
@@ -9186,7 +9581,10 @@ mod tests {
         assert!(manager.applied.is_empty());
         assert!(manager.drag.is_none());
         assert!(manager.pressed);
-        assert_eq!(manager.tick_interval(), 0.08);
+        assert_eq!(
+            manager.next_wake(now, true),
+            Some(Duration::from_millis(400))
+        );
         assert!(manager.current_workspace().is_none());
         assert!(manager.picker_context().is_none());
         let context = PickerContext {
@@ -9230,6 +9628,8 @@ mod tests {
         let source = (1, 7);
         let destination = (2, 8);
         manager.pending_drop = Some(PendingDrop {
+            pid: 42,
+            cause: Cause::EMPTY,
             id: 1,
             source,
             destination,
@@ -9527,8 +9927,7 @@ mod tests {
             start: rect(10., 40., 1500., 800.),
             point: NSPoint::new(200., 45.),
             drop: None,
-            candidate: None,
-            candidate_since: Instant::now(),
+            drop_anchor: None,
             moved: false,
             resized: false,
             resize_gesture: true,
@@ -9631,20 +10030,21 @@ mod tests {
         assert!(selected.unwrap().moved);
     }
     #[test]
-    fn a_brief_gap_does_not_flash_preview_but_release_always_clears_it() {
+    fn crossing_the_band_slowly_switches_without_waiting_or_losing_the_down_point() {
         let mut drag = test_drag();
-        let now = Instant::now();
+        let origin = drag.point;
+        let at = |dx: f64| NSPoint::new(origin.x + dx, origin.y);
         let target = Some((drag.space, DropIntent::Window(2, Zone::Center)));
-        drag.update_drop(target, now, false);
-        drag.update_drop(None, now + Duration::from_millis(10), false);
-        assert_eq!(drag.drop, target);
-        drag.update_drop(target, now + Duration::from_millis(20), false);
-        assert_eq!(drag.drop, target);
-        drag.update_drop(None, now + Duration::from_millis(30), false);
-        drag.update_drop(None, now + Duration::from_millis(100), false);
+        drag.update_drop(target, at(0.), false);
+        for x in [1., 2., 3.] {
+            drag.update_drop(None, at(x), false);
+            assert_eq!(drag.drop, target);
+        }
+        drag.update_drop(None, at(4.), false);
         assert_eq!(drag.drop, None);
-        drag.update_drop(target, now + Duration::from_millis(110), false);
-        drag.update_drop(None, now + Duration::from_millis(111), true);
+        assert_eq!(drag.point, origin);
+        drag.update_drop(target, at(5.), false);
+        drag.update_drop(None, at(5.), true);
         assert_eq!(drag.drop, None);
     }
     #[test]
@@ -9819,17 +10219,18 @@ mod tests {
         assert_eq!(selected.unwrap().id, 2);
     }
     #[test]
-    fn release_uses_current_slot_even_before_preview_hysteresis_expires() {
+    fn release_uses_current_slot_even_inside_the_spatial_band() {
         let mut drag = test_drag();
-        let now = Instant::now();
+        let p = drag.point;
         let first = Some((drag.space, DropIntent::Window(2, Zone::Center)));
         let last = Some((drag.space, DropIntent::Window(3, Zone::Center)));
-        drag.update_drop(first, now, false);
-        drag.update_drop(last, now + Duration::from_millis(10), false);
+        drag.update_drop(first, p, false);
+        let edge = NSPoint::new(p.x + 1., p.y);
+        drag.update_drop(last, edge, false);
         assert_eq!(drag.drop, first);
-        drag.update_drop(last, now + Duration::from_millis(11), true);
+        drag.update_drop(last, edge, true);
         assert_eq!(drag.drop, last);
-        drag.update_drop(None, now + Duration::from_millis(12), true);
+        drag.update_drop(None, edge, true);
         assert_eq!(drag.drop, None);
     }
     #[test]
@@ -10338,6 +10739,8 @@ mod tests {
     fn cancelling_pending_handoff_stops_fast_ticks_and_clears_intent() {
         let mut manager = Manager {
             pending_drop: Some(PendingDrop {
+                pid: 42,
+                cause: Cause::EMPTY,
                 id: 1,
                 source: (1, 7),
                 destination: (2, 8),
@@ -10346,10 +10749,17 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert_eq!(manager.tick_interval(), 1. / 60.);
+        assert!(
+            manager
+                .next_wake(Instant::now(), true)
+                .is_some_and(|delay| !delay.is_zero() && delay < Duration::from_millis(30))
+        );
         manager.cancel_drag();
         assert!(manager.pending_drop.is_none());
-        assert_eq!(manager.tick_interval(), 0.08);
+        assert_eq!(
+            manager.next_wake(Instant::now(), true),
+            Some(Duration::ZERO)
+        );
     }
 
     #[test]
@@ -10360,6 +10770,7 @@ mod tests {
         manager.transitions.insert(
             1,
             Transition {
+                cause: Cause::EMPTY,
                 _geometry_session: None,
                 from,
                 to,
@@ -10373,33 +10784,29 @@ mod tests {
         assert!(manager.dirty);
         manager.space_settle = Some(Instant::now() - Duration::from_millis(1));
         assert!(!manager.settling_space());
-        assert_eq!(manager.tick_interval(), 0.08);
     }
     #[test]
-    fn high_frequency_ticks_exist_only_during_motion() {
-        let mut manager = Manager::default();
-        assert_eq!(manager.tick_interval(), 0.25);
-        let from = rect(0., 0., 400., 300.);
-        let to = rect(0., 0., 1000., 800.);
-        manager.transitions.insert(
-            1,
-            Transition {
-                _geometry_session: None,
-                from,
-                to,
-                last: from,
-                started: None,
-            },
+    fn earliest_verification_wakes_once_and_removing_the_last_deadline_disarms() {
+        let manager = &mut Manager::default();
+        let now = Instant::now();
+        assert_eq!(manager.next_wake(now, true), None);
+        let frame = rect(0., 0., 800., 500.);
+        for (id, ms) in [(1, 30), (2, 15)] {
+            let mut v = Verification::new(frame);
+            v.due = now + Duration::from_millis(ms);
+            manager.verifications.insert(id, v);
+        }
+        assert_eq!(
+            manager.next_wake(now, true),
+            Some(Duration::from_millis(15))
         );
-        assert_eq!(manager.tick_interval(), 1. / 60.);
-        manager.dirty = true;
-        manager.verifications.insert(2, Verification::new(to));
-        assert_eq!(manager.tick_interval(), 1. / 60.);
-        manager.space_reentry = Some(SpaceReentry::default());
-        assert_eq!(manager.tick_interval(), 0.08);
-        manager.space_reentry = None;
-        manager.cancel_drag();
-        assert_eq!(manager.tick_interval(), 0.08);
+        manager.verifications.remove(&2);
+        assert_eq!(
+            manager.next_wake(now, true),
+            Some(Duration::from_millis(30))
+        );
+        manager.verifications.remove(&1);
+        assert_eq!(manager.next_wake(now, true), None);
     }
     #[test]
     fn floating_drag_never_rejoins_a_tile() {
@@ -10440,6 +10847,7 @@ mod tests {
         manager.transitions.insert(
             1,
             Transition {
+                cause: Cause::EMPTY,
                 _geometry_session: None,
                 from,
                 to,
@@ -10472,7 +10880,7 @@ mod tests {
         manager.missed_placement_snapshot(now);
         assert_eq!(manager.desktops[&key].order, [1, 2]);
         assert!(manager.applied.is_empty());
-        assert_eq!(manager.tick_interval(), 0.25);
+        assert_eq!(manager.next_wake(now, true), None);
         assert_eq!(manager.last_scan, Some(now));
     }
     #[test]

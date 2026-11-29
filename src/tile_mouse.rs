@@ -1,4 +1,5 @@
 //! Observe native gesture boundaries without intercepting or synthesizing input.
+use crate::interaction_trace::{self as trace, Source, Token};
 use crate::native::Obj;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSPoint, NSRect};
@@ -52,23 +53,43 @@ impl Grab {
 
 pub struct Monitor(Retained<AnyObject>);
 impl Monitor {
-    pub fn new(handler: impl Fn(bool, NSPoint, Option<Grab>) + 'static) -> Option<Self> {
+    pub fn new(handler: impl Fn(bool, NSPoint, Option<Grab>, Token) + 'static) -> Option<Self> {
         let block = block2::RcBlock::new(move |event: Obj| unsafe {
             let kind: usize = msg_send![event, type];
             let cg: *const std::ffi::c_void = msg_send![event, CGEvent];
             if !cg.is_null() && matches!(kind, 1 | 2) {
                 let down = kind == 1;
+                let time: f64 = msg_send![event, timestamp];
+                let token = trace::begin(
+                    if down { Source::Press } else { Source::Release },
+                    Some(time),
+                );
                 let point = CGEventGetLocation(cg);
                 let grab = down.then(|| Grab::from_event(cg, point)).flatten();
-                handler(down, point, grab);
+                handler(down, point, grab, token);
             }
         });
         unsafe {
-            // Left-down/up only. Motion remains coalesced by the existing timer;
-            // there is no new idle polling and no keyboard event monitoring.
+            // Motion has a separate, capture-scoped monitor; no idle motion or keyboard monitoring.
             let token: Obj = msg_send![class!(NSEvent),
                 addGlobalMonitorForEventsMatchingMask:((1usize << 1) | (1 << 2)),
                 handler:&*block];
+            Retained::retain(token).map(Self)
+        }
+    }
+    pub fn motion(handler: impl Fn(NSPoint, Token) + 'static) -> Option<Self> {
+        let block = block2::RcBlock::new(move |event: Obj| unsafe {
+            let cg: *const std::ffi::c_void = msg_send![event, CGEvent];
+            if !cg.is_null() {
+                let time: f64 = msg_send![event, timestamp];
+                handler(
+                    CGEventGetLocation(cg),
+                    trace::begin(Source::Motion, Some(time)),
+                );
+            }
+        });
+        unsafe {
+            let token: Obj = msg_send![class!(NSEvent),addGlobalMonitorForEventsMatchingMask:(1usize<<6),handler:&*block];
             Retained::retain(token).map(Self)
         }
     }

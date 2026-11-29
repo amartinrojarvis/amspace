@@ -1,6 +1,6 @@
 use super::*;
 
-fn gesture(now: Instant) -> Drag {
+fn gesture() -> Drag {
     let area = rect(0., 30., 1600., 900.);
     let mut baseline = Desktop::default();
     baseline.reconcile_at(&[1, 2], area, 10., None);
@@ -13,8 +13,7 @@ fn gesture(now: Instant) -> Drag {
         start,
         point: NSPoint::new(200., 45.),
         drop: Some(((1, 7), DropIntent::Group(2))),
-        candidate: Some(((1, 7), DropIntent::Group(2))),
-        candidate_since: now,
+        drop_anchor: Some(NSPoint::new(200., 45.)),
         moved: false,
         resized: false,
         resize_gesture: true,
@@ -60,10 +59,10 @@ fn manager_for(drag: &Drag) -> Manager {
 
 #[test]
 fn hover_reserves_the_zone_but_commits_only_on_explicit_release() {
-    let mut drag = gesture(Instant::now());
+    let mut drag = gesture();
     let baseline = drag.baseline.clone();
     enter_zone(&mut drag);
-    assert!(drag.drop.is_none() && drag.candidate.is_none());
+    assert!(drag.drop.is_none() && drag.drop_anchor.is_none());
     assert!(drag.baseline == baseline);
     assert!(!drag.float_released(false));
     assert!(drag.float_released(true));
@@ -92,7 +91,7 @@ fn hover_reserves_the_zone_but_commits_only_on_explicit_release() {
 #[test]
 fn content_motion_resize_or_missing_native_down_cannot_show_a_zone() {
     for mode in 0..3 {
-        let mut drag = gesture(Instant::now());
+        let mut drag = gesture();
         let mut frame = drag.start;
         let point = NSPoint::new(drag.point.x + 30., drag.point.y);
         match mode {
@@ -114,7 +113,7 @@ fn content_motion_resize_or_missing_native_down_cannot_show_a_zone() {
 
 #[test]
 fn disabled_zone_cannot_rearm_until_a_new_mouse_down() {
-    let mut drag = gesture(Instant::now());
+    let mut drag = gesture();
     let point = enter_zone(&mut drag);
     assert!(
         drag.update_float_zone(
@@ -134,7 +133,7 @@ fn disabled_zone_cannot_rearm_until_a_new_mouse_down() {
 
 #[test]
 fn zone_follows_the_pointer_display_and_rejects_missing_or_mismatched_targets() {
-    let mut drag = gesture(Instant::now());
+    let mut drag = gesture();
     enter_zone(&mut drag);
     let target = ((2, 9), rect(-1000., -500., 1000., 1500.));
     let zone = float_drop::frame(target.1).unwrap();
@@ -156,7 +155,7 @@ fn zone_follows_the_pointer_display_and_rejects_missing_or_mismatched_targets() 
 
 #[test]
 fn release_rejects_reused_identity_changed_membership_area_and_model() {
-    let mut drag = gesture(Instant::now());
+    let mut drag = gesture();
     enter_zone(&mut drag);
     let mut manager = manager_for(&drag);
     assert!(manager.float_drag_matches(&drag));
@@ -186,7 +185,7 @@ fn release_rejects_reused_identity_changed_membership_area_and_model() {
 
 #[test]
 fn float_and_return_preserve_identity_and_reject_an_overfull_tile_atomically() {
-    let drag = gesture(Instant::now());
+    let drag = gesture();
     let mut manager = manager_for(&drag);
     // Already at the comfortable size: no AX writes or geometry session is
     // necessary to prove the classification/model transaction in either direction.
@@ -222,20 +221,21 @@ fn float_and_return_preserve_identity_and_reject_an_overfull_tile_atomically() {
 }
 
 #[test]
-fn active_gesture_keeps_frame_cadence_even_when_reconciliation_is_dirty() {
+fn active_capture_uses_motion_events_and_only_polls_when_they_are_unavailable() {
     let mut manager = Manager::default();
-    assert_eq!(manager.tick_interval(), 0.25);
-    manager.drag = Some(gesture(Instant::now()));
+    let now = Instant::now();
+    assert_eq!(manager.next_wake(now, true), None);
+    manager.drag = Some(gesture());
     manager.dirty = true;
-    assert_eq!(manager.tick_interval(), 1. / 60.);
+    assert!(manager.next_wake(now, false) < manager.next_wake(now, true));
     manager.drag = None;
     manager.dirty = false;
-    assert_eq!(manager.tick_interval(), 0.25);
+    assert_eq!(manager.next_wake(now, false), None);
 }
 
 #[test]
 fn cross_display_float_preserves_destination_and_returns_only_to_the_chosen_layout() {
-    let drag = gesture(Instant::now());
+    let drag = gesture();
     let mut manager = manager_for(&drag);
     let destination = (2, 9);
     let target_area = rect(-1100., -400., 1000., 1500.);
@@ -281,7 +281,7 @@ fn cross_display_float_preserves_destination_and_returns_only_to_the_chosen_layo
 
 #[test]
 fn floating_a_group_member_promotes_its_sibling_without_losing_other_windows() {
-    let drag = gesture(Instant::now());
+    let drag = gesture();
     let mut manager = manager_for(&drag);
     let grouped = arrival_proposal(
         &manager.desktops[&drag.space],
@@ -309,7 +309,7 @@ fn floating_a_group_member_promotes_its_sibling_without_losing_other_windows() {
 #[test]
 fn polling_release_keeps_the_float_proposal_until_the_native_release_arrives() {
     let now = Instant::now();
-    let mut drag = gesture(now);
+    let mut drag = gesture();
     enter_zone(&mut drag);
     let mut manager = manager_for(&drag);
     let key = drag.space;
@@ -335,7 +335,7 @@ fn polling_release_keeps_the_float_proposal_until_the_native_release_arrives() {
 #[test]
 fn the_native_release_position_wins_over_the_last_hover() {
     let now = Instant::now();
-    let mut drag = gesture(now);
+    let mut drag = gesture();
     enter_zone(&mut drag);
     let mut manager = manager_for(&drag);
     manager.drag = Some(drag);
@@ -358,7 +358,7 @@ fn the_native_release_position_wins_over_the_last_hover() {
 fn a_missing_or_expired_release_cancels_without_toggling_or_rearming() {
     for explicit in [None, Some(false)] {
         let now = Instant::now();
-        let mut drag = gesture(now);
+        let mut drag = gesture();
         enter_zone(&mut drag);
         let baseline = drag.baseline.clone();
         let key = drag.space;
@@ -385,7 +385,7 @@ fn a_missing_or_expired_release_cancels_without_toggling_or_rearming() {
 fn a_new_press_cannot_complete_the_previous_hover_or_inherit_a_polled_capture() {
     for opted_in in [false, true] {
         let now = Instant::now();
-        let mut drag = gesture(now);
+        let mut drag = gesture();
         enter_zone(&mut drag);
         drag.float_drop_enabled = opted_in;
         let mut manager = manager_for(&drag);
@@ -409,7 +409,7 @@ fn a_new_press_cannot_complete_the_previous_hover_or_inherit_a_polled_capture() 
 #[test]
 fn a_candidate_only_gesture_waits_for_native_release_before_resolving() {
     let now = Instant::now();
-    let drag = gesture(now);
+    let drag = gesture();
     let area = drag.area;
     let key = drag.space;
     let mut manager = manager_for(&drag);

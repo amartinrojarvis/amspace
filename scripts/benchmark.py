@@ -1,9 +1,40 @@
 #!/usr/bin/env python3
-"""Read-only CPU/RSS sample; run with settings closed and the mouse at rest."""
+"""Read-only process CPU, RSS and Darwin wakeup counters. Does not measure joules."""
 import argparse
+import ctypes
 import json
+import statistics
 import subprocess
+import sys
 import time
+
+class RUsageV0(ctypes.Structure):
+    # sys/resource.h: rusage_info_v0, two distinct classes of wakeups.
+    _fields_ = [("uuid", ctypes.c_ubyte * 16)] + [
+        (name, ctypes.c_uint64) for name in (
+            "user", "system", "package_idle", "interrupt", "pageins", "wired",
+            "resident", "footprint", "started", "exited",
+        )
+    ]
+
+
+def wakeup_reader():
+    if sys.platform != "darwin":
+        return None
+    try:
+        fn = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pid_rusage
+    except (AttributeError, OSError):
+        return None
+    fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(RUsageV0)]
+    fn.restype = ctypes.c_int
+    return fn
+
+
+def wakeups(fn, pid):
+    data = RUsageV0()
+    if fn is None or fn(pid, 0, ctypes.byref(data)) != 0:
+        return None
+    return data.started, data.package_idle, data.interrupt, data.user + data.system
 
 
 def sample(pid):
@@ -17,9 +48,22 @@ def sample(pid):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("pid", type=int)
 parser.add_argument("--seconds", type=int, default=20)
+parser.add_argument("--window-server", type=int, help="WindowServer PID for a bounded gesture session")
+parser.add_argument("--fixture", type=int, action="append", default=[], help="one disposable process PID; repeat if needed")
+parser.add_argument("--gestures", type=int, help="completed gestures in this measurement interval, from fixture evidence")
 args = parser.parse_args()
 if not 1 <= args.seconds <= 300:
     parser.error("--seconds must be between 1 and 300")
+group = [args.pid]
+if args.window_server is not None or args.fixture or args.gestures is not None:
+    if not args.window_server or not args.fixture or not args.gestures or args.gestures < 1:
+        parser.error("whole-system gesture comparison requires --window-server, --fixture and --gestures")
+    group.extend([args.window_server, *args.fixture])
+    if len(group) != len(set(group)) or min(group) <= 0:
+        parser.error("process roles require distinct, positive PIDs")
+native = wakeup_reader()
+begin = {pid: wakeups(native, pid) for pid in group}
+first = begin[args.pid]
 start_cpu, start_rss = sample(args.pid)
 start = time.monotonic()
 rss = [start_rss]
@@ -28,6 +72,26 @@ for _ in range(args.seconds):
     end_cpu, memory = sample(args.pid)
     rss.append(memory)
 elapsed = time.monotonic() - start
-print(json.dumps({"pid": args.pid, "seconds": round(elapsed, 2),
+end = {pid: wakeups(native, pid) for pid in group}
+last = end[args.pid]
+result = {"pid": args.pid, "seconds": round(elapsed, 2),
+    "cpu_seconds": round(end_cpu - start_cpu, 3),
     "cpu_percent_one_core": round(100 * (end_cpu - start_cpu) / elapsed, 3),
-    "rss_mib_min": round(min(rss), 2), "rss_mib_max": round(max(rss), 2)}, indent=2))
+    "rss_mib_min": round(min(rss), 2), "rss_mib_max": round(max(rss), 2),
+    "rss_mib_median": round(statistics.median(rss), 2)}
+if first is not None and last is not None:
+    if first[0] != last[0] or last[1] < first[1] or last[2] < first[2]:
+        parser.exit(1, "PID changed during measurement; discard sample.\n")
+    result.update(package_idle_wakeups_per_s=round((last[1] - first[1]) / elapsed, 3),
+                  interrupt_wakeups_per_s=round((last[2] - first[2]) / elapsed, 3))
+else:
+    result["wakeups"] = "unavailable"
+if len(group) > 1:
+    total_ns = 0
+    for pid in group:
+        a, b = begin[pid], end[pid]
+        if a is None or b is None or a[0] != b[0] or a[3] > b[3]:
+            parser.exit(1, "Process set unavailable or changed; no cost-per-gesture result.\n")
+        total_ns += b[3] - a[3]
+    result.update(gestures=args.gestures, cpu_seconds_all_processes_per_gesture=total_ns / 1e9 / args.gestures)
+print(json.dumps(result, indent=2))

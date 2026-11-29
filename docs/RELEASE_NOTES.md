@@ -1,12 +1,12 @@
-AMSpace 0.9.51 — Ventanas flotantes y pestañas.
+AMSpace 0.10.0 — Candidata: respuesta del mosaico por eventos.
 
-- Las ventanas flotantes en primer plano cubren las pestañas del mosaico, también al volver a un escritorio. La tira ya no intercepta los clics en la parte cubierta.
-- Puedes enviar una ventana flotante a otro escritorio de la misma pantalla, aunque sea de tamaño fijo. Conserva su posición y tamaño sin ocupar una celda en el destino.
+- El mosaico atiende cambios de ventanas incluso con Borde apagado. Los atajos no dependen del movimiento del puntero. Al soltar un borde no se vuelve a animar el gesto que acabas de hacer.
+- «Ajustar vecinas durante el arrastre», desactivado de fábrica, es independiente de la guía. macOS conserva el control de la ventana agarrada. Se respeta Reducir movimiento sin sobrescribir las preferencias.
 
 English
 
-- Floating windows in front cover tiling tabs, including when returning to a desktop. The tab strip no longer intercepts clicks in the covered area.
-- You can send a floating window to another desktop on the same display, even if it cannot be resized. It keeps its position and size without taking a tiling slot at the destination.
+- Tiling responds to window changes even with the border disabled. Shortcuts do not depend on pointer motion. Releasing a resize does not replay the gesture as a second animation.
+- “Adjust neighboring windows while dragging” is independent of the guide and off by default. macOS retains control of the grabbed window. Reduce Motion does not overwrite your animation preference.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

@@ -119,7 +119,7 @@ Los ajustes admiten navegación con teclado y etiquetas de Accesibilidad. Con la
 
 En **Ajustes → Mosaico → Distribuciones predeterminadas** puedes elegir una de las ocho plantillas para las pantallas apaisadas y otra para las verticales. Se utiliza la orientación del área útil de cada pantalla, también al trasladar una ventana a otro escritorio o monitor. Sin configurar, ambas usan Espiral. Las plantillas elegidas expresamente por escritorio/pantalla, incluidas las distribuciones guardadas que hayas aplicado, tienen prioridad y no se sustituyen al cambiar estos valores. Los cambios se aplican a los escritorios sin plantilla propia mediante la reconciliación existente; con Mosaico desactivado o pausado, no mueven ventanas.
 
-Las colocaciones del mosaico se interpolan con una curva suave (160 ms, una escritura por atributo cambiado en cada fotograma). Puedes desactivar esa interpolación con **Animar colocaciones** en Mosaico: cada ventana pasa a su destino con una única escritura AX y el temporizador vuelve al ritmo de reparación. Al reelegir el escritorio ya activo no hay deslizamiento nativo, así que AMSpace dibuja un marco rojo suave a pantalla completa como confirmación; se apaga con **Borde al reelegir el escritorio** en Barra de menús. Ambos interruptores guardan su valor en `tile.animate` y `flash`.
+**Animar colocaciones** (`tile.animate`) controla las animaciones decorativas. No añade una segunda transición al soltar un borde; **Reducir movimiento** de macOS tampoco modifica la preferencia que has guardado. Si reeliges el escritorio activo, **Borde al reelegir el escritorio** (`flash`) permite apagar la confirmación roja, independiente del mosaico.
 
 ### Pestañas y ayudas
 
@@ -172,7 +172,7 @@ swift scripts/benchmark-status.swift            # dibujo optimizado, siete segun
 
 [Guía para agentes](AGENTS.md) · [Desarrollo y diagnóstico](docs/DEVELOPMENT.md) · [Contratos nativos y regresiones](docs/NATIVE_INVARIANTS.md) · [Arquitectura](docs/ARCHITECTURE.md) · [Validación y pruebas manuales](docs/VALIDATION.md) · [Licencia MIT](LICENSE)
 
-Plan de la próxima versión, no funcionalidad publicada: [PRD 0.10 — respuesta nativa del mosaico](docs/PRD_0.10.md).
+Especificación, criterios de aceptación y límites de medición de la candidata: [PRD 0.10 — respuesta nativa del mosaico](docs/PRD_0.10.md).
 
 Las preferencias viven en el dominio `io.github.amartinrojarvis.amspace` de `NSUserDefaults`. Para desinstalar: desactiva inicio de sesión, sal de la app, elimina AMSpace de Aplicaciones y retira su permiso de Accesibilidad si lo deseas.
 
@@ -245,14 +245,14 @@ Esta es una adaptación nativa de la interacción de [Omarchy/Hyprland](https://
 
 Arrastra un borde o esquina de una ventana tiled: macOS controla la ventana durante el gesto y AMSpace calcula las divisiones desde su geometría inicial. Si activas **Previsualizar al redimensionar**, muestra el reparto propuesto; al soltar confirma la proporción y coloca las vecinas. Los límites exteriores permanecen fijos y se respetan los mínimos de cada aplicación, además del mínimo de 120 × 90 puntos por hoja. Seleccionar una plantilla, incluso la actual, reconstruye su reparto inicial. Cerrar una ventana conserva las proporciones ajustadas de las demás divisiones; su hermana ocupa el hueco liberado.
 
-Las recolocaciones automáticas se interpolan durante 160 ms con una curva quintic ease-in/ease-out, de velocidad y aceleración nulas en los extremos. Un gesto real interrumpe las escrituras pendientes para dar prioridad al ratón; AMSpace no compite con el redimensionado nativo mediante escrituras AX por fotograma.
+**Ajustar vecinas durante el arrastre** es independiente de la guía y está apagado de fábrica. La ventana agarrada sigue bajo control de macOS. Con la opción apagada, las vecinas esperan a que sueltes; con ella activa, el mosaico puede ajustar las vecinas visibles durante el gesto. Una aplicación lenta puede tardar en aceptar la geometría: la confirmación no se deduce del último marco solicitado.
 
 En **Mosaico → Apps flotantes… → Añadir aplicación…**, selecciona una aplicación instalada. El listado permite quitar reglas y se conserva entre reinicios. Cada regla se identifica por el bundle ID de la aplicación y se aplica cuando el gestor incorpora una ventana nueva; no modifica retroactivamente las ya gestionadas. El atajo o la zona superior permiten devolver al tile una ventana concreta sin eliminar la regla de su aplicación.
 
 
 El gestor comprueba la geometría real al reajustar: una animación interrumpida no deja su destino marcado como completado. La expansión vuelve a aplicarse después de colocar la ventana, evitando tamaños limitados por su posición anterior. Al retirar tiles, las restantes ocupan el área útil completa, respetando los márgenes y gaps. Si una división produce tiles demasiado pequeños se ajustan sus proporciones dentro de la plantilla elegida; los límites impuestos por aplicaciones se notifican sin reintentar indefinidamente.
 
-El temporizador de tiling funciona a 60 Hz durante animaciones y arrastres, a 12,5 Hz durante asentamiento/verificación y a 4 Hz en reposo. La reconciliación ordinaria de pantallas y ventanas usa un intervalo de 500 ms, salvo cambios explícitos y trabajo pendiente. Los fotogramas intermedios solo escriben los atributos que cambian. El compositor de macOS presenta las ventanas; AMSpace no captura texturas ni añade una segunda copia gráfica de ventanas ajenas. Estos intervalos son objetivos del programador, no una garantía de FPS: la respuesta AX depende de cada aplicación.
+El mosaico se activa al recibir un evento o al vencer un plazo pendiente de confirmación. Un atajo de AMSpace no espera al siguiente movimiento de ratón; si otra app cambia la geometría con su teclado, AMSpace sigue el cambio de ventana, no las teclas que escribes. Con cobertura nativa completa no hay temporizador de mosaico en reposo; con cobertura incompleta queda una comprobación de respaldo, no un reloj por ventana. El compositor de macOS presenta las ventanas: AMSpace no captura ni replica su contenido.
 
 
 ### Rejilla virtual y distribución guardada

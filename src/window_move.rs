@@ -57,6 +57,10 @@ fn request(id: u32, space: u64) -> bool {
         let Some(perform) = crate::sky_bridge::asynchronous_operation() else {
             return false;
         };
+        if crate::ui::geometry_barrier_pending() || crate::desktop_mode::active() {
+            return false;
+        }
+        crate::interaction_trace::mark(crate::interaction_trace::Stage::NativeRequest);
         let _ = perform(Retained::as_ptr(&operation) as Obj);
         if std::env::var_os("AMSPACE_TRACE_TRANSFERS").is_some() {
             eprintln!("bridge window={id} destination={space} submitted");
@@ -103,6 +107,7 @@ pub struct Pending {
     background: Option<BackgroundPlacement>,
     background_windows: Vec<KeyboardPlacement>,
     configuration: Vec<ScreenGeometry>,
+    pub(crate) cause: crate::interaction_trace::Token,
 }
 #[derive(Default)]
 struct BackgroundPlacement {
@@ -382,6 +387,7 @@ impl Pending {
             background: None,
             background_windows,
             configuration,
+            cause: crate::interaction_trace::Token::current(),
         })
     }
     fn configuration_matches(&self) -> bool {
@@ -399,6 +405,7 @@ impl Pending {
             && spaces::window_space(self.id) == Some(self.plan.destination.1)
     }
     pub fn poll(&mut self) -> Progress {
+        let _scope = crate::interaction_trace::enter(self.cause);
         if !ax::trusted() {
             return Progress::Failed(crate::i18n::tr(
                 "Se ha revocado Accesibilidad; el traslado queda cancelado.",

@@ -66,7 +66,7 @@ impl Guide {
                         (
                             crate::i18n::tr("Separar y reorganizar"),
                             crate::i18n::tr(
-                                "Arrastra el asa o el título: en la barra reordenas; fuera eliges un hueco. ⌥ coloca sin apilar. Clic derecho o Control-clic: Colocar en…, Separar, Hacer flotante, Mover a otro grupo y Cerrar. Un destino rechazado muestra el motivo sin cambiar la distribución.",
+                                "Arrastra el asa o el título para reordenar o separar una pestaña; ⌥ coloca sin apilar. Al redimensionar, la guía dibuja el reparto. «Ajustar vecinas durante el arrastre» también mueve las ventanas reales; si está desactivado, se ajustan al soltar.",
                             ),
                         ),
                         (

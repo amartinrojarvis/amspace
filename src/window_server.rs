@@ -12,6 +12,14 @@ use std::{
     },
 };
 
+#[path = "window_events.rs"]
+mod tile_events;
+pub(crate) use tile_events::{
+    TileEvents, queue_tiling_ax, queue_tiling_lifecycle, queue_tiling_title, set_tiling_interest,
+    tiling_covered,
+};
+
+use crate::interaction_trace::{self as trace, Counter};
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> Cf;
@@ -36,6 +44,12 @@ unsafe extern "C" {
         callback: extern "C" fn(*mut c_void),
     );
 }
+fn compositor_list(options: u32, relative: u32) -> Option<Owned> {
+    if relative == 0 {
+        trace::count(Counter::WsInventory);
+    }
+    Owned::new(unsafe { CGWindowListCopyWindowInfo(options, relative) })
+}
 struct Api {
     connection: unsafe extern "C" fn() -> i32,
     bounds: unsafe extern "C" fn(i32, u32, *mut NSRect) -> i32,
@@ -54,13 +68,11 @@ struct Api {
     ordered: Option<unsafe extern "C" fn(i32, u32, *mut u8) -> i32>,
 }
 static API: OnceLock<Option<Api>> = OnceLock::new();
-static WATCHED: Mutex<Option<Vec<u32>>> = Mutex::new(Some(Vec::new()));
 static TARGET: AtomicU32 = AtomicU32::new(0);
 static BORDER: AtomicU32 = AtomicU32::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicU32 = AtomicU32::new(0);
 static QUEUED: AtomicBool = AtomicBool::new(false);
-static REGISTERED: OnceLock<bool> = OnceLock::new();
 fn api() -> Option<&'static Api> {
     API.get_or_init(|| unsafe {
         let h = libc::dlopen(
@@ -153,25 +165,46 @@ fn valid(frame: NSRect) -> bool {
 /// The compositor returns front-to-back order. A normal window of the active
 /// process wins even when AXFocus incorrectly continues reporting another one.
 pub fn front_window(pid: i32) -> Option<Window> {
-    let mut window = focus_windows(pid, None)?.first().copied()?;
-    window.radius = corner_radius(window.id);
-    Some(window)
+    let mut front = None;
+    visit_focus_windows(pid, None, |mut window| {
+        window.radius = corner_radius(window.id);
+        front = Some(window);
+        false
+    })?;
+    front
 }
 /// Ordered candidates, so the UI can reject AX popups without losing the real
 /// browser window underneath. None is query failure, Some(empty) is no window.
 pub fn focus_windows(pid: i32, focused: Option<u32>) -> Option<Vec<Window>> {
     ENABLED.store(true, Ordering::Release);
-    let list = Owned::new(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) })?;
-    observe_presentation(list.0);
-    if crate::desktop_mode::active() {
-        return Some(Vec::new());
-    }
-    let visible_spaces: Vec<_> = crate::spaces::visible_desktops()
-        .into_iter()
-        .map(|(_, space)| space)
-        .collect();
     let mut ids = Vec::new();
     let mut windows = Vec::new();
+    visit_focus_windows(pid, Some(&mut ids), |window| {
+        windows.push(window);
+        true
+    })?;
+    if let Some(index) = windows.iter().position(|w| Some(w.id) == focused) {
+        let preferred = windows.remove(index);
+        windows.insert(0, preferred);
+    }
+    let previous = TARGET.load(Ordering::Acquire);
+    watch(ids, previous);
+    Some(windows)
+}
+
+// A keyboard action or transfer needs an identity once. Only the active border
+// owns the persistent clipping subscription; asking who is front must not arm it.
+fn visit_focus_windows(
+    pid: i32,
+    mut watched: Option<&mut Vec<u32>>,
+    mut visit: impl FnMut(Window) -> bool,
+) -> Option<()> {
+    let list = compositor_list(1 | 16, 0)?;
+    observe_presentation(list.0);
+    if crate::desktop_mode::active() {
+        return Some(());
+    }
+    let visible = crate::spaces::visible_desktops();
     for info in array(list.0) {
         let Some(layer) = number(get(info, ns_string!("kCGWindowLayer"))) else {
             continue;
@@ -190,35 +223,30 @@ pub fn focus_windows(pid: i32, focused: Option<u32>) -> Option<Vec<Window>> {
         {
             continue;
         }
-        ids.push(id);
+        if let Some(ids) = &mut watched {
+            ids.push(id);
+        }
         if layer != 0 || number(get(info, ns_string!("kCGWindowOwnerPID"))) != Some(i64::from(pid))
         {
             continue;
         }
         if crate::accessibility::decimal(get(info, ns_string!("kCGWindowAlpha")))
             .is_some_and(|alpha| alpha <= 0.)
-            || (!visible_spaces.is_empty()
-                && !crate::focus::in_visible_space(
-                    crate::spaces::window_space(id),
-                    &visible_spaces,
-                ))
+            || (!visible.is_empty()
+                && crate::spaces::window_space(id)
+                    .is_some_and(|space| !visible.iter().any(|&(_, active)| active == space)))
         {
             continue;
         }
-        windows.push(Window {
+        if !visit(Window {
             id,
             frame,
             radius: 10.,
-        });
+        }) {
+            break;
+        }
     }
-    if let Some(index) = windows.iter().position(|w| Some(w.id) == focused) {
-        let preferred = windows.remove(index);
-        windows.insert(0, preferred);
-    }
-    let previous = TARGET.load(Ordering::Acquire);
-    let target = if ids.contains(&previous) { previous } else { 0 };
-    watch(ids, target); // Only the UI promotes a candidate after AX validation.
-    Some(windows)
+    Some(())
 }
 pub fn track_target(id: u32) {
     TARGET.store(id, Ordering::Release);
@@ -238,7 +266,7 @@ pub fn hit_windows_at(point: NSPoint, protect_front: Option<i32>) -> Vec<(i32, u
     if desktops.is_empty() {
         return Vec::new();
     }
-    let Some(list) = Owned::new(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) }) else {
+    let Some(list) = compositor_list(1 | 16, 0) else {
         return Vec::new();
     };
     observe_presentation(list.0);
@@ -353,7 +381,7 @@ fn contains_menu(list: Cf) -> bool {
 }
 #[cfg(test)]
 pub fn inspect_menu_open() -> Option<bool> {
-    Owned::new(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) }).map(|list| contains_menu(list.0))
+    compositor_list(1 | 16, 0).map(|list| contains_menu(list.0))
 }
 pub fn bounds(id: u32) -> Option<NSRect> {
     let api = api()?;
@@ -364,11 +392,23 @@ pub fn bounds(id: u32) -> Option<NSRect> {
 
 /// Read the owner of one exact native window, without hit-testing its old position.
 pub(crate) fn owner_pid(id: u32) -> Option<i32> {
-    let list = Owned::new(unsafe { CGWindowListCopyWindowInfo(1 << 3, id) })?;
+    let list = compositor_list(1 << 3, id)?;
     let info = array(list.0)
         .find(|info| number(get(*info, ns_string!("kCGWindowNumber"))) == Some(i64::from(id)))?;
     let pid = i32::try_from(number(get(info, ns_string!("kCGWindowOwnerPID")))?).ok()?;
     (pid > 0).then_some(pid)
+}
+/// A provisional neighbour must still be visible and belong to this PID.
+/// Read one Quartz dictionary, never enumerate the other processes.
+pub(super) fn owned_visible_frame(pid: i32, id: u32) -> Option<NSRect> {
+    let list = compositor_list(1 << 3, id)?;
+    let info = array(list.0).find(|&info| window_id(info) == Some(id))?;
+    if number(get(info, ns_string!("kCGWindowOwnerPID"))) != Some(i64::from(pid))
+        || !snapshot_onscreen(get(info, ns_string!("kCGWindowIsOnscreen")))?
+    {
+        return None;
+    }
+    visible_window_frame(info).filter(|r| valid(*r))
 }
 /// Ordered-in is distinct from onscreen: a window on another Space remains
 /// ordered-in, while an application's orderOut really withdraws its window.
@@ -411,46 +451,41 @@ fn update_subscription(
 fn watch(mut ids: Vec<u32>, target: u32) {
     ids.sort_unstable();
     ids.dedup(); // Stacking changes do not change the notification subscription.
-    TARGET.store(target, Ordering::Release);
-    let Some(api) = api() else {
-        return;
-    };
-    REGISTERED.get_or_init(|| unsafe {
-        // Stacking updates affect clipping only, never focus or foreign ordering.
-        let mut ok = true;
-        for event in [804, 806, 807, 808, 815, 816, 723, 1325, 1326] {
-            ok &= (api.register)(notification, event, ptr::null_mut()) == 0;
-        }
-        ok
-    });
-    if let Ok(mut watched) = WATCHED.lock() {
-        // The notification callback only touches atomics, never WATCHED.
-        update_subscription(&mut watched, ids, |ids| unsafe {
-            (api.watch)((api.connection)(), ids.as_ptr(), ids.len() as i32) == 0
-        });
-    }
+    TARGET.store(
+        if ids.binary_search(&target).is_ok() {
+            target
+        } else {
+            0
+        },
+        Ordering::Release,
+    );
+    tile_events::watch_border(ids);
 }
 pub fn set_border(id: u32) {
     BORDER.store(id, Ordering::Release);
 }
 pub fn native_tracking() -> bool {
-    REGISTERED.get().copied().unwrap_or(false) && WATCHED.lock().is_ok_and(|ids| ids.is_some())
+    tile_events::border_covered()
 }
 pub fn stop() {
-    ENABLED.store(false, Ordering::Release);
+    if !ENABLED.swap(false, Ordering::AcqRel) {
+        return;
+    }
     watch(Vec::new(), 0);
 }
 extern "C" fn notification(event: u32, data: *const c_void, len: usize, _: *mut c_void) {
     let target = TARGET.load(Ordering::Acquire);
-    if !ENABLED.load(Ordering::Acquire) {
-        return;
-    }
     let id = if !data.is_null() && len >= 4 {
         Some(unsafe { ptr::read_unaligned(data.cast::<u32>()) })
     } else {
         None
     };
-    let flag = classify_event(event, id, target, BORDER.load(Ordering::Acquire));
+    let border = BORDER.load(Ordering::Acquire);
+    tile_events::compositor(event, id, border);
+    if !ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    let flag = classify_event(event, id, target, border);
     if flag == 0 {
         return;
     }
@@ -463,6 +498,9 @@ extern "C" fn notification(event: u32, data: *const c_void, len: usize, _: *mut 
 
 // AX and compositor notifications share one pending main-queue delivery.
 pub fn queue_accessibility_event(focus_changed: bool) {
+    if focus_changed {
+        crate::ui::keyboard_focus_changed();
+    }
     enqueue(16 | if focus_changed { 2 } else { 0 });
 }
 fn enqueue(flag: u32) {
@@ -507,7 +545,7 @@ fn move_border(target: u32) -> bool {
 }
 
 pub(crate) fn visible_stack() -> Option<Vec<(i32, u32)>> {
-    let list = Owned::new(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) })?;
+    let list = compositor_list(1 | 16, 0)?;
     Some(
         array(list.0)
             .filter_map(|info| {
@@ -521,7 +559,7 @@ pub(crate) fn visible_stack() -> Option<Vec<(i32, u32)>> {
 }
 
 pub(crate) fn window_above(front: u32, back: u32) -> Option<bool> {
-    let list = Owned::new(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) })?;
+    let list = compositor_list(1 | 16, 0)?;
     let mut ids = array(list.0)
         .filter_map(window_id)
         .filter(|id| *id == front || *id == back);
@@ -531,7 +569,7 @@ pub(crate) fn window_above(front: u32, back: u32) -> Option<bool> {
 
 /// Geometry and clipping must come from the same compositor snapshot.
 pub fn visible_border_regions(target: u32, border: u32) -> Option<(NSRect, Vec<NSRect>)> {
-    let list = Owned::new(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) })?;
+    let list = compositor_list(1 | 16, 0)?;
     observe_presentation(list.0);
     if crate::desktop_mode::active() {
         return None;
@@ -613,11 +651,26 @@ fn visible_window_frame(info: Cf) -> Option<NSRect> {
 }
 extern "C" fn deliver(_: *mut c_void) {
     let flags = PENDING.swap(0, Ordering::AcqRel);
+    let tiles = (flags & tile_events::TILE != 0).then(tile_events::take);
     let delivered = flags == 0
         || objc2::rc::autoreleasepool(|_| {
-            crate::ui::window_server_event(flags & 2 != 0, flags & 4 != 0, flags & 16 != 0)
+            let batch = tiles
+                .as_ref()
+                .map(|(_, batch)| batch)
+                .unwrap_or(&tile_events::EMPTY);
+            let _cause = trace::enter(batch.trace);
+            crate::ui::window_server_event(
+                flags & 2 != 0,
+                flags & 4 != 0,
+                flags & 16 != 0,
+                batch,
+                flags & !tile_events::TILE != 0,
+            )
         });
     if !delivered {
+        if let Some((epoch, batch)) = &tiles {
+            tile_events::restore(*epoch, batch);
+        }
         PENDING.fetch_or(flags, Ordering::AcqRel);
     }
     QUEUED.store(false, Ordering::Release);
@@ -646,48 +699,57 @@ pub fn tile_windows() -> Vec<(i32, u32, NSRect)> {
 
 /// Preserve query failure separately from a successfully observed empty desktop.
 pub fn try_tile_windows() -> Option<Vec<(i32, u32, NSRect)>> {
-    let list = Owned::new(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) })?;
+    let Some(list) = compositor_list(1 | 16, 0) else {
+        tile_events::missing_inventory();
+        return None;
+    };
     observe_presentation(list.0);
     if crate::desktop_mode::active() {
         return None;
     }
-    Some(
-        array(list.0)
-            .filter_map(|info| {
-                let pid = number(get(info, ns_string!("kCGWindowOwnerPID")))? as i32;
-                if pid == std::process::id() as i32
-                    || number(get(info, ns_string!("kCGWindowLayer"))) != Some(0)
-                {
-                    return None;
-                }
-                let id = number(get(info, ns_string!("kCGWindowNumber")))? as u32;
-                let mut frame = NSRect::ZERO;
-                (unsafe {
-                    CGRectMakeWithDictionaryRepresentation(
-                        get(info, ns_string!("kCGWindowBounds")),
-                        &mut frame,
-                    )
-                } && valid(frame))
-                .then_some((pid, id, frame))
-            })
-            .collect(),
-    )
+    let Some(windows) = tiling_rows(list.0) else {
+        tile_events::missing_inventory();
+        return None;
+    };
+    tile_events::observe_ids(&windows);
+    Some(windows)
+}
+
+fn compositor_identity(info: Cf) -> Option<(i32, u32)> {
+    let pid = i32::try_from(number(get(info, ns_string!("kCGWindowOwnerPID")))?).ok()?;
+    let id = u32::try_from(number(get(info, ns_string!("kCGWindowNumber")))?).ok()?;
+    (pid >= 0 && id != 0).then_some((pid, id))
+}
+
+fn tiling_rows(list: Cf) -> Option<Vec<(i32, u32, NSRect)>> {
+    let mut windows = Vec::new();
+    for info in array(list) {
+        if number(get(info, ns_string!("kCGWindowLayer")))? != 0 {
+            continue;
+        }
+        let (pid, id) = compositor_identity(info)?;
+        if pid == 0 || pid == std::process::id() as i32 {
+            continue;
+        }
+        let bounds = get(info, ns_string!("kCGWindowBounds"));
+        let mut frame = NSRect::ZERO;
+        if bounds.is_null()
+            || !unsafe { CGRectMakeWithDictionaryRepresentation(bounds, &mut frame) }
+        {
+            return None;
+        }
+        if valid(frame) {
+            windows.push((pid, id, frame));
+        }
+    }
+    Some(windows)
 }
 
 /// Compositor identities include offscreen/minimized windows. Avoid synchronous
 /// AX calls into background apps just to discover that their windows still exist.
 pub fn all_window_ids() -> Option<std::collections::HashSet<(i32, u32)>> {
-    let list = Owned::new(unsafe { CGWindowListCopyWindowInfo(16, 0) })?;
-    Some(
-        array(list.0)
-            .filter_map(|info| {
-                Some((
-                    number(get(info, ns_string!("kCGWindowOwnerPID")))? as i32,
-                    number(get(info, ns_string!("kCGWindowNumber")))? as u32,
-                ))
-            })
-            .collect(),
-    )
+    let list = compositor_list(16, 0)?;
+    array(list.0).map(compositor_identity).collect()
 }
 pub struct TransitionWindow {
     pub pid: i32,
@@ -699,7 +761,7 @@ pub struct TransitionWindow {
 /// One coherent list includes windows still arriving from an inactive Space.
 /// Onscreen-only queries cannot establish complete destination membership.
 pub fn transition_windows() -> Option<Vec<TransitionWindow>> {
-    let list = Owned::new(unsafe { CGWindowListCopyWindowInfo(16, 0) })?;
+    let list = compositor_list(16, 0)?;
     Some(
         array(list.0)
             .filter_map(|info| {
@@ -828,11 +890,11 @@ fn observe_presentation(list: Cf) {
     crate::desktop_mode::observe_compositor(presentation_from_list(list));
 }
 pub fn presentation_mode() -> Option<crate::desktop_mode::Mode> {
-    Owned::new(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) })
-        .map(|list| presentation_from_list(list.0))
+    trace::count(Counter::PresentationRead);
+    compositor_list(1 | 16, 0).map(|list| presentation_from_list(list.0))
 }
 pub fn visible_normal_window_ids() -> Option<std::collections::HashSet<(i32, u32)>> {
-    let list = Owned::new(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) })?;
+    let list = compositor_list(1 | 16, 0)?;
     Some(
         array(list.0)
             .filter_map(|info| {

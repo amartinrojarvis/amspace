@@ -1,5 +1,6 @@
 //! Main-thread mouse boundaries survive nested AX/AppKit delivery, without motion polling.
 use super::*;
+use crate::interaction_trace::{self as trace, Stage, Token};
 
 const CAPACITY: usize = 8;
 const MAX_AGE: Duration = Duration::from_millis(350);
@@ -10,6 +11,7 @@ struct Boundary {
     point: NSPoint,
     grab: Option<crate::tile_mouse::Grab>,
     queued: Instant,
+    token: Token,
 }
 
 #[derive(Default)]
@@ -18,6 +20,7 @@ struct Boundaries {
     head: usize,
     len: usize,
     cancel: bool,
+    armed: bool,
 }
 impl Boundaries {
     fn push(&mut self, event: Boundary) {
@@ -68,17 +71,25 @@ pub(super) fn enqueue(
     down: bool,
     point: NSPoint,
     grab: Option<crate::tile_mouse::Grab>,
+    token: Token,
 ) {
     let queued = Instant::now();
-    PENDING.with(|pending| {
-        pending.borrow_mut().push(Boundary {
+    let wake = PENDING.with(|pending| {
+        let mut pending = pending.borrow_mut();
+        let wake = !pending.armed;
+        pending.push(Boundary {
             down,
             point,
             grab,
             queued,
-        })
+            token,
+        });
+        pending.armed = true;
+        wake
     });
-    autoreleasepool(|_| drain(target, sel!(tileMouseEvent:), ptr::null_mut()));
+    if wake {
+        schedule_app_callback(target, sel!(tileMouseEvent:), 0.);
+    }
 }
 
 pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
@@ -87,6 +98,9 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
         let delivered = try_with_app(|app| {
             found_app = true;
             if app.layout_picker.is_some()
+                || geometry_barrier_pending()
+                || crate::desktop_mode::active()
+                || !app.tile_active
                 || app.tiling_paused
                 || app.tab_menu.is_some()
                 || app.transfer.is_some()
@@ -95,8 +109,7 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
                 || crate::tile_manager::pref(Retained::as_ptr(&app.defaults) as Obj, "tile.enabled")
                     == 0
             {
-                clear(target);
-                app.tile_manager.cancel_drag();
+                app.cancel_tile_inputs();
                 return;
             }
             let (event, cancel) = PENDING.with(|pending| {
@@ -106,8 +119,12 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
             });
             if cancel {
                 app.tile_manager.cancel_drag();
+                motion_delivery::end(app);
             }
             if let Some(event) = event {
+                motion_delivery::end(app);
+                let _scope = trace::enter(event.token);
+                trace::mark(Stage::Delivered);
                 app.tile_manager.mouse_event(
                     Retained::as_ptr(&app.defaults) as Obj,
                     event.down,
@@ -117,6 +134,7 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
                 if let Some(error) = app.tile_manager.interaction_error.take() {
                     app.show_notice(&error, crate::discovery::NoticeKind::Error);
                 }
+                motion_delivery::sync_capture(app);
                 app.update_tile_timer();
             }
         });
@@ -150,6 +168,7 @@ mod tests {
             point: NSPoint::new(x, 42.),
             queued,
             grab: None,
+            token: Token::EMPTY,
         }
     }
     #[test]

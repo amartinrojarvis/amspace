@@ -27,7 +27,7 @@ extern "C-unwind" fn should_close(_: Obj, _: Sel, _: Obj) -> Bool {
 extern "C-unwind" fn command(_: Obj, _: Sel, value: Obj) {
     let command = unsafe { (&*(value as *const NSString)).to_string() };
     WINDOWS.with(|windows| unsafe {
-        let windows = windows.borrow();
+        let mut windows = windows.borrow_mut();
         let app: Obj = msg_send![class!(NSApplication), sharedApplication];
         match command.as_str() {
             "allow" => ALLOW_CLOSE.set(true),
@@ -37,6 +37,21 @@ extern "C-unwind" fn command(_: Obj, _: Sel, value: Obj) {
             }
             "rename" => {
                 let _: () = msg_send![&*windows[0], setTitle:&*NSString::from_str(UPDATED_TITLE)];
+            }
+            "geometry" => {
+                let mut frame:NSRect=msg_send![&*windows[0],frame];
+                frame.origin.x+=9.;frame.size.width+=17.;
+                let _:()=msg_send![&*windows[0],setFrame:frame,display:true];
+            }
+            "new" => {
+                let frame=rect(240.,240.,360.,250.);
+                let new:Allocated<AnyObject>=msg_send![class!(NSWindow),alloc];
+                let new:Retained<AnyObject>=msg_send![new,initWithContentRect:frame,styleMask:15usize,backing:2usize,defer:false];
+                let _:()=msg_send![&new,setReleasedWhenClosed:false];
+                let _:()=msg_send![&new,setTabbingMode:2isize];
+                let _:()=msg_send![&new,setLevel:3isize];
+                let _:()=msg_send![&new,orderFrontRegardless];
+                windows.push(new);
             }
             "minimize" => {
                 let _: () = msg_send![&*windows[0], miniaturize:ptr::null::<AnyObject>()];
@@ -549,7 +564,9 @@ fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Resu
             );
             return Ok(());
         }
-        pump((manager.tick_interval() - tick.elapsed().as_secs_f64()).max(0.));
+        if let Some(delay) = manager.next_wake(tick, true) {
+            pump(delay.saturating_sub(tick.elapsed()).as_secs_f64());
+        }
     }
     Err("Las transiciones del fixture no se asentaron.".into())
 }
@@ -652,6 +669,9 @@ pub fn check(mode: &str) -> Result<(), String> {
     if mode == "--check-window-motion" {
         return check_window_motion(&mut manager, &ids, area);
     }
+    if mode == "--check-tiling-interaction" {
+        return super::interaction_fixture::check(&mut manager, &ids, space, area);
+    }
     let send = |command: &str,
                 input: &mut std::process::ChildStdin,
                 output: &mut BufReader<std::process::ChildStdout>|
@@ -665,6 +685,35 @@ pub fn check(mode: &str) -> Result<(), String> {
         pump(0.12);
         Ok(())
     };
+    if mode == "--check-tiling-observers" {
+        let probe = ax::ObserverProbe::new(pid)
+            .ok_or("No se pudo instalar AXObserver sobre el fixture.")?;
+        for (cmd, signal) in [
+            ("rename", "AXTitleChanged"),
+            ("geometry", "AXResized"),
+            ("minimize", "AXWindowMiniaturized"),
+            ("restore", "AXWindowDeminiaturized"),
+            ("new", "AXWindowCreated"),
+        ] {
+            send(cmd, &mut input, &mut output)?;
+            let id = if cmd == "new" { 0 } else { ids[0] };
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !probe.received(id, signal) {
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "Sin aviso {signal} para la identidad del fixture ({cmd})."
+                    ));
+                }
+                pump(0.01);
+            }
+            println!("PASS: {signal} del propietario correcto, sin Borde ni acción de ratón.");
+        }
+        let all = ax::application_windows(pid).ok_or("Sin inventario AX tras alta.")?;
+        if all.len() != ids.len() + 1 || ids.iter().any(|id| !all.contains_key(id)) {
+            return Err("La notificación de alta no coincidió con el inventario real.".into());
+        }
+        return Ok(());
+    }
     if mode == "--check-floating-transfer" {
         use crate::window_move::{Destination, Pending, Progress};
         let float = *ids.last().ok_or("Falta la flotante del fixture")?;

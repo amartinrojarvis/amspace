@@ -237,6 +237,7 @@ unsafe extern "C" {
     fn CGEventTapEnable(tap: Cf, enable: bool);
     fn CGEventTapIsEnabled(tap: Cf) -> bool;
     fn CGEventGetIntegerValueField(event: Cf, field: u32) -> i64;
+    fn CGEventGetTimestamp(event: Cf) -> u64;
     fn CGEventGetFlags(event: Cf) -> u64;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -435,7 +436,13 @@ extern "C" fn callback(_: Cf, kind: u32, event: Cf, data: *mut c_void) -> Cf {
     // queue rechecks Carbon's secure state before executing any action.
     let (consume, action) = state.key(key, flags, kind == 10, repeat, false);
     if let Some(action) = action {
-        crate::ui::queue_shortcut_generation(action, state.generation);
+        let ns = unsafe { CGEventGetTimestamp(event) };
+        crate::ui::queue_shortcut(
+            action,
+            state.generation,
+            crate::ui::ShortcutOrigin::Priority,
+            (ns > 0).then_some(ns as f64 * 1e-9),
+        );
     }
     if consume { ptr::null() } else { event }
 }
@@ -458,7 +465,7 @@ pub fn check_priority_lifecycle() -> Result<(), String> {
         drop(tap);
     }
     println!("Verified 20 priority tap startup/shutdown cycles");
-    Ok(())
+    crate::ui::check_carbon_delivery()
 }
 #[cfg(test)]
 mod tests {

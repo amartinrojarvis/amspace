@@ -644,6 +644,8 @@ fn check_destinations(
             if pending_drop {
                 manager.pending_drop = Some(PendingDrop {
                     id: ids[2],
+                    pid: manager.windows[&ids[2]].pid,
+                    cause: Cause::EMPTY,
                     source: space,
                     destination: space,
                     intent: Some(DropIntent::Group(ids[1])),
@@ -663,8 +665,7 @@ fn check_destinations(
                     start: frame,
                     point: NSPoint::new(frame.origin.x + 20., frame.origin.y + 20.),
                     drop: None,
-                    candidate: None,
-                    candidate_since: Instant::now(),
+                    drop_anchor: None,
                     moved: false,
                     resized: false,
                     resize_gesture: false,

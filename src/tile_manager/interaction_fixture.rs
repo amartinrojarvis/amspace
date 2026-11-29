@@ -1,0 +1,216 @@
+//! No global CGEvents and no unfiltered manager tick. Only the PID/IDs created
+//! by close_diagnostics enter this manager. WindowServer is the geometry oracle.
+use super::*;
+
+pub(super) fn check(
+    manager: &mut Manager,
+    ids: &[u32],
+    key: Workspace,
+    area: NSRect,
+) -> Result<(), String> {
+    let suite = NSString::from_str(&format!("amspace.010.interaction.{}", std::process::id()));
+    let defaults: Retained<AnyObject> = unsafe {
+        let o: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+        msg_send![o,initWithSuiteName:&*suite]
+    };
+    let prefs = Retained::as_ptr(&defaults) as Obj;
+    let result = (|| {
+        save(prefs, "tile.resize.preview", 1);
+        save(prefs, "tile.animate", 1);
+        manager.active_areas = spaces::visible_desktops()
+            .into_iter()
+            .filter_map(|k| super::area(k.0).map(|r| (k, r)))
+            .collect();
+        let mut baseline = Desktop::configured(Layout::Spiral, None);
+        baseline.reconcile_at(&ids[..2], area, 10., None);
+        let frames = baseline.window_frames(area, 10.);
+        let (grab, source) = frames[0];
+        let (other, neighbour) = frames[1];
+        let vertical = (source.origin.x - neighbour.origin.x).abs()
+            > (source.origin.y - neighbour.origin.y).abs();
+        let point = if vertical {
+            NSPoint::new(
+                source.origin.x + source.size.width - 1.,
+                source.origin.y + source.size.height * 0.5,
+            )
+        } else {
+            NSPoint::new(
+                source.origin.x + source.size.width * 0.5,
+                source.origin.y + source.size.height - 1.,
+            )
+        };
+        let mut hand = source;
+        let mut pointer = point;
+        if vertical {
+            hand.size.width -= 84.;
+            pointer.x -= 84.;
+        } else {
+            hand.size.height -= 84.;
+            pointer.y -= 84.;
+        }
+        let mut final_layout = None;
+        for enabled in [false, true] {
+            save(prefs, "tile.resize.live", isize::from(enabled));
+            manager.cancel_drag();
+            manager.desktops.insert(key, baseline.clone());
+            manager.events.authority_missing = false;
+            for &(id, frame) in &frames {
+                if !ax::set_frame(manager.windows[&id].element.0, frame) {
+                    return Err("AX rechazó la preparación del fixture.".into());
+                }
+            }
+            let settle = Instant::now() + Duration::from_millis(400);
+            while !frames
+                .iter()
+                .all(|&(id, r)| ws::bounds(id).is_some_and(|f| near(f, r)))
+            {
+                if Instant::now() >= settle {
+                    return Err("El fixture no alcanzó los marcos de partida.".into());
+                }
+                diagnostics::pump(0.005);
+            }
+            // The referee deliberately restored a different layout outside the
+            // manager. Publish that verified baseline, not the previous run's
+            // last observed frame, exactly as a fresh native inventory does.
+            for &(id, frame) in &frames {
+                manager.observed_frames.insert(
+                    id,
+                    ObservedFrame {
+                        pid: manager.windows[&id].pid,
+                        space: key,
+                        area,
+                        frame,
+                    },
+                );
+            }
+            manager.mouse_event(
+                prefs,
+                true,
+                point,
+                Some(crate::tile_mouse::Grab {
+                    pid: manager.windows[&grab].pid,
+                    id: grab,
+                    frame: source,
+                }),
+            );
+            if !manager.native_pointer_captured() {
+                return Err(format!(
+                    "El borde del fixture no se capturó: Space={key:?}, autoridad ausente={}, reentrada={}, seguro={}, modo={:?}, áreas={:?}, elegible={}, botón={}.",
+                    manager.events.authority_missing,
+                    manager.space_reentry.is_some(),
+                    crate::focus::secure_input(),
+                    crate::desktop_mode::current(),
+                    manager.active_areas,
+                    manager.can_tile_drag(grab, key),
+                    manager.pressed
+                ));
+            }
+            // Represents the external owner's geometry change; does not pretend
+            // to measure a physical gesture or the asynchronous global monitor.
+            if !ax::set_frame(manager.windows[&grab].element.0, hand) {
+                return Err("El propietario no aceptó su cambio de tamaño.".into());
+            }
+            let settle = Instant::now() + Duration::from_millis(400);
+            while !ws::bounds(grab).is_some_and(|frame| near(frame, hand)) {
+                if Instant::now() >= settle {
+                    return Err("El compositor no confirmó el resize externo.".into());
+                }
+                diagnostics::pump(0.002);
+            }
+            let cause = timing::begin(timing::Source::Motion, None);
+            {
+                let _scope = timing::enter(cause);
+                timing::mark(Effect::Delivered);
+                manager.mouse_motion(prefs, pointer, Duration::from_nanos(16_666_667));
+            }
+            let guide_visible = manager
+                .preview
+                .iter()
+                .any(|p| unsafe { msg_send![&**p, isVisible] });
+            if !guide_visible {
+                return Err(format!(
+                    "Sin guía al primer movimiento elegible: en vivo={enabled}, captura={:?}, marco nativo={:?}, Space real={:?}, destino={key:?}.",
+                    manager
+                        .drag
+                        .as_ref()
+                        .map(|d| (d.id, d.start, d.point, d.moved, d.resized)),
+                    ws::bounds(grab),
+                    spaces::window_space(grab)
+                ));
+            }
+            let deadline = Instant::now() + Duration::from_millis(300);
+            let changed = loop {
+                let frame = ws::bounds(other).ok_or("Desapareció la vecina")?;
+                if !near(frame, neighbour) {
+                    break true;
+                }
+                if !enabled || Instant::now() >= deadline {
+                    break false;
+                }
+                diagnostics::pump(0.005);
+            };
+            let untouched = ws::bounds(grab).is_some_and(|r| near(r, hand));
+            if !untouched || changed != enabled {
+                return Err(format!(
+                    "Antes de soltar: modo en vivo={enabled}, vecina cambió={changed}, ventana agarrada intacta={untouched}."
+                ));
+            }
+            let started = Instant::now();
+            let cause = timing::begin(timing::Source::Release, None);
+            {
+                let _scope = timing::enter(cause);
+                timing::mark(Effect::Delivered);
+                manager.mouse_event(prefs, false, pointer, None);
+            }
+            let actual = manager.desktops[&key].clone();
+            if actual == baseline || final_layout.as_ref().is_some_and(|d| d != &actual) {
+                return Err(
+                    "El reparto final no refleja el mismo gesto en las dos modalidades.".into(),
+                );
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while manager.drain_direct() {
+                if Instant::now() >= deadline {
+                    return Err("El lote final no cedió el hilo.".into());
+                }
+                diagnostics::pump(0.001);
+            }
+            if !manager.transitions.is_empty() {
+                return Err("El gesto final lanzó otra animación.".into());
+            }
+            let targets = actual.window_frames(area, 10.);
+            loop {
+                let visible = targets
+                    .iter()
+                    .filter_map(|(id, _)| Some(((manager.windows[id].pid, *id), ws::bounds(*id)?)))
+                    .collect::<HashMap<_, _>>();
+                manager.verify_placements(&[(key, area)], &visible, false, &mut HashMap::new());
+                if manager.verifications.is_empty()
+                    && targets.iter().all(|(id, target)| {
+                        visible
+                            .get(&(manager.windows[id].pid, *id))
+                            .is_some_and(|r| near(*r, *target))
+                            && ax::geometry(manager.windows[id].element.0)
+                                .is_some_and(|(p, s)| near(NSRect::new(p, s), *target))
+                    })
+                {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err("El up no produjo el reparto final en AX y WindowServer.".into());
+                }
+                diagnostics::pump(0.003);
+            }
+            final_layout = Some(actual);
+            println!(
+                "PASS: guía desde movimiento entregado, en vivo={enabled}, vecina cambió antes del up={changed}, agarrada intacta; destinos finales AX y WindowServer tras el up en {:.2} ms, sin animación.",
+                started.elapsed().as_secs_f64() * 1000.
+            );
+        }
+        Ok(())
+    })();
+    unsafe {
+        let _: () = msg_send![&defaults,removePersistentDomainForName:&*suite];
+    }
+    result
+}

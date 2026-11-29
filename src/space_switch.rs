@@ -1,5 +1,6 @@
 //! On-demand native desktop swipes; no Mission Control overview or idle polling.
 //! The protocol is adapted from joshuarli/iss (0BSD) and rileycx/strafe (MIT).
+use crate::interaction_trace::{self as metrics, Stage, Token};
 use crate::{accessibility as ax, spaces};
 use objc2::{class, msg_send};
 use objc2_foundation::{NSPoint, NSRect, NSString};
@@ -160,6 +161,7 @@ fn swipe(right: bool, display: u32) -> Option<()> {
             events.push(event);
             events.push(companion);
         }
+        metrics::mark(Stage::NativeRequest);
         for event in events {
             CGEventPost(1, event.0);
         }
@@ -182,6 +184,7 @@ pub struct Switch {
     flight: Option<(u64, u64, Instant)>,
     settled: Option<Instant>,
     hops: usize,
+    cause: Token,
 }
 impl Switch {
     pub fn retarget(&mut self, target: u64) -> Result<(), &'static str> {
@@ -192,6 +195,8 @@ impl Switch {
                 "Espera a que termine el cambio de pantalla.",
             ));
         }
+        metrics::mark_for(self.cause, Stage::Superseded);
+        self.cause = Token::current();
         self.target = target;
         self.started = Instant::now();
         self.hops = 0;
@@ -212,9 +217,11 @@ impl Switch {
             flight: None,
             settled: None,
             hops: 0,
+            cause: Token::current(),
         })
     }
     pub fn step(&mut self) -> Result<Progress, &'static str> {
+        let _scope = metrics::enter(self.cause);
         if !ax::trusted() {
             return Err(crate::i18n::tr(
                 "Concede Accesibilidad para cambiar de escritorio.",
@@ -255,6 +262,11 @@ impl Switch {
             return Ok(Progress::Waiting);
         }
         if destination.current == self.target {
+            metrics::mark(if self.hops == 0 {
+                Stage::NoChange
+            } else {
+                Stage::Confirmed
+            });
             trace(&format!("confirmed={}", self.target));
             return Ok(Progress::Done);
         }

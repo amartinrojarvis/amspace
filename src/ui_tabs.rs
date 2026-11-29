@@ -1,5 +1,6 @@
 //! Tab actions retain their original control across nested AX/AppKit delivery.
 use super::*;
+use crate::interaction_trace::{self as trace, Source, Stage, Token};
 
 const CAPACITY: usize = 8;
 const MAX_AGE: Duration = Duration::from_millis(350);
@@ -18,6 +19,7 @@ struct Delivery {
     button: Retained<AnyObject>,
     action: Action,
     queued: Instant,
+    token: Token,
 }
 struct Deliveries {
     entries: [Option<Delivery>; CAPACITY],
@@ -58,11 +60,13 @@ impl Deliveries {
                 && matches!(previous.action, Action::Drag { state: 2, .. })
                 && Retained::as_ptr(&previous.button) == Retained::as_ptr(&delivery.button)
             {
+                trace::mark_for(previous.token, Stage::Superseded);
                 *previous = delivery;
                 return;
             }
         }
         if self.len == CAPACITY {
+            trace::mark_for(delivery.token, Stage::Dropped);
             if matches!(delivery.action, Action::Drag { .. }) {
                 // Do not deliver an Ended after losing its matching boundary.
                 self.cancel();
@@ -87,21 +91,99 @@ impl Deliveries {
 }
 thread_local! {
     static PENDING: RefCell<Deliveries> = const { RefCell::new(Deliveries::new()) };
+    static ARMED:Cell<bool>=const{Cell::new(false)};
+    static LAST_FRAME:Cell<Option<Instant>>=const{Cell::new(None)};
+    static VISUAL_WAIT:Cell<bool>=const{Cell::new(false)};
+    static SCREEN:RefCell<Option<motion_delivery::Display>>=const{RefCell::new(None)};
 }
 
 pub(super) fn clear(target: Obj) {
+    stop_visual(target);
+    SCREEN.with_borrow_mut(|screen| *screen = None);
+    LAST_FRAME.set(None);
+    ARMED.set(false);
     PENDING.with(|pending| *pending.borrow_mut() = Deliveries::new());
     unsafe {
         let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget:target, selector:sel!(tileTabClick:), object:ptr::null::<AnyObject>()];
     }
 }
 
+fn stop_visual(target: Obj) {
+    if VISUAL_WAIT.replace(false) {
+        unsafe {
+            SCREEN.with_borrow(|screen| {
+                if let Some(link) = screen.as_ref().and_then(|s| s.link()) {
+                    let _: () = msg_send![link,setPaused:true];
+                }
+            });
+            let _: () = msg_send![class!(NSObject),cancelPreviousPerformRequestsWithTarget:target,selector:sel!(tileTabFrame:),object:ptr::null::<AnyObject>()];
+        }
+    }
+}
+pub(super) extern "C-unwind" fn frame(target: Obj, _: Sel, sender: Obj) {
+    if !VISUAL_WAIT.get() {
+        return;
+    }
+    if !sender.is_null() {
+        let matches = SCREEN.with_borrow(|s| {
+            s.as_ref()
+                .and_then(|s| s.link())
+                .is_some_and(|link| std::ptr::eq(link, sender))
+        });
+        if !matches {
+            return;
+        }
+        trace::count(trace::Counter::DisplayFrame);
+    }
+    stop_visual(target);
+    ARMED.set(true);
+    drain(target, sel!(tileTabClick:), ptr::null_mut());
+}
+fn arm_visual(target: Obj, button: Obj, location: NSPoint, last: Instant) {
+    if ARMED.get() || VISUAL_WAIT.replace(true) {
+        return;
+    }
+    unsafe {
+        let window: Obj = msg_send![button, window];
+        let linked = !window.is_null()
+            && primary_height().is_some_and(|h| {
+                let p: NSPoint = msg_send![window,convertPointToScreen:location];
+                let point = NSPoint::new(p.x, h - p.y);
+                SCREEN.with_borrow_mut(|s| {
+                    if !s.as_ref().is_some_and(|s| s.contains(point)) {
+                        *s =
+                            motion_delivery::Display::for_point(point, target, sel!(tileTabFrame:));
+                    }
+                    s.as_ref().and_then(|s| s.link()).is_some_and(|link| {
+                        let _: () = msg_send![link,setPaused:false];
+                        true
+                    })
+                })
+            });
+        if !linked {
+            schedule_app_callback(
+                target,
+                sel!(tileTabFrame:),
+                (1. / 60. - last.elapsed().as_secs_f64()).max(0.),
+            );
+        }
+    }
+}
 pub(super) fn cancel_drag(target: Obj) {
     PENDING.with(|pending| pending.borrow_mut().cancel());
-    drain(target, sel!(tileTabClick:), ptr::null_mut());
+    stop_visual(target);
+    arm(target);
 }
 
 pub(super) fn enqueue(target: Obj, sender: Obj, action: Action) {
+    enqueue_sample(target, sender, action, None)
+}
+fn arm(target: Obj) {
+    if !ARMED.replace(true) {
+        schedule_app_callback(target, sel!(tileTabClick:), 0.);
+    }
+}
+pub(super) fn enqueue_sample(target: Obj, sender: Obj, action: Action, stamp: Option<f64>) {
     let Some(button) = (unsafe { Retained::retain(sender) }) else {
         return;
     };
@@ -110,9 +192,26 @@ pub(super) fn enqueue(target: Obj, sender: Obj, action: Action) {
             button,
             action,
             queued: Instant::now(),
+            token: trace::begin(
+                if matches!(action, Action::Drag { .. }) {
+                    Source::TabDrag
+                } else {
+                    Source::TabControl
+                },
+                stamp,
+            ),
         });
     });
-    drain(target, sel!(tileTabClick:), ptr::null_mut());
+    if let Action::Drag {
+        state: 2, location, ..
+    } = action
+        && let Some(last) = LAST_FRAME.get()
+    {
+        arm_visual(target, sender, location, last);
+    } else {
+        stop_visual(target);
+        arm(target);
+    }
 }
 
 pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
@@ -131,16 +230,26 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
             let Some(delivery) = delivery else {
                 return;
             };
+            let _trace = trace::enter(delivery.token);
+            trace::mark(Stage::Delivered);
             unsafe {
                 let panel: Obj = msg_send![&*delivery.button, window];
                 if panel.is_null()
                     || !msg_send![panel, isVisible]
                     || !msg_send![panel, isOnActiveSpace]
                 {
+                    trace::mark(Stage::Rejected);
                     if matches!(delivery.action, Action::Drag { .. }) {
                         app.tile_manager.cancel_tab_drag();
                     }
                     return;
+                }
+            }
+            match delivery.action {
+                Action::Drag { state: 1 | 2, .. } => LAST_FRAME.set(Some(Instant::now())),
+                _ => {
+                    LAST_FRAME.set(None);
+                    SCREEN.with_borrow_mut(|s| *s = None);
                 }
             }
             apply_tab_action(
@@ -158,12 +267,12 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
             break;
         }
         if pending_count() == 0 {
-            clear(target);
+            ARMED.set(false);
             return;
         }
     }
     if pending_count() == 0 {
-        clear(target);
+        ARMED.set(false);
     } else {
         schedule_app_callback(target, sel!(tileTabClick:), 0.01);
     }
@@ -189,6 +298,7 @@ mod tests {
                 independent,
             },
             queued: Instant::now(),
+            token: Token::EMPTY,
         }
     }
 

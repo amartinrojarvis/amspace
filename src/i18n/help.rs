@@ -21,8 +21,8 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
             "With Tiling and grouping enabled, drag a window onto another window's upper zone. Click a tab to select it; × requests the window's normal close. Each application still handles its own save prompts."
         }
         "Separar y reorganizar" => "Detach and reorder",
-        "Arrastra el asa o el título: en la barra reordenas; fuera eliges un hueco. ⌥ coloca sin apilar. Clic derecho o Control-clic: Colocar en…, Separar, Hacer flotante, Mover a otro grupo y Cerrar. Un destino rechazado muestra el motivo sin cambiar la distribución." => {
-            "Drag the grip or title: reorder within the strip; choose a slot outside it. ⌥ places without grouping. Right-click or Control-click: Place in…, Detach, Make floating, Move to another group and Close. A rejected destination explains why without changing the layout."
+        "Arrastra el asa o el título para reordenar o separar una pestaña; ⌥ coloca sin apilar. Al redimensionar, la guía dibuja el reparto. «Ajustar vecinas durante el arrastre» también mueve las ventanas reales; si está desactivado, se ajustan al soltar." => {
+            "Drag the grip or title to reorder or detach a tab; hold ⌥ to place without grouping. When resizing, the guide shows the layout. “Adjust neighboring windows while dragging” also moves real windows; when off, they adjust on release."
         }
         "Atajos y pausa a mano" => "Shortcuts and pause at hand",
         "En Ajustes → Atajos puedes activar y configurar pestaña anterior, siguiente y separar la activa. Están desactivados inicialmente para no reservar teclas. Pausar Mosaico detiene sus colocaciones sin deshacer la distribución; reanúdalo en la barra lateral de Ajustes." => {

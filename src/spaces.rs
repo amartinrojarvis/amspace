@@ -168,9 +168,59 @@ mod tests {
     fn sticky_or_malformed_membership_is_not_a_single_desktop() {
         objc2::rc::autoreleasepool(|_| {
             assert_eq!(single_window_space(fixture("[42]").0), Some(42));
-            for data in ["[]", "[42,43]", "[42,null]", "[\"42\"]", "{}"] {
+            for data in [
+                "[]",
+                "[0]",
+                "[-1]",
+                "[42,43]",
+                "[42,null]",
+                "[\"42\"]",
+                "{}",
+            ] {
                 assert_eq!(single_window_space(fixture(data).0), None);
             }
+        });
+    }
+    #[test]
+    fn incomplete_screen_or_reused_identifier_cannot_authorize_another_area() {
+        objc2::rc::autoreleasepool(|_| {
+            let uuid = |id| {
+                let s = NSString::from_str(if id == 1 { "A" } else { "B" });
+                Owned::new(objc2::rc::Retained::into_raw(s).cast())
+            };
+            let read = |json: &str| screen_inventory(fixture(json).0, [1, 2].into_iter(), uuid);
+            assert!(read("{}").is_none());
+            for broken in [
+                r#"{"Display Identifier":"B"}"#,
+                r#"{"Display Identifier":"B","Current Space":{"ManagedSpaceID":0,"type":0}}"#,
+                r#"{"Display Identifier":"C","Current Space":{"ManagedSpaceID":23,"type":0}}"#,
+            ] {
+                let data = format!(
+                    r#"[{{"Display Identifier":"A","Current Space":{{"type":0,"ManagedSpaceID":20}}}},{broken}]"#
+                );
+                let sample = read(&data).unwrap();
+                assert_eq!(sample.normal, [(1, 20)]);
+                assert!(!sample.complete);
+            }
+            let duplicate = read(r#"[{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":20}},{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":25}}]"#).unwrap();
+            assert!(duplicate.normal.is_empty() && !duplicate.complete);
+        });
+    }
+    #[test]
+    fn valid_shared_fullscreen_is_not_an_unavailable_desktop_list() {
+        objc2::rc::autoreleasepool(|_| {
+            let read = |json| {
+                screen_inventory(fixture(json).0, [1, 2].into_iter(), |_| unreachable!()).unwrap()
+            };
+            let full = read(
+                r#"[{"Display Identifier":"Main","Current Space":{"type":4,"ManagedSpaceID":91}}]"#,
+            );
+            assert!(full.complete && full.normal.is_empty());
+            let tiled = read(
+                r#"[{"Display Identifier":"Main","Current Space":{"type":0,"ManagedSpaceID":92}}]"#,
+            );
+            assert!(tiled.complete);
+            assert_eq!(tiled.normal, [(1, 92), (2, 92)]);
         });
     }
     #[test]
@@ -362,7 +412,7 @@ fn single_window_space(values: Cf) -> Option<u64> {
     if memberships.len() != 1 {
         return None;
     }
-    number(memberships.next()?).map(|id| id as u64)
+    positive_space(memberships.next()?)
 }
 /// Read all memberships for previews, including windows pinned to several Spaces.
 pub fn window_spaces(id: u32) -> Option<Vec<u64>> {
@@ -397,44 +447,104 @@ fn copy_window_spaces(id: u32) -> Option<Owned> {
         ))
     }
 }
-/// Each display's currently visible, non-fullscreen Space.
-pub fn visible_desktops() -> Vec<(u32, u64)> {
-    let Some(api) = api() else { return vec![] };
-    let Some(displays) = Owned::new(unsafe { (api.displays)((api.connection)()) }) else {
-        return vec![];
+/// `complete` covers all physical screens, including those known to be in a
+/// fullscreen Space. A missing/ambiguous screen never grants write authority.
+pub struct DesktopInventory {
+    pub normal: Vec<(u32, u64)>,
+    pub complete: bool,
+}
+
+fn positive_space(value: Cf) -> Option<u64> {
+    number(value)
+        .and_then(|id| u64::try_from(id).ok())
+        .filter(|id| *id != 0)
+}
+
+fn current_desktop(entry: Cf) -> Option<Option<u64>> {
+    let current = get(entry, ns_string!("Current Space"));
+    let space = positive_space(get(current, ns_string!("ManagedSpaceID")))?;
+    match number(get(current, ns_string!("type")))? {
+        0 => Some(Some(space)),
+        2 | 4 => Some(None), // System or fullscreen, positively identified.
+        _ => None,
+    }
+}
+
+fn screen_inventory(
+    displays: Cf,
+    screens: impl ExactSizeIterator<Item = u32>,
+    uuid_text: impl Fn(u32) -> Option<Owned>,
+) -> Option<DesktopInventory> {
+    let mut entries = array(displays);
+    let rows = entries.len();
+    let count = screens.len();
+    if rows == 0 || count == 0 {
+        return None;
+    }
+    let first = entries.next()?;
+    let shared = rows == 1 && equals_text(get(first, ns_string!("Display Identifier")), "Main");
+    let shared_current = if shared { current_desktop(first) } else { None };
+    let mut result = DesktopInventory {
+        normal: Vec::with_capacity(count),
+        complete: shared || rows == count,
     };
-    let mut visible = Vec::new();
-    for display in array(displays.0) {
-        let current = get(display, ns_string!("Current Space"));
-        if number(get(current, ns_string!("type"))) != Some(0) {
-            continue;
-        }
-        let Some(space) = number(get(current, ns_string!("ManagedSpaceID"))) else {
-            continue;
-        };
-        let identifier = get(display, ns_string!("Display Identifier"));
-        if equals_text(identifier, "Main") {
-            // With separate Spaces disabled, SkyLight describes one shared Space.
-            // Keep an independent tiling area for every connected physical screen.
-            unsafe {
-                let screens: Obj = msg_send![class!(NSScreen), screens];
-                let count: usize = msg_send![screens, count];
-                for index in 0..count {
-                    let screen: Obj = msg_send![screens, objectAtIndex:index];
-                    let desc: Obj = msg_send![screen, deviceDescription];
-                    let n: Obj =
-                        msg_send![desc, objectForKey:&*NSString::from_str("NSScreenNumber")];
-                    let id: u32 = msg_send![n, unsignedIntValue];
-                    visible.push((id, space as u64));
+    for id in screens {
+        let current = if id == 0 {
+            None
+        } else if shared {
+            shared_current
+        } else {
+            uuid_text(id).and_then(|uuid| {
+                let mut matches = array(displays).filter(|entry| {
+                    let key = get(*entry, ns_string!("Display Identifier"));
+                    !key.is_null() && unsafe { crate::accessibility::CFEqual(key, uuid.0) }
+                });
+                let only = matches.next()?;
+                if matches.next().is_some() {
+                    None
+                } else {
+                    current_desktop(only)
                 }
-            }
-        } else if let Some(id) = display_number(identifier) {
-            visible.push((id, space as u64));
+            })
+        };
+        match current {
+            Some(Some(space)) => result.normal.push((id, space)),
+            Some(None) => {}
+            None => result.complete = false,
         }
     }
-    visible.sort_unstable();
-    visible.dedup();
-    visible
+    result.normal.sort_unstable();
+    Some(result)
+}
+
+pub fn desktop_inventory() -> Option<DesktopInventory> {
+    let api = api()?;
+    unsafe {
+        let displays = Owned::new((api.displays)((api.connection)()))?;
+        let screens: Obj = msg_send![class!(NSScreen), screens];
+        let count: usize = msg_send![screens, count];
+        let ids = (0..count).map(|index| {
+            let screen: Obj = msg_send![screens, objectAtIndex:index];
+            let desc: Obj = msg_send![screen, deviceDescription];
+            let n: Obj = msg_send![desc, objectForKey:ns_string!("NSScreenNumber")];
+            if n.is_null() {
+                0
+            } else {
+                msg_send![n, unsignedIntValue]
+            }
+        });
+        screen_inventory(displays.0, ids, |id| {
+            let uuid = Owned::new(CGDisplayCreateUUIDFromDisplayID(id))?;
+            Owned::new(CFUUIDCreateString(std::ptr::null(), uuid.0))
+        })
+    }
+}
+
+/// Positive read-only membership, not authority to remove absent workspaces.
+pub fn visible_desktops() -> Vec<(u32, u64)> {
+    desktop_inventory()
+        .map(|snapshot| snapshot.normal)
+        .unwrap_or_default()
 }
 
 #[derive(Debug, PartialEq, Eq)]

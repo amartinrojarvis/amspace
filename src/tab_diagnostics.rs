@@ -16,6 +16,8 @@ thread_local! {
     static CONTROL_EVENTS: RefCell<Vec<(u32, isize)>> = const { RefCell::new(Vec::new()) };
     static DETACHED: RefCell<Option<u32>> = const { RefCell::new(None) };
     static CLOSE_REQUESTED: RefCell<Option<u32>> = const { RefCell::new(None) };
+    static MODIFIER_PROBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PAN_SAMPLES: RefCell<Vec<(isize,NSPoint,bool)>> = const { RefCell::new(Vec::new()) };
 }
 
 extern "C-unwind" fn select(_: Obj, _: Sel, sender: Obj) {
@@ -32,9 +34,8 @@ extern "C-unwind" fn select(_: Obj, _: Sel, sender: Obj) {
 
 extern "C-unwind" fn drag(_: Obj, _: Sel, recognizer: Obj) {
     unsafe {
-        let phase: isize = msg_send![recognizer, state];
+        let (phase, location, _) = tab_pan_sample(recognizer);
         let button: Option<Retained<AnyObject>> = msg_send![recognizer, view];
-        let location: NSPoint = msg_send![recognizer, locationInView:ptr::null::<AnyObject>()];
         STATE.with(|state| {
             if let Some(manager) = state.borrow_mut().as_mut() {
                 if let Some(button) = button {
@@ -84,10 +85,21 @@ extern "C-unwind" fn control_click(_: Obj, _: Sel, button: Obj) {
 }
 extern "C-unwind" fn control_drag(_: Obj, _: Sel, recognizer: Obj) {
     unsafe {
-        let phase: isize = msg_send![recognizer, state];
+        let (phase, point, _) = tab_pan_sample(recognizer);
         let button: Obj = msg_send![recognizer, view];
         let id: isize = msg_send![button, tag];
         CONTROL_EVENTS.with(|events| events.borrow_mut().push((id as u32, phase)));
+        let flags: usize = msg_send![recognizer, dragModifierFlags];
+        PAN_SAMPLES.with_borrow_mut(|v| v.push((phase, point, flags & (1 << 19) != 0)));
+        if phase == 1 && MODIFIER_PROBE.replace(false) {
+            // Deliver a real modifier event to the captured recognizer while
+            // the pointer stays still. No app-external event is posted.
+            let window: Obj = msg_send![button, window];
+            let number: isize = msg_send![window, windowNumber];
+            let time = crate::interaction_trace::uptime_ns() as f64 / 1e9;
+            let event: Obj = msg_send![class!(NSEvent),keyEventWithType:12usize,location:point,modifierFlags:1usize<<19,timestamp:time,windowNumber:number,context:ptr::null::<AnyObject>(),characters:objc2_foundation::ns_string!(""),charactersIgnoringModifiers:objc2_foundation::ns_string!(""),isARepeat:false,keyCode:58u16];
+            let _: () = msg_send![recognizer,flagsChanged:event];
+        }
     }
 }
 
@@ -176,6 +188,7 @@ pub fn check_controls() -> Result<(), String> {
         if jitter != [(2, 0)] {
             return Err(format!("Un movimiento mínimo dejó de ser clic: {jitter:?}"));
         }
+        MODIFIER_PROBE.set(true);
         queue(&[(1, 0., 0.), (6, 15., -8.), (6, 45., -28.), (2, 45., -28.)])?;
         pump(0.2);
         let dragged = CONTROL_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()));
@@ -187,6 +200,19 @@ pub fn check_controls() -> Result<(), String> {
                 "Arrastre sin comienzo/fin único o con clic espurio: {dragged:?}"
             ));
         }
+        let samples = PAN_SAMPLES.with_borrow_mut(std::mem::take);
+        let held = samples
+            .windows(2)
+            .any(|v| v[0].0 == 1 && v[1] == (2, v[0].1, true));
+        let end = NSPoint::new(center.x + 45., center.y - 28.);
+        if !held || samples.last() != Some(&(3, end, false)) {
+            return Err(format!(
+                "La propuesta no siguió ⌥ inmóvil o usó un punto/modificador distinto al up: {samples:?}"
+            ));
+        }
+        println!(
+            "PASS: ⌥ inmóvil actualiza el pan local; el punto y los modificadores del up prevalecen."
+        );
         let ended_cursor: Obj = msg_send![class!(NSCursor), currentCursor];
         let closed: Obj = msg_send![class!(NSCursor), closedHandCursor];
         if ended_cursor == closed {

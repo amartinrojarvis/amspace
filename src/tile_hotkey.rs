@@ -13,6 +13,8 @@ struct EventType {
 }
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
+    fn GetEventTime(event: *mut c_void) -> f64;
+    fn GetEventKind(event: *mut c_void) -> u32;
     fn GetEventParameter(
         event: *mut c_void,
         name: u32,
@@ -238,11 +240,31 @@ fn action(signature: u32, id: u32, handler: usize) -> Option<Action> {
     if signature != u32::from_be_bytes(*b"AMSt") || id as usize != handler {
         return None;
     }
-    Action::from_id(id)
+    Action::from_id(id & 0x3f)
+}
+const PRESSED: u32 = 5;
+const RELEASED: u32 = 6;
+struct Registration {
+    generation: u64,
+    id: u32,
+    held: std::cell::Cell<bool>,
+}
+impl Registration {
+    fn first_press(&self, kind: u32) -> bool {
+        match kind {
+            PRESSED => !self.held.replace(true),
+            RELEASED => {
+                self.held.set(false);
+                false
+            }
+            _ => false,
+        }
+    }
 }
 pub struct HotKey {
     key: *mut c_void,
     handler: *mut c_void,
+    registration: Box<Registration>,
 }
 impl HotKey {
     pub fn new(
@@ -256,21 +278,28 @@ impl HotKey {
             return None;
         }
         unsafe {
+            let generation = crate::shortcuts::generation();
+            let id = ((generation as u32) << 6) | action.id();
             let mut this = Self {
                 key: ptr::null_mut(),
                 handler: ptr::null_mut(),
+                registration: Box::new(Registration {
+                    generation,
+                    id,
+                    held: false.into(),
+                }),
             };
             let target = GetApplicationEventTarget();
-            let event = EventType {
+            let events = [PRESSED, RELEASED].map(|kind| EventType {
                 class: u32::from_be_bytes(*b"keyb"),
-                kind: 6,
-            };
+                kind,
+            });
             if InstallEventHandler(
                 target,
                 pressed,
-                1,
-                &event,
-                action.id() as usize as *mut c_void,
+                events.len() as u32,
+                events.as_ptr(),
+                std::ptr::from_mut(&mut *this.registration).cast(),
                 &mut this.handler,
             ) != 0
             {
@@ -281,7 +310,7 @@ impl HotKey {
                 physical.1,
                 HotKeyId {
                     signature: u32::from_be_bytes(*b"AMSt"),
-                    id: action.id(),
+                    id,
                 },
                 target,
                 1, // kEventHotKeyExclusive
@@ -325,12 +354,101 @@ extern "C" fn pressed(_: *mut c_void, event: *mut c_void, data: *mut c_void) -> 
     if status != 0 {
         return -9874;
     }
-    if let Some(action) = action(id.signature, id.id, data as usize) {
-        crate::ui::queue_shortcut(action);
+    let Some(registration) = (unsafe { data.cast::<Registration>().as_ref() }) else {
+        return -9874;
+    };
+    if let Some(action) = action(id.signature, id.id, registration.id as usize) {
+        if registration.first_press(unsafe { GetEventKind(event) }) {
+            crate::ui::queue_shortcut(
+                action,
+                registration.generation,
+                crate::ui::ShortcutOrigin::Carbon,
+                Some(unsafe { GetEventTime(event) }),
+            );
+        }
     } else {
         return -9874;
     }
     0
+}
+/// Deliver Carbon events only to this diagnostic process. No keyboard events
+/// are posted to macOS and no App is installed to execute the queued command.
+pub(crate) fn check_local_delivery(accepted: impl Fn() -> u64) -> Result<(), String> {
+    unsafe extern "C" {
+        fn CreateEvent(
+            allocator: *const c_void,
+            class: u32,
+            kind: u32,
+            when: f64,
+            flags: u32,
+            out: *mut *mut c_void,
+        ) -> i32;
+        fn GetCurrentEventTime() -> f64;
+        fn SetEventParameter(
+            event: *mut c_void,
+            name: u32,
+            kind: u32,
+            size: u32,
+            data: *const c_void,
+        ) -> i32;
+        fn SendEventToEventTarget(event: *mut c_void, target: *mut c_void) -> i32;
+        fn ReleaseEvent(event: *mut c_void);
+    }
+    let system = system_shortcuts();
+    let key = (0..KEYS.len())
+        .rev()
+        .find_map(|n| HotKey::new(n, 10, Action::SendSpace(0), system.as_ref()))
+        .ok_or("No hay una reserva temporal disponible para comprobar Carbon.")?;
+    let id = HotKeyId {
+        signature: u32::from_be_bytes(*b"AMSt"),
+        id: key.registration.id,
+    };
+    let initial = accepted();
+    for (kind, count) in [
+        (PRESSED, 1),
+        (PRESSED, 1),
+        (RELEASED, 1),
+        (PRESSED, 2),
+        (RELEASED, 2),
+    ] {
+        unsafe {
+            let mut event = ptr::null_mut();
+            let status = CreateEvent(
+                ptr::null(),
+                u32::from_be_bytes(*b"keyb"),
+                kind,
+                GetCurrentEventTime(),
+                0,
+                &mut event,
+            );
+            if status != 0 || event.is_null() {
+                return Err(format!("CreateEvent: {status}"));
+            }
+            let param = SetEventParameter(
+                event,
+                u32::from_be_bytes(*b"----"),
+                u32::from_be_bytes(*b"hkid"),
+                size_of::<HotKeyId>() as u32,
+                ptr::from_ref(&id).cast(),
+            );
+            let status = if param == 0 {
+                SendEventToEventTarget(event, GetApplicationEventTarget())
+            } else {
+                param
+            };
+            ReleaseEvent(event);
+            if status != 0 || accepted() != initial + count {
+                return Err(format!(
+                    "Entrega Carbon kind={kind}: estado={status}, órdenes aceptadas={}, esperadas={count}",
+                    accepted() - initial
+                ));
+            }
+        }
+    }
+    println!(
+        "PASS: reserva Carbon real; dos pulsaciones entregadas antes de soltar, sin duplicar por repetición ni por liberación. Eventos locales, no teclado físico."
+    );
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -381,6 +499,21 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_held_chord_executes_on_press_only_and_old_registrations_do_not_match() {
+        let reg = Registration {
+            generation: 2,
+            id: 129,
+            held: false.into(),
+        };
+        assert_eq!(
+            [PRESSED, PRESSED, RELEASED, PRESSED].map(|kind| reg.first_press(kind)),
+            [true, false, false, true]
+        );
+        let sig = u32::from_be_bytes(*b"AMSt");
+        assert_eq!(action(sig, 65, reg.id as usize), None);
+        assert_eq!(action(sig, 129, reg.id as usize), Some(Action::Float));
+    }
     #[test]
     fn shortcuts_dispatch_only_to_the_matching_handler() {
         let signature = u32::from_be_bytes(*b"AMSt");

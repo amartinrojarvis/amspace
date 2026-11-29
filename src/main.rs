@@ -11,6 +11,7 @@ mod discovery;
 mod focus;
 mod i18n;
 mod instance;
+mod interaction_trace;
 mod layout_thumbnail;
 mod model;
 mod native;
@@ -32,6 +33,7 @@ mod window_move;
 mod window_server;
 
 fn main() {
+    interaction_trace::configure();
     i18n::init();
     if std::env::args().any(|a| a == "--space-transfer-fixture") {
         objc2::rc::autoreleasepool(|_| window_move::run_transfer_fixture());
@@ -47,6 +49,8 @@ fn main() {
                 | "--check-floating-tabs"
                 | "--check-floating-transfer"
                 | "--check-window-motion"
+                | "--check-tiling-observers"
+                | "--check-tiling-interaction"
                 | "--check-tab-stacking"
                 | "--check-work-scenes"
         )

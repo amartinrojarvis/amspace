@@ -203,6 +203,10 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         }
         "Colocación inteligente" => "Smart placement",
         "Previsualizar al redimensionar" => "Preview while resizing",
+        "Ajustar vecinas durante el arrastre" => "Adjust neighboring windows while dragging",
+        "Mueve las ventanas vecinas al redimensionar. Si se desactiva, se ajustan al soltar; la guía es independiente." => {
+            "Move neighboring windows as you resize. When off, they adjust on release; the guide is independent."
+        }
         "Agrupar como pestañas" => "Group as tabs",
         "Máximo de pestañas (2–20)" => "Maximum tabs (2–20)",
         "Máximo de pestañas" => "Maximum tabs",

@@ -313,7 +313,7 @@ pub(crate) fn check_localizations() -> Result<(), String> {
                                 Retained::as_ptr(&defaults) as Obj,
                                 tag == 78,
                             ) != layout
-                            || APP.with(|cell| cell.borrow().as_ref().unwrap().tile_timer.is_some())
+                            || APP.with(|cell| cell.borrow().as_ref().unwrap().tile_active)
                         {
                             return Err("Orientation defaults were not saved independently or started tiling.".into());
                         }
@@ -359,7 +359,7 @@ pub(crate) fn check_localizations() -> Result<(), String> {
                     .as_ref()
                     .is_none_or(|value| value.to_string() != expected)
                 || crate::i18n::language() != language
-                || APP.with(|cell| cell.borrow().as_ref().unwrap().tile_timer.is_some())
+                || APP.with(|cell| cell.borrow().as_ref().unwrap().tile_active)
             {
                 return Err("Language selection failed to persist, changed the running language or started tiling.".into());
             }
@@ -492,10 +492,24 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
         app.sleeping = true;
         APP.with(|cell| *cell.borrow_mut() = Some(app));
         let result = (|| -> Result<(), String> {
+            tiling_delivery::check_clock(target_ptr)?;
+            motion_delivery::check_display_clock()?;
             APP.with(|cell| {
                 let _borrowed = cell.borrow_mut();
-                mouse_delivery::enqueue(target_ptr, true, NSPoint::new(100., 42.), None);
-                mouse_delivery::enqueue(target_ptr, false, NSPoint::new(800., 42.), None);
+                mouse_delivery::enqueue(
+                    target_ptr,
+                    true,
+                    NSPoint::new(100., 42.),
+                    None,
+                    crate::interaction_trace::Token::EMPTY,
+                );
+                mouse_delivery::enqueue(
+                    target_ptr,
+                    false,
+                    NSPoint::new(800., 42.),
+                    None,
+                    crate::interaction_trace::Token::EMPTY,
+                );
                 pump(0.025);
                 if mouse_delivery::pending_count() != 2 {
                     return Err("Native mouse boundaries were lost during AX reentry.".to_owned());
@@ -606,20 +620,19 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
                     pump(0.025);
                 });
                 pump(0.035);
-                let settled = APP.with(|cell| {
+                let (settle_pending, focus_pending, hidden) = APP.with(|cell| {
                     let borrowed = cell.borrow();
                     let app = borrowed.as_ref().unwrap();
                     let hidden = app.flash_panel.as_ref().is_some_and(|panel| {
                         let visible: bool = msg_send![&**panel, isVisible];
                         !visible
                     });
-                    !app.settle_queued && app.focus_target.is_none() && hidden
+                    (app.settle_queued, app.focus_target.is_some(), hidden)
                 });
-                if !settled {
-                    return Err(
-                        "Una entrega AX reentrante dejó el borde o su confirmación pendientes."
-                            .into(),
-                    );
+                if settle_pending || focus_pending || !hidden {
+                    return Err(format!(
+                        "Entrega AX reentrante: settle pendiente={settle_pending}, foco pendiente={focus_pending}, confirmación oculta={hidden}."
+                    ));
                 }
             }
             println!(
@@ -650,9 +663,32 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
                 {
                     return Err("El ajuste de la zona superior no guarda el estado elegido.".into());
                 }
-                if APP.with(|cell| cell.borrow().as_ref().unwrap().tile_timer.is_some()) {
+                if APP.with(|cell| cell.borrow().as_ref().unwrap().tile_clock.armed()) {
                     return Err(
                         "Cambiar un ajuste arrancó el temporizador con Mosaico desactivado.".into(),
+                    );
+                }
+            }
+            let live: Obj = msg_send![view, viewWithTag:69isize];
+            let preview: Obj = msg_send![view, viewWithTag:61isize];
+            if live.is_null() || preview.is_null() {
+                return Err("No aparecen los controles independientes de guía y ventanas.".into());
+            }
+            let preview_state: isize = msg_send![preview, state];
+            for state in [1isize, 0] {
+                let _: () = msg_send![live, setState:state];
+                let sent: bool = msg_send![live, sendAction:sel!(change:), to:target_ptr];
+                let guide: isize = msg_send![preview, state];
+                if !sent
+                    || crate::tile_manager::pref(
+                        Retained::as_ptr(&defaults) as Obj,
+                        "tile.resize.live",
+                    ) != state
+                    || guide != preview_state
+                    || APP.with(|c| c.borrow().as_ref().unwrap().tile_clock.armed())
+                {
+                    return Err(
+                        "El modo en vivo cambió la guía, arrancó el reloj o no se guardó.".into(),
                     );
                 }
             }
@@ -695,10 +731,7 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
         mouse_delivery::clear(target_ptr);
         if let Some(mut app) = APP.with(|cell| cell.borrow_mut().take()) {
             app.stop_permission_watch();
-            if let Some(timer) = app.tile_timer.take() {
-                let _: () = msg_send![&timer, invalidate];
-            }
-            app.tile_mouse = None;
+            app.suspend_tile_sources();
             app.hide_flash();
             if let Some(timer) = app.presentation_timer.take() {
                 let _: () = msg_send![&timer, invalidate];
@@ -730,7 +763,8 @@ fn check_permission_recovery(target: Obj, defaults: &AnyObject) -> Result<(), St
             if !app.refresh_permission()
                 || !app.permission_trusted
                 || app.permission_deadline.is_some()
-                || app.tile_timer.is_none()
+                || !app.tile_active
+                || !app.tile_clock.armed()
                 || app.tile_mouse.is_none()
             {
                 return Err(
@@ -741,7 +775,7 @@ fn check_permission_recovery(target: Obj, defaults: &AnyObject) -> Result<(), St
             // selector and clock before yielding this borrowed main-thread turn.
             app.tiling_paused = true;
             app.configure_tiling();
-            if app.tile_timer.is_some() || app.tile_mouse.is_some() {
+            if app.tile_active || app.tile_clock.armed() || app.tile_mouse.is_some() {
                 return Err("Pausar tras conceder AX dejó el motor activo.".into());
             }
             app.permission_trusted = false;
@@ -759,7 +793,8 @@ fn check_permission_recovery(target: Obj, defaults: &AnyObject) -> Result<(), St
             let app = borrowed.as_mut().unwrap();
             if !app.permission_trusted
                 || app.permission_deadline.is_some()
-                || app.tile_timer.is_some()
+                || app.tile_active
+                || app.tile_clock.armed()
                 || app.tile_mouse.is_some()
             {
                 return Err("La entrega AX reentrante se perdió o ignoró la pausa.".into());
@@ -768,7 +803,7 @@ fn check_permission_recovery(target: Obj, defaults: &AnyObject) -> Result<(), St
             app.tiling_paused = false;
             app.permission_trusted = false;
             app.refresh_permission();
-            if app.tile_timer.is_some() || app.tile_mouse.is_some() {
+            if app.tile_active || app.tile_clock.armed() || app.tile_mouse.is_some() {
                 return Err("Conceder AX activó Mosaico con su preferencia apagada.".into());
             }
             app.permission_deadline = Some(Instant::now() - Duration::from_secs(1));
@@ -841,7 +876,8 @@ fn check_power_reentry(target: Obj, defaults: &AnyObject) -> Result<(), String> 
         if !app.sleeping
             || app.switching.is_some()
             || app.pending_focus.is_some()
-            || app.tile_timer.is_some()
+            || app.tile_active
+            || app.tile_clock.armed()
             || app.hover_timer.is_some()
         {
             return Err("Dormir se perdió o dejó acciones/relojes anteriores activos.".into());
@@ -860,7 +896,8 @@ fn check_power_reentry(target: Obj, defaults: &AnyObject) -> Result<(), String> 
         if app.sleeping
             || app.switching.is_some()
             || app.pending_focus.is_some()
-            || app.tile_timer.is_some()
+            || app.tile_active
+            || app.tile_clock.armed()
             || app.hover_timer.is_some()
         {
             return Err(
@@ -1355,6 +1392,63 @@ unsafe fn check_full_picker(defaults: Obj) -> Result<(), String> {
         println!(
             "Picker: 64 saved templates + 8 built-ins, portrait viewport, last card fully visible at {:.0} × {:.0} pt",
             bounds.size.width, bounds.size.height
+        );
+        // Use this real window's responder, not the action executor, and never
+        // post to another process. Esc cannot apply the fixture's synthetic layout.
+        let native: Retained<AnyObject> = Retained::retain(panel).ok_or("Sin panel de prueba.")?;
+        with_app(|a| a.layout_picker = Some(picker));
+        let key = |code: u16, shift: bool, repeated: bool| -> Result<(), String> {
+            let number: isize = msg_send![&native, windowNumber];
+            let time = crate::interaction_trace::uptime_ns() as f64 / 1e9;
+            let event: Obj = msg_send![class!(NSEvent),keyEventWithType:10usize,location:NSPoint::ZERO,modifierFlags:if shift{1usize<<17}else{0usize},timestamp:time,windowNumber:number,context:ptr::null::<AnyObject>(),characters:ns_string!(""),charactersIgnoringModifiers:ns_string!(""),isARepeat:repeated,keyCode:code];
+            if event.is_null() {
+                return Err("AppKit no creó el evento local.".into());
+            }
+            let _: () = msg_send![&native,sendEvent:event];
+            pump(0.025);
+            Ok(())
+        };
+        for (code, shift, repeated, expected) in [
+            (18, false, false, Layout::Spiral),
+            (48, false, false, Layout::Grid),
+            (48, true, false, Layout::Spiral),
+            (36, false, true, Layout::Spiral),
+        ] {
+            key(code, shift, repeated)?;
+            let deadline = Instant::now() + Duration::from_millis(350);
+            loop {
+                let chosen = APP.with_borrow(|a| {
+                    a.as_ref()
+                        .and_then(|a| a.layout_picker.as_ref())
+                        .map(|p| p.selected)
+                });
+                if chosen.and_then(|n| Layout::ALL.get(n)).copied() == Some(expected) {
+                    break;
+                }
+                if chosen.is_none() || Instant::now() >= deadline {
+                    return Err(format!(
+                        "Selector: tecla local {code}, mayús={shift}, repetición={repeated}, se esperaba {expected:?}; tarjeta actual={chosen:?}."
+                    ));
+                }
+                pump(0.005);
+            }
+            // AppKit can send this as the document scrolls underneath a
+            // stationary pointer. Keyboard focus must keep the visible choice.
+            let _: () = msg_send![selected,mouseEntered:ptr::null::<AnyObject>()];
+            if !APP.with_borrow(|a| {
+                a.as_ref()
+                    .and_then(|a| a.layout_picker.as_ref())
+                    .is_some_and(|p| Layout::ALL.get(p.selected) == Some(&expected))
+            }) {
+                return Err("Un hover inmóvil sustituyó la selección de teclado.".into());
+            }
+        }
+        key(53, false, false)?;
+        if APP.with_borrow(|a| a.as_ref().is_some_and(|a| a.layout_picker.is_some())) {
+            return Err("Escape no cerró el selector.".into());
+        }
+        println!(
+            "PASS: número, Tab/Mayús-Tab, Intro repetido y Escape por el responder NSPanel sin publicar teclas globales."
         );
         Ok(())
     }
