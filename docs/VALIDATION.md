@@ -4,6 +4,7 @@ El build 108 conserva el código de la candidata build 107; solo cambian el núm
 
 - El commit `9044b43181` pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46291139694). En el árbol limpio: 319 pruebas aprobadas, nueve ignoradas y bundle universal.
 - Las cinco descargas de [v0.10.0](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.0) coincidieron con los archivos locales. El ZIP inmutable de `updates` (`f80cbb75e7`) coincidió con el ZIP público y pasó la verificación Ed25519. El DMG público se montó en solo lectura: disposición de Finder, fondo, guía y enlace a Aplicaciones presentes; firma ad hoc válida y ejecutable idéntico al empaquetado. No se sustituyó la app instalada ni se probó el reinicio tras actualizar.
+- El catálogo anunciado en `27407943f8` devolvió los mismos bytes firmados sin compresión y con las cabeceras de Sparkle 2.10.1 de AMSpace 0.9.51. La firma del catálogo público pasó en ambas variantes; anuncia 0.10.0, build 108.
 
 ## 0.10.0/build 107 — Candidata de instalación manual
 
