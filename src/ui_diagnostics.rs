@@ -494,36 +494,86 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
         let result = (|| -> Result<(), String> {
             tiling_delivery::check_clock(target_ptr)?;
             motion_delivery::check_display_clock()?;
-            APP.with(|cell| {
-                let _borrowed = cell.borrow_mut();
+            let mut survived = false;
+            with_app(|_| {
                 mouse_delivery::enqueue(
                     target_ptr,
                     true,
                     NSPoint::new(100., 42.),
                     None,
-                    crate::interaction_trace::Token::EMPTY,
+                    crate::interaction_trace::begin(crate::interaction_trace::Source::Press, None),
                 );
                 mouse_delivery::enqueue(
                     target_ptr,
                     false,
                     NSPoint::new(800., 42.),
                     None,
-                    crate::interaction_trace::Token::EMPTY,
+                    crate::interaction_trace::begin(
+                        crate::interaction_trace::Source::Release,
+                        None,
+                    ),
                 );
-                pump(0.025);
-                if mouse_delivery::pending_count() != 2 {
-                    return Err("Native mouse boundaries were lost during AX reentry.".to_owned());
-                }
-                Ok(())
-            })?;
+                pump(0.08);
+                survived =
+                    mouse_delivery::pending_count() == 2 && PARKED_INPUT.get() == PARKED_MOUSE;
+            });
+            if !survived || PARKED_INPUT.get() != 0 {
+                return Err("Las fronteras no esperaron a la salida de la reentrada.".into());
+            }
             pump(0.035);
             if mouse_delivery::pending_count() != 0 {
                 return Err("Deferred mouse boundaries did not drain after AX reentry.".into());
             }
             println!(
-                "Mouse delivery: native press/release retained through nested AppKit delivery and drained in order."
+                "PASS: fronteras de ratón retenidas durante la reentrada y cola vacía al salir."
             );
             mouse_delivery::check_expired_boundary_wake(target_ptr)?;
+            // Overflow must trace the lost press/release pairs as well as
+            // the incoming release. No fixture owns a live gesture.
+            with_app(|_| {
+                for i in 0..9 {
+                    let down = i < 8 && i % 2 == 0;
+                    let source = if down {
+                        crate::interaction_trace::Source::Press
+                    } else {
+                        crate::interaction_trace::Source::Release
+                    };
+                    mouse_delivery::enqueue(
+                        target_ptr,
+                        down,
+                        NSPoint::ZERO,
+                        None,
+                        crate::interaction_trace::begin(source, None),
+                    );
+                }
+            });
+            pump(0.02);
+            // Detached: no action in this fixture can activate or close a window.
+            let button = alloc_view(class!(NSButton), NSRect::ZERO);
+            let sender = Retained::as_ptr(&button) as Obj;
+            let mut parked = false;
+            with_app(|_| {
+                tab_delivery::enqueue(
+                    target_ptr,
+                    sender,
+                    tab_delivery::Action::Drag {
+                        state: 1,
+                        location: NSPoint::ZERO,
+                        independent: false,
+                    },
+                );
+                pump(0.38);
+                tab_delivery::enqueue(target_ptr, sender, tab_delivery::Action::Close);
+                parked = tab_delivery::pending_count() == 2 && PARKED_INPUT.get() == PARKED_TAB;
+            });
+            pump(0.035);
+            if !parked || PARKED_INPUT.get() != 0 || tab_delivery::pending_count() != 0 {
+                return Err("Una pestaña caducada no se canceló al salir de la reentrada.".into());
+            }
+            println!(
+                "PASS: ratón y pestañas esperan el fin de la reentrada sin reintentar; la edad se comprueba al salir."
+            );
+            tab_delivery::check_visual_fallback(target_ptr, sender)?;
             check_permission_recovery(target_ptr, &defaults)?;
             check_power_reentry(target_ptr, &defaults)?;
             APP.with(|cell| {

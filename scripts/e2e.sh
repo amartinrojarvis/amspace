@@ -104,22 +104,45 @@ except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
     before = None
     prefs_error = str(error)
 
+def input_trace_error(log):
+    rows, counts = [], {}
+    for line in log.read_bytes().splitlines():
+        if line.startswith(b"AMSPACE_TRACE "):
+            rows.append(json.loads(line.split(b" ", 1)[1]))
+        elif line.startswith(b"AMSPACE_COUNTS "):
+            counts = json.loads(line.split(b" ", 1)[1])
+    dropped = [row["source"] for row in rows if "dropped_ns" in row]
+    expected = ["Press", "Release", "Press"] + ["Press", "Release"] * 4 + [
+        "Release", "TabDrag", "TabControl"
+    ]
+    if dropped != expected or (counts.get("mouse_park"), counts.get("tab_park")) != (1, 1):
+        return f"Traza de reentrada incorrecta: descartes={dropped}, contadores={counts}"
+    return None
+
+
 for name, args in cases:
     started = time.monotonic()
     status = "FAIL"
     detail = ""
     process = None
     try:
-        with (out / f"{name}.log").open("wb") as log:
+        log_path = out / f"{name}.log"
+        env = {**os.environ, "AMSPACE_TRACE_TILING": "1"} if name == "tab-controls" else None
+        with log_path.open("wb") as log:
             process = subprocess.Popen([str(binary), *args], cwd=out, stdout=log,
-                                       stderr=subprocess.STDOUT, start_new_session=True)
+                                       stderr=subprocess.STDOUT, start_new_session=True, env=env)
             try:
                 code = process.wait(timeout=metadata["deadline_seconds"])
                 status = "PASS" if code == 0 else "FAIL"
                 detail = f"exit={code}"
             except subprocess.TimeoutExpired:
                 detail = "deadline excedido"
-    except OSError as error:
+        if status == "PASS" and name == "tab-controls":
+            error = input_trace_error(log_path)
+            if error:
+                status, detail = "FAIL", error
+    except (OSError, ValueError) as error:
+        status = "FAIL"
         detail = str(error)
     finally:
         if process is not None:

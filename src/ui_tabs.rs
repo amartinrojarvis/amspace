@@ -45,11 +45,15 @@ impl Deliveries {
         self.len -= 1;
         delivery
     }
+    fn discard(&mut self) {
+        for delivery in self.entries.iter().flatten() {
+            trace::mark_for(delivery.token, Stage::Dropped);
+        }
+        *self = Self::new();
+    }
     fn cancel(&mut self) {
-        *self = Self {
-            cancel_drag: true,
-            ..Self::new()
-        };
+        self.discard();
+        self.cancel_drag = true;
     }
     fn push(&mut self, delivery: Delivery) {
         // A motion burst needs only its latest point, never another slot.
@@ -82,7 +86,9 @@ impl Deliveries {
                 .as_ref()
                 .is_some_and(|delivery| delivery.queued.elapsed() >= MAX_AGE)
         {
-            if matches!(self.pop().unwrap().action, Action::Drag { .. }) {
+            let delivery = self.pop().unwrap();
+            trace::mark_for(delivery.token, Stage::Dropped);
+            if matches!(delivery.action, Action::Drag { .. }) {
                 self.cancel();
                 break;
             }
@@ -101,8 +107,13 @@ pub(super) fn clear(target: Obj) {
     stop_visual(target);
     SCREEN.with_borrow_mut(|screen| *screen = None);
     LAST_FRAME.set(None);
+    PENDING.with(|pending| pending.borrow_mut().discard());
+    disarm(target);
+}
+
+fn disarm(target: Obj) {
     ARMED.set(false);
-    PENDING.with(|pending| *pending.borrow_mut() = Deliveries::new());
+    PARKED_INPUT.set(PARKED_INPUT.get() & !PARKED_TAB);
     unsafe {
         let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget:target, selector:sel!(tileTabClick:), object:ptr::null::<AnyObject>()];
     }
@@ -263,16 +274,17 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
             return;
         }
         if !delivered {
-            PENDING.with(|pending| pending.borrow_mut().expire());
-            break;
+            trace::count(trace::Counter::TabPark);
+            PARKED_INPUT.set(PARKED_INPUT.get() | PARKED_TAB);
+            return;
         }
         if pending_count() == 0 {
-            ARMED.set(false);
+            disarm(target);
             return;
         }
     }
     if pending_count() == 0 {
-        ARMED.set(false);
+        disarm(target);
     } else {
         schedule_app_callback(target, sel!(tileTabClick:), 0.01);
     }
@@ -283,6 +295,27 @@ pub(super) fn pending_count() -> usize {
         let pending = pending.borrow();
         pending.len + usize::from(pending.cancel_drag)
     })
+}
+
+/// Exercise the actual AppKit fallback selector with an unattached button.
+pub(super) fn check_visual_fallback(target: Obj, button: Obj) -> Result<(), String> {
+    LAST_FRAME.set(Some(Instant::now()));
+    enqueue(
+        target,
+        button,
+        Action::Drag {
+            state: 2,
+            location: NSPoint::ZERO,
+            independent: false,
+        },
+    );
+    let waiting = VISUAL_WAIT.get() && pending_count() == 1;
+    super::diagnostics::pump(0.08);
+    if !waiting || VISUAL_WAIT.get() || pending_count() != 0 {
+        return Err("El selector sin display link no entregó el cuadro pendiente.".into());
+    }
+    println!("PASS: selector de pestañas sin display link entregado por AppKit.");
+    Ok(())
 }
 
 #[cfg(test)]

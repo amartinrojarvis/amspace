@@ -60,6 +60,8 @@ pub(crate) enum Counter {
     WsInventory,
     PresentationRead,
     AxWrite,
+    MousePark,
+    TabPark,
 }
 const COUNTERS: &[&str] = &[
     "tick",
@@ -69,6 +71,8 @@ const COUNTERS: &[&str] = &[
     "ws_inventory",
     "presentation_read",
     "ax_write",
+    "mouse_park",
+    "tab_park",
 ];
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Token(u64);

@@ -43,6 +43,22 @@ unsafe extern "C" {}
 unsafe extern "C" {}
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
 
+// A selector that hits a nested AX run loop parks until the outer App
+// mutation returns. It must not schedule itself while the borrow is live.
+const PARKED_MOUSE: u8 = 1;
+const PARKED_TAB: u8 = 2;
+thread_local! { static PARKED_INPUT: Cell<u8> = const { Cell::new(0) }; }
+
+fn resume_parked_input(target: Obj) {
+    let pending = PARKED_INPUT.replace(0);
+    if pending & PARKED_MOUSE != 0 {
+        schedule_app_callback(target, sel!(tileMouseEvent:), 0.);
+    }
+    if pending & PARKED_TAB != 0 {
+        schedule_app_callback(target, sel!(tileTabClick:), 0.);
+    }
+}
+
 // These notifications can arrive inside synchronous AX IPC, before App can
 // process them. Invalidate authority immediately, not after the deferred turn.
 const SPACE_BARRIER: u8 = 1;
@@ -288,11 +304,14 @@ struct App {
 }
 fn try_with_app(f: impl FnOnce(&mut App)) -> bool {
     APP.with(|cell| {
-        let Ok(mut app) = cell.try_borrow_mut() else {
+        let Ok(mut state) = cell.try_borrow_mut() else {
             return false;
         };
-        if let Some(app) = app.as_mut() {
+        if let Some(app) = state.as_mut() {
             f(app);
+            let target = Retained::as_ptr(&app.target) as Obj;
+            drop(state);
+            resume_parked_input(target);
         }
         true
     })
@@ -5160,15 +5179,7 @@ extern "C-unwind" fn select_desktop_request(target: Obj, _: Sel, timer: Obj) {
         let value: Obj = msg_send![timer, userInfo];
         msg_send![value, integerValue]
     };
-    let delivered = APP.with(|cell| {
-        let Ok(mut app) = cell.try_borrow_mut() else {
-            return false;
-        };
-        if let Some(app) = app.as_mut() {
-            app.select_desktop(id as u64);
-        }
-        true
-    });
+    let delivered = try_with_app(|app| app.select_desktop(id as u64));
     if !delivered {
         schedule_selection(target, id);
     }
@@ -5199,15 +5210,7 @@ fn schedule_switch_timer(target: Obj) {
     }
 }
 extern "C-unwind" fn switch_step(target: Obj, _: Sel, _: Obj) {
-    let delivered = APP.with(|cell| {
-        let Ok(mut app) = cell.try_borrow_mut() else {
-            return false;
-        };
-        if let Some(app) = app.as_mut() {
-            app.step_switch();
-        }
-        true
-    });
+    let delivered = try_with_app(App::step_switch);
     if !delivered {
         schedule_switch_timer(target);
     }
@@ -6130,7 +6133,8 @@ pub fn run() {
         for (name, _) in crate::desktop_mode::DISTRIBUTED_NOTIFICATIONS {
             let _: () = msg_send![distributed, addObserver:&*target, selector:sel!(desktopDistributed:), name:&*NSString::from_str(name), object:ptr::null::<AnyObject>(), suspensionBehavior:4usize];
         }
-        APP.with(|cell| *cell.borrow_mut() = Some(App::new(target)));
+        let state = App::new(target);
+        APP.with(|cell| *cell.borrow_mut() = Some(state));
         with_app(|a| {
             let _: () = msg_send![&a.target, performSelector:sel!(initialHelp:), withObject:ptr::null::<AnyObject>(), afterDelay:0f64];
         });
@@ -6139,15 +6143,14 @@ pub fn run() {
     autoreleasepool(|_| unsafe {
         let _: () = msg_send![&app, run];
     });
-    APP.with(|cell| {
-        if let Some(mut state) = cell.borrow_mut().take() {
-            state.stop_permission_watch();
-            unsafe {
-                let distributed: Obj = msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
-                let _: () = msg_send![distributed, removeObserver:&*state.target, name:ns_string!("com.apple.accessibility.api"), object:ptr::null::<AnyObject>()];
-            }
+    if let Some(mut state) = APP.with(|cell| cell.borrow_mut().take()) {
+        state.stop_permission_watch();
+        unsafe {
+            let distributed: Obj =
+                msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
+            let _: () = msg_send![distributed, removeObserver:&*state.target, name:ns_string!("com.apple.accessibility.api"), object:ptr::null::<AnyObject>()];
         }
-    });
+    }
 }
 
 /// Only the no-op outcome gets the soft frame: the other failures already

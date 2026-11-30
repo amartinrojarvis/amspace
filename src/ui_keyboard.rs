@@ -253,6 +253,7 @@ fn drain_main() {
                     SEND_EXPIRED.fetch_add(1, Ordering::Relaxed);
                 }
             } else {
+                let mut target = ptr::null_mut();
                 let result = APP.with(|state| {
                     deliver_shortcut(
                         state,
@@ -261,10 +262,14 @@ fn drain_main() {
                         EPOCH.load(Ordering::Acquire),
                         command,
                         |app, c| {
+                            target = Retained::as_ptr(&app.target) as Obj;
                             retain_group = execute(app, c, next_cycle, group);
                         },
                     )
                 });
+                if !target.is_null() {
+                    resume_parked_input(target);
+                }
                 if result == ShortcutDelivery::Busy {
                     if send {
                         SEND_RETRIED.fetch_add(1, Ordering::Relaxed);

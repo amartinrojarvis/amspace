@@ -23,14 +23,22 @@ struct Boundaries {
     armed: bool,
 }
 impl Boundaries {
+    fn discard(&mut self) {
+        for event in self.entries.iter().flatten() {
+            trace::mark_for(event.token, Stage::Dropped);
+        }
+        *self = Self {
+            armed: self.armed,
+            ..Self::default()
+        };
+    }
     fn push(&mut self, event: Boundary) {
         if self.len == CAPACITY {
             // Never keep a release whose matching press was lost to overflow.
-            *self = Self {
-                cancel: true,
-                ..Self::default()
-            };
+            self.discard();
+            self.cancel = true;
             if !event.down {
+                trace::mark_for(event.token, Stage::Dropped);
                 return;
             }
         }
@@ -45,10 +53,9 @@ impl Boundaries {
         self.head = (self.head + 1) % CAPACITY;
         self.len -= 1;
         if now.saturating_duration_since(event.queued) >= MAX_AGE {
-            *self = Self {
-                cancel: true,
-                ..Self::default()
-            };
+            trace::mark_for(event.token, Stage::Dropped);
+            self.discard();
+            self.cancel = true;
             None
         } else {
             Some(event)
@@ -60,7 +67,12 @@ thread_local! {
 }
 
 pub(super) fn clear(target: Obj) {
-    PENDING.with(|pending| *pending.borrow_mut() = Boundaries::default());
+    PARKED_INPUT.set(PARKED_INPUT.get() & !PARKED_MOUSE);
+    PENDING.with(|pending| {
+        let mut pending = pending.borrow_mut();
+        pending.discard();
+        pending.armed = false;
+    });
     unsafe {
         let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget:target, selector:sel!(tileMouseEvent:), object:ptr::null::<AnyObject>()];
     }
@@ -101,7 +113,7 @@ pub(super) fn check_expired_boundary_wake(target: Obj) -> Result<(), String> {
             point: NSPoint::ZERO,
             grab: None,
             queued: Instant::now() - MAX_AGE,
-            token: Token::EMPTY,
+            token: trace::begin(trace::Source::Press, None),
         });
     });
     let mut intercepted = false;
@@ -188,16 +200,11 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
             }
         });
         if !delivered {
-            // One replaceable, bounded retry; no timer or work while idle.
-            schedule_app_callback(target, sel!(tileMouseEvent:), 0.01);
+            trace::count(trace::Counter::MousePark);
+            PARKED_INPUT.set(PARKED_INPUT.get() | PARKED_MOUSE);
             return;
         }
-        if !found_app
-            || PENDING.with(|pending| {
-                let pending = pending.borrow();
-                pending.len == 0 && !pending.cancel
-            })
-        {
+        if !found_app || pending_count() == 0 {
             clear(target);
             return;
         }
@@ -205,7 +212,10 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
 }
 
 pub(super) fn pending_count() -> usize {
-    PENDING.with(|pending| pending.borrow().len)
+    PENDING.with(|pending| {
+        let pending = pending.borrow();
+        pending.len + usize::from(pending.cancel)
+    })
 }
 
 #[cfg(test)]
