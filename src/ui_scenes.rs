@@ -76,14 +76,16 @@ fn app_label(id: &str, url: Option<&AnyObject>) -> String {
     unsafe {
         let apps: Obj = msg_send![class!(NSRunningApplication),
             runningApplicationsWithBundleIdentifier:&*NSString::from_str(id)];
-        let app: Obj = msg_send![apps, firstObject];
-        let name: Option<Retained<NSString>> = msg_send![app, localizedName];
-        if let Some(name) = name {
-            return name.to_string();
+        let app: Option<Retained<AnyObject>> = msg_send![apps, firstObject];
+        if let Some(app) = app {
+            let name: Option<Retained<NSString>> = msg_send![&app, localizedName];
+            if let Some(name) = name {
+                return name.to_string();
+            }
         }
         if let Some(url) = url {
-            let stem: Obj = msg_send![url, URLByDeletingPathExtension];
-            let name: Option<Retained<NSString>> = msg_send![stem, lastPathComponent];
+            let stem: Retained<AnyObject> = msg_send![url, URLByDeletingPathExtension];
+            let name: Option<Retained<NSString>> = msg_send![&stem, lastPathComponent];
             if let Some(name) = name {
                 return name.to_string();
             }

@@ -1,3 +1,9 @@
+## 0.10.5/build 113 — Carga de escenas de trabajo
+
+- En macOS 27.2.1 arm64, `./scripts/check-scene-launch.sh` guardó y restauró cinco ventanas desechables en dos pantallas físicas. Pasaron el aviso previo de AppKit, el editor y un evento Carbon local, el rechazo de combinaciones duplicadas, la cancelación, la pantalla ausente y la carga parcial explícita.
+- Una confirmación reutilizó una ventana abierta y esperó tres ventanas escalonadas de una app lanzada por Launch Services. No se aplicó un reparto provisional. Recuperar esa app oculta mantuvo su PID; se recuperaron marcos exactos, flotantes y el orden y la pestaña activa de un grupo de AMSpace. También pasó la carga diferida al estabilizarse un escritorio.
+- La restauración no instala un temporizador permanente. No se midieron consumo energético, latencia física ni uso durante horas; tampoco se probaron teclado físico, ejecución Intel o instalación sobre la app en uso.
+
 ## 0.10.4/build 112 — Gestos durante reentrada AX
 
 - En macOS 27.2.1 arm64, el diagnóstico AppKit mantuvo prestada la instancia y comprobó una sola espera por cola (ratón y pestañas), sin callbacks periódicos mientras estaba ocupada. La traza registró 14 descartes: cancelación, caducidad y desbordamiento. Un botón sin ventana ejercitó el selector alternativo al `CADisplayLink`; la cola entregó ese cuadro y quedó vacía.
