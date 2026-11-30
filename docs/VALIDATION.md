@@ -1,3 +1,11 @@
+## 0.10.4/build 112 — Gestos durante reentrada AX
+
+- En macOS 27.2.1 arm64, el diagnóstico AppKit mantuvo prestada la instancia y comprobó una sola espera por cola (ratón y pestañas), sin callbacks periódicos mientras estaba ocupada. La traza registró 14 descartes: cancelación, caducidad y desbordamiento. Un botón sin ventana ejercitó el selector alternativo al `CADisplayLink`; la cola entregó ese cuadro y quedó vacía.
+- En el árbol aislado de `7e4517b6a8`, `./scripts/check.sh` aprobó 324 pruebas (diez ignoradas), formato, Clippy y plist. Pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46362493950) y se generó el bundle universal arm64/x86_64.
+- Pasaron los 13 diagnósticos nativos y la comprobación de preferencias intactas. Incluyen 246 arrastres y retornos sobre ventanas AX desechables en las ocho plantillas, entrega única del cierre reentrante, caducidad y pausa sin cerrar, ajuste en vivo, atajos y restauración de escenas.
+- Las cinco descargas de [v0.10.4](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.4) coincidieron con los archivos locales. El ZIP inmutable (`26ed283a27`) y el DMG público pasaron Ed25519; el montaje en solo lectura conservó la disposición del instalador y contenía el ejecutable probado, build 112, con firma ad hoc válida.
+- No se midió la latencia hasta el píxel, el consumo energético ni el comportamiento durante una sesión prolongada. No se probó ejecución en Intel ni la instalación sobre la app en uso.
+
 ## 0.10.3/build 111 — Recuperación de observadores AX
 
 - [#1](https://github.com/amartinrojarvis/amspace/issues/1): tras un fallo transitorio de alta, cada propietario puede reintentar dos veces sin otro evento de ciclo de vida. Un plazo de observador comparte el reloj de una sola ejecución de Mosaico. Las pruebas de estado pasan la recuperación, el agotamiento del presupuesto y la ausencia de un plazo residual.
