@@ -1,4 +1,6 @@
-## Avisos interactivos — posterior a 0.10.11
+## 0.10.12/build 120 — Ajustes en el escritorio actual y avisos interactivos
+
+- `--check-settings-space` aparcó un panel desechable en otro Space real del mismo monitor y lo recuperó mediante el clic derecho local del widget. Confirmó pertenencia nativa, foco de teclado y escritorio y aplicación de primer plano sin cambios. Tras cerrar y volver a abrir conservó la pestaña. No generó entrada global ni probó un Space de pantalla completa o Intel físico.
 
 - `--check-notice` pasó en español e inglés: cuatro tipos de aviso en claro y oscuro, cierre con la × de AppKit o arrastre hacia arriba, vuelta a la posición original ante un gesto insuficiente y descarte de un gesto anterior al reemplazar el aviso. El panel no cambió la ventana clave ni la principal. Se revisaron las capturas de los paneles.
 - El diagnóstico envió `NSEvent` locales; no movió el puntero físico ni probó VoiceOver. Los gestos no añaden temporizadores, sondeo ni monitores globales.

@@ -1,14 +1,12 @@
-AMSpace 0.10.11 — Restauración verificable de escenas.
+AMSpace 0.10.12 — Ajustes en el escritorio actual.
 
-- AMSpace coordina el cambio de escritorio, la recuperación de ventanas y el mosaico como una sola operación. Reutiliza ventanas abiertas, incluidas las de otra pantalla, antes de abrir otras.
-- La carga comprueba los marcos, los escritorios, las ventanas minimizadas y la pestaña al frente de cada grupo antes de anunciar éxito. Si macOS no completa un paso, indica el motivo y distingue si se pudo verificar la recuperación.
-- Usa eventos de macOS y comprobaciones acotadas solo mientras hay una carga en curso; no añade un reloj en reposo.
+- Al hacer clic derecho en la barra de menús, Ajustes se abre en la pantalla y el escritorio que estás usando, aunque se hubiese quedado abierto en otro escritorio.
+- Puedes cerrar los avisos con la × o arrastrándolos hacia arriba. Un gesto corto o lateral los deja en su sitio, y el aviso no roba el foco.
 
 English
 
-- AMSpace coordinates Space navigation, window recovery and tiling as one operation. It reuses open windows, including those on other displays, before opening new ones.
-- Scene loading checks frames, desktops, minimized windows and the front tab of each stack before announcing success. If macOS cannot complete a step, AMSpace reports the reason and whether recovery was verified.
-- Uses macOS events and bounded checks only during an active restore; no idle timer is added.
+- Right-clicking the menu bar item opens Settings on your current screen and desktop, even if the panel was left open on another desktop.
+- Dismiss notifications with the × or by dragging them up. Short or sideways drags leave them in place, and notifications don't take keyboard focus.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

@@ -68,6 +68,11 @@ fn request(id: u32, space: u64) -> bool {
         true
     }
 }
+
+pub(crate) fn park_owned_settings_fixture(id: u32, destination: u64) -> bool {
+    ws::owner_pid(id) == Some(std::process::id() as i32) && request(id, destination)
+}
+
 #[derive(Clone, Copy)]
 pub enum Destination {
     Space(usize),

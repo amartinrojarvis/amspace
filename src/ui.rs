@@ -43,6 +43,11 @@ unsafe extern "C" {}
 unsafe extern "C" {}
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
 
+// Public AppKit flags: a panel can take keyboard input without activating the
+// entire app; ordering it in moves the window, not the user's desktop.
+const SETTINGS_NONACTIVATING: usize = 1 << 7;
+const SETTINGS_COLLECTION_BEHAVIOR: usize = (1 << 1) | (1 << 8); // MoveToActiveSpace, FullScreenAuxiliary.
+
 // A selector that hits a nested AX run loop parks until the outer App
 // mutation returns. It must not schedule itself while the borrow is live.
 const PARKED_MOUSE: u8 = 1;
@@ -1711,8 +1716,9 @@ impl App {
     fn show_settings(&mut self) {
         self.desktop_preview.hide();
         unsafe {
+            let visible = Self::settings_screen();
             if self.settings.is_none() {
-                self.build_settings();
+                self.build_settings_for_screen(visible);
             } else {
                 self.refresh_tile_controls();
             }
@@ -1720,9 +1726,19 @@ impl App {
             self.refresh_login();
             self.refresh_spaces();
             self.start_settings_refresh();
-            let app: Obj = msg_send![class!(NSApplication), sharedApplication];
-            let _: () = msg_send![app, activateIgnoringOtherApps:true];
-            let _: () = msg_send![self.settings.as_ref().unwrap(), makeKeyAndOrderFront:ptr::null::<AnyObject>()];
+            let panel = self.settings.as_ref().unwrap();
+            let frame: NSRect = msg_send![panel, frame];
+            let x = frame.origin.x + frame.size.width / 2.;
+            let y = frame.origin.y + frame.size.height / 2.;
+            // Keep the user's placement on this screen, but don't recall
+            // Settings on another monitor when the item was clicked here.
+            if !(visible.origin.x..visible.origin.x + visible.size.width).contains(&x)
+                || !(visible.origin.y..visible.origin.y + visible.size.height).contains(&y)
+            {
+                let _: () =
+                    msg_send![panel, setFrameOrigin:Self::center_settings(visible, frame.size)];
+            }
+            let _: () = msg_send![panel, makeKeyAndOrderFront:ptr::null::<AnyObject>()];
         }
     }
     fn start_settings_refresh(&mut self) {
@@ -1737,16 +1753,33 @@ impl App {
             self.settings_timer = Some(timer);
         }
     }
-    unsafe fn build_settings(&mut self) {
+    fn settings_screen() -> NSRect {
         unsafe {
+            let pointer: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+            let screens: Obj = msg_send![class!(NSScreen), screens];
+            let count: usize = msg_send![screens, count];
+            for index in 0..count {
+                let screen: Obj = msg_send![screens, objectAtIndex:index];
+                let frame: NSRect = msg_send![screen, frame];
+                if (frame.origin.x..frame.origin.x + frame.size.width).contains(&pointer.x)
+                    && (frame.origin.y..frame.origin.y + frame.size.height).contains(&pointer.y)
+                {
+                    return msg_send![screen, visibleFrame];
+                }
+            }
             let screen: Obj = msg_send![class!(NSScreen), mainScreen];
-            let visible: NSRect = if screen.is_null() {
+            if screen.is_null() {
                 rect(0., 0., 1440., 900.)
             } else {
                 msg_send![screen, visibleFrame]
-            };
-            self.build_settings_for_screen(visible);
+            }
         }
+    }
+    fn center_settings(visible: NSRect, size: NSSize) -> NSPoint {
+        NSPoint::new(
+            visible.origin.x + (visible.size.width - size.width).max(0.) / 2.,
+            visible.origin.y + (visible.size.height - size.height).max(0.) / 2.,
+        )
     }
     unsafe fn build_settings_for_screen(&mut self, visible: NSRect) {
         unsafe {
@@ -1755,13 +1788,19 @@ impl App {
             let height = size.height;
             let content_width = width - 268.;
             let tab_height = height - SETTINGS_CHROME_HEIGHT;
-            let w = window(rect(0., 0., width, height), 1 | 2 | 4 | 32768);
+            let w = window(
+                rect(0., 0., width, height),
+                1 | 2 | 4 | 32768 | SETTINGS_NONACTIVATING,
+            );
             let _: () =
                 msg_send![&w, setTitle:&*NSString::from_str(crate::i18n::tr("Ajustes de AMSpace"))];
             let _: () = msg_send![&w, setTitleVisibility:1isize];
             let _: () = msg_send![&w, setTitlebarAppearsTransparent:true];
             let _: () = msg_send![&w, setHidesOnDeactivate:false];
-            let _: () = msg_send![&w, center];
+            let _: () = msg_send![&w, setCollectionBehavior:SETTINGS_COLLECTION_BEHAVIOR];
+            let _: () = msg_send![&w, setBecomesKeyOnlyIfNeeded:false];
+            let frame: NSRect = msg_send![&w, frame];
+            let _: () = msg_send![&w, setFrameOrigin:Self::center_settings(visible, frame.size)];
             let root: Obj = msg_send![&w, contentView];
             let target = Retained::as_ptr(&self.target) as Obj;
             let sidebar = alloc_view(class!(NSVisualEffectView), rect(0., 0., 184., height));

@@ -223,7 +223,7 @@ pub(crate) fn check_localizations() -> Result<(), String> {
         // Match launch followed by the first opening of Settings: the compact
         // preview has no view during the first refresh and must paint on opening.
         app.refresh_spaces();
-        app.build_settings();
+        app.build_settings_for_screen(App::settings_screen());
         app.refresh_spaces();
         // A non-normal layer keeps the installed tiler from treating this
         // diagnostic window as a user's resizable document.
@@ -444,6 +444,138 @@ pub(crate) fn check_localizations() -> Result<(), String> {
             let _: () = msg_send![bar, removeStatusItem:&*app.status];
         }
         let _: () = msg_send![&defaults, removePersistentDomainForName:&*suite];
+        result
+    }
+}
+
+/// Reproduce the hidden Space case without moving the user's desktop or input.
+pub(crate) fn check_settings_space() -> Result<(), String> {
+    unsafe {
+        let application: Obj = msg_send![class!(NSApplication), sharedApplication];
+        let _: bool = msg_send![application, setActivationPolicy:1isize];
+        let _: () = msg_send![application, finishLaunching];
+        let name = NSString::from_str(&format!("amspace.ui.settings.{}", std::process::id()));
+        let defaults: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+        let defaults: Retained<AnyObject> = msg_send![defaults, initWithSuiteName:&*name];
+        let target = controller();
+        let mut app = App::build(target.clone(), defaults.clone());
+        app.border_enabled = false;
+        app.sleeping = true;
+        app.build_settings_for_screen(App::settings_screen());
+        let panel = app.settings.as_ref().unwrap().clone();
+        let button: Obj = msg_send![&app.status, button];
+        let _: () = msg_send![&panel, setLevel:3isize]; // Not a candidate for the installed tiler.
+        APP.with(|cell| *cell.borrow_mut() = Some(app));
+        let result = (|| {
+            let active = spaces::visible_desktops();
+            let check_active = || -> Result<(), String> {
+                if spaces::visible_desktops() != active {
+                    return Err("Se modificó el escritorio visible durante la reapertura.".into());
+                }
+                Ok(())
+            };
+            let foreground = || {
+                let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
+                let app: Obj = msg_send![workspace, frontmostApplication];
+                let pid: i32 = msg_send![app, processIdentifier];
+                pid
+            };
+            let front = foreground();
+            let show = || -> Result<(), String> {
+                // Feed a local NSEvent to currentEvent, then dispatch the
+                // status button's actual target/action without global input.
+                let right_up: Option<Retained<AnyObject>> = msg_send![class!(NSEvent),
+                    mouseEventWithType:4usize, location:NSPoint::ZERO, modifierFlags:0usize,
+                    timestamp:0f64, windowNumber:0isize, context:ptr::null::<AnyObject>(),
+                    eventNumber:0isize, clickCount:1isize, pressure:0f32];
+                let event = right_up.ok_or("No se pudo crear el clic derecho local.")?;
+                let _: () = msg_send![application, postEvent:&*event, atStart:true];
+                let now: Obj = msg_send![class!(NSDate), date];
+                let event: Obj = msg_send![application, nextEventMatchingMask:1usize<<4, untilDate:now, inMode:objc2_foundation::NSDefaultRunLoopMode, dequeue:true];
+                let current: Obj = msg_send![application, currentEvent];
+                if event.is_null() || event != current {
+                    return Err("AppKit no entregó el clic derecho local.".into());
+                }
+                let action: Sel = msg_send![button, action];
+                let delivered: bool =
+                    msg_send![application, sendAction:action, to:&*target, from:button];
+                if !delivered {
+                    return Err("El widget no entregó la acción de Ajustes.".into());
+                }
+                pump(0.12);
+                Ok(())
+            };
+            show()?;
+            let id: isize = msg_send![&panel, windowNumber];
+            let id = u32::try_from(id).map_err(|_| "Ajustes no obtuvo ventana nativa.")?;
+            let source = spaces::window_space(id).ok_or("Ajustes no obtuvo un Space inicial.")?;
+            let destination = spaces::settings_desktops()
+                .iter()
+                .find(|desktop| {
+                    !active.iter().any(|(_, space)| *space == desktop.id)
+                        && spaces::destination(desktop.id)
+                            .is_some_and(|target| target.current == source)
+                })
+                .map(|desktop| desktop.id)
+                .ok_or("Se necesita un segundo escritorio en el monitor del puntero.")?;
+            if !crate::window_move::park_owned_settings_fixture(id, destination) {
+                return Err("No se pudo enviar el panel desechable al escritorio oculto.".into());
+            }
+            let await_space = |expected| -> Result<(), String> {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    check_active()?;
+                    if spaces::window_space(id) == Some(expected) {
+                        return Ok(());
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "Space nativo de Ajustes: esperado {expected}, observado {:?}.",
+                            spaces::window_space(id)
+                        ));
+                    }
+                    pump(0.02);
+                }
+            };
+            await_space(destination)?;
+            let on_active: bool = msg_send![&panel, isOnActiveSpace];
+            if on_active {
+                return Err("El fixture no quedó oculto en el Space de origen.".into());
+            }
+            show()?;
+            await_space(source)?;
+            let key: bool = msg_send![&panel, isKeyWindow];
+            let on_active: bool = msg_send![&panel, isOnActiveSpace];
+            if !key || !on_active || foreground() != front {
+                return Err("Ajustes no recibió el teclado local o activó otra aplicación.".into());
+            }
+            // The same window and its page survive a normal close/reopen.
+            let tabs = APP.with(|cell| cell.borrow().as_ref().unwrap().tabs);
+            let _: () = msg_send![tabs, selectTabViewItemAtIndex:3usize];
+            let _: () = msg_send![&panel, close];
+            show()?;
+            await_space(source)?;
+            let selected: Obj = msg_send![tabs, selectedTabViewItem];
+            let index: isize = msg_send![tabs, indexOfTabViewItem:selected];
+            let visible: bool = msg_send![&panel, isVisible];
+            if index != 3 || !visible || foreground() != front {
+                return Err("Reabrir Ajustes no conservó el panel y su pestaña.".into());
+            }
+            println!(
+                "PASS: Settings recalled from a real hidden Space without switching desktops or activating the app."
+            );
+            Ok(())
+        })();
+        let _: () = msg_send![&panel, orderOut:ptr::null::<AnyObject>()];
+        let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget:&*target];
+        if let Some(mut app) = APP.with(|cell| cell.borrow_mut().take()) {
+            if let Some(timer) = app.settings_timer.take() {
+                let _: () = msg_send![&timer, invalidate];
+            }
+            let bar: Obj = msg_send![class!(NSStatusBar), systemStatusBar];
+            let _: () = msg_send![bar, removeStatusItem:&*app.status];
+        }
+        let _: () = msg_send![&defaults, removePersistentDomainForName:&*name];
         result
     }
 }
