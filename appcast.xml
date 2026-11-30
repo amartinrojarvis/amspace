@@ -1,17 +1,19 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.15</title><pubDate>Mon, 30 Nov 2026 13:38:00 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.15 — Ajuste automático del mosaico.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.16</title><pubDate>Mon, 30 Nov 2026 15:00:56 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.16 — Finder y otras ventanas en el mosaico.
 
-- Si una app impone un tamaño mínimo al redimensionar su ventana, el mosaico reajusta la distribución del escritorio y la pantalla afectados sin esperar otro aviso ni añadir sondeo periódico.
+- El mosaico incorpora las ventanas verificadas de Finder y otras apps aunque macOS devuelva una entrada auxiliar sin identificar.
+- El selector avisa si ha guardado la plantilla pero no hay ventanas en mosaico en esa pantalla.
 
 English
 
-- When an app enforces a minimum window size during resizing, Mosaic recalculates the layout on the affected desktop and display without waiting for another notification or adding periodic polling.
+- Tiling admits verified Finder and other app windows even when macOS reports an unidentified auxiliary entry.
+- The picker now tells you when it saved a layout but there are no tiled windows on that display.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.15/AMSpace-universal.zip" length="3754305" type="application/octet-stream" sparkle:version="123" sparkle:shortVersionString="0.10.15" sparkle:edSignature="8Rpysk6wC5RSl7qcxAz64aNVcRM2dGiT8WshrXACInBA7Jk8oFAEOR9frNbnIqn5klaVjDP+BgxGOz8jDmVeDA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: X7XFrKYuW92c+krAq/b67vpfDAmGsvLboTMheUgUgLcRKBCXO9TFMUYiC6OjfISsUTGFOuNXjrsk3NPF3VbeDg==
-length: 1809
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.16/AMSpace-universal.zip" length="3754246" type="application/octet-stream" sparkle:version="124" sparkle:shortVersionString="0.10.16" sparkle:edSignature="dhRbJduSkkUf1Rw8L5XrGqIRtUy7dJfVe08z+Ly9CdH4z7bIm6roXxY3uTIi4gl6n/6ZOvPOYNVnEeVSOTSHAA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: //mxIr/pQVwBWYz9R6jYie/bubyueLAM/W+xo4kVjDm5b9ik5/r08YBafQ/97q4gP8xdgqhv64FBcXykqyM9DA==
+length: 1858
 -->

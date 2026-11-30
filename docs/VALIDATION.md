@@ -1,3 +1,9 @@
+## 0.10.16/build 124 — Admisión con un inventario AX parcial
+
+- `./scripts/check.sh`: 327 pruebas aprobadas y diez ignoradas sobre el commit del bundle. La regresión verifica que dos IDs confirmados sobreviven a una fila sin identificar, y que esa muestra parcial no prueba la ausencia de otro ID. Una superficie de escritorio identificada no invalida el inventario.
+- `--check-tab-controls` pasó en Apple Silicon. Ejercitó el selector AppKit con entrada local y una biblioteca de 64 plantillas guardadas más ocho integradas. Bundle universal arm64/x86_64. No se reprodujo el caso en el MacBook Air afectado ni se sustituyó su instalación.
+- [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46445018976) aprobada sobre el commit del bundle.
+
 ## 0.10.15/build 123 — Ajuste del mosaico ante tamaños mínimos
 
 - En AMSpace 0.10.14 se observaron en solo lectura dos ventanas aptas, de ChatGPT y DaVinci Resolve, en el mismo Space nativo del escritorio 3. En ese momento ya tenían marcos contiguos; no se observó el arranque de DaVinci ni se atribuyó la demora inicial a un tamaño mínimo.
