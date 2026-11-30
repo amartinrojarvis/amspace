@@ -1,19 +1,21 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.9</title><pubDate>Mon, 30 Nov 2026 08:41:13 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.9 — Carga de escenas desde otro escritorio.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.10</title><pubDate>Mon, 30 Nov 2026 09:10:59 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.10 — Escenas multipantalla y selector por teclado.
 
-- Si faltan ventanas y al menos dos puestos coinciden por aplicación y marco en un único escritorio oculto, la confirmación indica a qué escritorio cambiará AMSpace.
-- Tras el cambio, AMSpace vuelve a comprobar las ventanas. Si no puede completar la escena, no aplica un reparto parcial. No necesitas volver a guardar la escena.
+- Cada pantalla recupera el escritorio guardado cuando sigue disponible. Una única confirmación indica todos los cambios de escritorio previstos.
+- Las escenas anteriores pueden encontrar sus ventanas aunque hayan cambiado de tamaño o posición, si hay evidencia inequívoca por pantalla. No hace falta volver a guardarlas para cargar; al guardar una nueva escena se registra la identidad de cada escritorio.
+- El selector separa plantillas y escenas con márgenes consistentes. La tecla de cada tarjeta aplica la plantilla o abre la confirmación de la escena; las bibliotecas grandes tienen páginas independientes.
 
 English
 
-- If windows are missing and at least two saved slots match by app and frame on a single hidden desktop, the confirmation names the desktop AMSpace will switch to.
-- After switching, AMSpace checks the windows again. An incomplete scene does not replace the layout. No need to resave the scene.
+- Each display returns to its saved desktop when available. One confirmation lists every planned desktop switch.
+- Older scenes can find moved or resized windows when there is clear evidence per display. They can still be loaded without resaving; newly saved scenes record each desktop’s identity.
+- The picker separates templates and scenes with consistent spacing. Each card key applies its template or opens scene confirmation; large libraries page independently.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.9/AMSpace-universal.zip" length="3690466" type="application/octet-stream" sparkle:version="117" sparkle:shortVersionString="0.10.9" sparkle:edSignature="ICv2XCQHZtr4GWLTHmNpHrg2AlYtnD+O3/VCAx5/jv7LtDBGoJDFREjVpND+DDqMAzOGUXNUB6E4xV85Xrk+AQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: R86mwX83qSk6lukI298oIylXIEIBOQoE1G3bBGDMHPJscMNydDwIdEVW8TbWjN1ZgHSNq2/QSkspEVxfT3/cAg==
-length: 2047
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.10/AMSpace-universal.zip" length="3711559" type="application/octet-stream" sparkle:version="118" sparkle:shortVersionString="0.10.10" sparkle:edSignature="Vt/b0Q3QY2j3J+SzSRyUsZO1arjtsSh+kd9EBF+nGuQ5ArWOlP2C+jTmw+AaHa5BxMPYZztOTwH5U8VxHUoWDg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: JSpDyix3SyZtiIeqbEDNNlAyRBf6sckxNgMxZM/vjAWm5U7wo7F8R9azdpGYQzjSeIHpCeLT7wDpM3V5YcC2DQ==
+length: 2518
 -->
