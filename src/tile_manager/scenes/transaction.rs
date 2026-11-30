@@ -8,6 +8,16 @@ const NO_EVENT_SAMPLE: Duration = Duration::from_millis(50);
 const DRAIN_REQUEST: Duration = Duration::from_millis(400);
 
 impl SceneApply {
+    pub(crate) fn start_reverting(&mut self, previous: organization::Previous) {
+        self.previous = Some(previous);
+        self.reverting = true;
+        self.failure = Some(crate::tr_format!(
+            "No se pudo deshacer toda la escena.",
+            "The scene could not be fully undone."
+        ));
+        self.phase = ApplyPhase::Undo;
+        self.deadline = Instant::now() + Duration::from_secs(5);
+    }
     pub(crate) fn stage(&self) -> &'static str {
         match self.phase {
             ApplyPhase::Place(_) | ApplyPhase::Frames(_, _) => "frames",
@@ -58,7 +68,9 @@ impl SceneApply {
             let live = scene_live_frame(p.id, w.element.0, &self.areas);
             // An unrelated subsequent move must not be overwritten by undo.
             if let Some((_, frame)) = live.filter(|&current| {
-                current.1 != p.before
+                current.0 == w.source
+                    && self.context.main_owns_rect(current.1)
+                    && current.1 != p.before
                     && (current == (p.destination, p.after) || observed == Some(current))
             }) {
                 write_frame(w, frame, p.before);
@@ -71,6 +83,8 @@ impl SceneApply {
             if ax::window_id(w.element.0) == Some(w.id)
                 && ws::owner_pid(w.id).is_none_or(|pid| pid == w.pid)
                 && spaces::window_space(w.id).is_none_or(|space| space == w.source.1)
+                && scene_element_frame(w.id, w.element.0)
+                    .is_some_and(|f| f == w.frame && self.context.main_owns_rect(f))
                 && ax::flag(w.element.0, "AXMinimized")
                 && allowed()
             {
@@ -200,6 +214,48 @@ fn check_again(deadline: Instant) -> Result<Option<Duration>, String> {
 }
 
 impl Manager {
+    pub(crate) fn scene_can_revert(&self, apply: &SceneApply) -> bool {
+        if !allowed() || !apply.context_is_current() {
+            if self.scene_fixture_only {
+                eprintln!("Deshacer: cambió el contexto físico o de entrada.");
+            }
+            return false;
+        }
+        if let Some(w) = apply.frame_missing() {
+            if self.scene_fixture_only {
+                eprintln!(
+                    "Deshacer: no coincide ventana {} (AX {:?}, WS {:?}, Space {:?}; destino {:?})",
+                    w.id,
+                    ax::geometry(w.element.0),
+                    compositor_frame(w.id, w.pid),
+                    spaces::window_space(w.id),
+                    apply.writes.iter().find(|p| p.id == w.id).map(|p| p.after)
+                );
+            }
+            return false;
+        }
+        if !apply.extras.is_empty()
+            && !ws::transition_windows()
+                .is_some_and(|rows| apply.extras.iter().all(|w| confirmed_minimized(w, &rows)))
+        {
+            return false;
+        }
+        if !apply.groups.is_empty()
+            && !ws::visible_stack().is_some_and(|stack| {
+                apply
+                    .groups
+                    .iter()
+                    .all(|g| group_front(&stack, &g.members) == Some(g.active))
+            })
+        {
+            return false;
+        }
+        self.scene_inventory(&apply.areas).is_ok_and(|rows| {
+            rows.iter().all(|w| {
+                !apply.destinations.contains(&w.source) || apply.chosen.contains_key(&w.id)
+            })
+        })
+    }
     /// Promise only the next permissible turn. Native callbacks may wake it
     /// before the bounded fallback; no geometry wait blocks the main thread.
     pub(crate) fn step_scene(
@@ -411,6 +467,9 @@ impl Manager {
                     apply.phase = ApplyPhase::Undo;
                 }
                 ApplyPhase::Undo => {
+                    if apply.reverting && !self.scene_can_revert(apply) {
+                        return Err(stale());
+                    }
                     apply.undo_minimizes();
                     apply.undo_frames();
                     apply.phase = ApplyPhase::UndoOrder(Instant::now() + FRAME_DEADLINE);
@@ -431,6 +490,11 @@ impl Manager {
                         return check_again(until);
                     }
                     self.invalidate();
+                    if apply.reverting && recovered && allowed() && apply.context_is_current() {
+                        let before = apply.previous.take().ok_or_else(stale)?;
+                        self.restore_organization(defaults, before);
+                        return Ok(None);
+                    }
                     return Err(apply.failure_message(recovered));
                 }
             }

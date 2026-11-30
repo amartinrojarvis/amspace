@@ -116,6 +116,13 @@ fn configured(defaults: Obj, tiling: bool, navigation: bool) -> Vec<Binding> {
                 action,
             });
         }
+        if pref(defaults, "tile.undo.enabled") != 0 {
+            result.push(Binding {
+                key: crate::tile_hotkey::key_index(pref_or(defaults, "tile.undo.key", 27)),
+                mods: crate::tile_hotkey::modifier_index(pref_or(defaults, "tile.undo.mods", 0)),
+                action: Action::UndoOrganization,
+            });
+        }
         if tabs {
             for (prefix, action, key) in [
                 ("tile.tab.previous", Action::PreviousTab, 50),
@@ -567,6 +574,28 @@ mod tests {
                 b.action,
                 Action::PreviousTab | Action::NextTab | Action::DetachTab
             )));
+            assert!(!edit(
+                obj,
+                &[
+                    ("tile.undo.enabled", 1),
+                    ("tile.undo.mods", 3),
+                    ("tile.undo.key", 2)
+                ]
+            ));
+            assert!(
+                !bindings(obj, true)
+                    .iter()
+                    .any(|b| b.action == Action::UndoOrganization)
+            );
+            assert!(edit(
+                obj,
+                &[("tile.undo.enabled", 1), ("tile.undo.key", 27)]
+            ));
+            assert!(
+                bindings(obj, true)
+                    .iter()
+                    .any(|b| b.action == Action::UndoOrganization && b.physical().0 == 6)
+            );
             let _: () = msg_send![&defaults,removePersistentDomainForName:&*name];
         });
     }

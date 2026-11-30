@@ -1,6 +1,10 @@
 //! Authored settings, sidebar, menu, tooltip, accessibility and feedback strings.
 pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Atajo para deshacer" => "Undo shortcut",
+        "Deshacer organización" => "Undo layout change",
+        "Portátil" => "Laptop",
+        "Estación" => "Desk setup",
         "Colocación y gestos" => "Placement and gestures",
         "Pestañas del mosaico" => "Tiling tabs",
         "Gestionar escenas…" => "Manage scenes…",
@@ -191,6 +195,15 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
             "Configure shortcuts in the Shortcuts section."
         }
         "Animar colocaciones" => "Animate placements",
+        "Diagnosticar ventana…" => "Inspect window…",
+        "Abrir Accesibilidad" => "Open Accessibility settings",
+        "Ver plantillas" => "View templates",
+        "Incluir en el mosaico" => "Include in layout",
+        "Volver a detectar" => "Detect again",
+        "Efecto líquido" => "Liquid motion",
+        "Solo durante la colocación. Respeta Reducir movimiento." => {
+            "Only during placement. Respects Reduce Motion."
+        }
         "Zona superior: flotante / mosaico" => "Top zone: floating / tiling",
         "Al mover una ventana aparece un recuadro arriba, en el centro de la pantalla. Suelta dentro para hacerla flotante o devolverla al mosaico; salir cancela." => {
             "Moving a window shows a box at the top center of the display. Drop inside to make it floating or return it to tiling; leaving cancels."

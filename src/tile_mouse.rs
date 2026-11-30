@@ -77,6 +77,24 @@ impl Monitor {
             Retained::retain(token).map(Self)
         }
     }
+    /// Installed only while hover focus is parked. AppKit delivers these on the
+    /// main thread. Do not inspect, retain, consume or synthesize the event.
+    pub fn hover_wake(handler: impl Fn() + 'static) -> Option<[Self; 2]> {
+        let mask = (1usize << 5) | (1 << 2) | (1 << 4) | (1 << 26); // move / button up
+        let handler = std::rc::Rc::new(handler);
+        let on_global = handler.clone();
+        let global = block2::RcBlock::new(move |_: Obj| on_global());
+        let local = block2::RcBlock::new(move |event: Obj| {
+            handler();
+            event
+        });
+        unsafe {
+            let token: Obj = msg_send![class!(NSEvent),addGlobalMonitorForEventsMatchingMask:mask,handler:&*global];
+            let global = Self(Retained::retain(token)?);
+            let token: Obj = msg_send![class!(NSEvent),addLocalMonitorForEventsMatchingMask:mask,handler:&*local];
+            Some([global, Self(Retained::retain(token)?)])
+        }
+    }
     pub fn motion(handler: impl Fn(NSPoint, Token) + 'static) -> Option<Self> {
         let block = block2::RcBlock::new(move |event: Obj| unsafe {
             let cg: *const std::ffi::c_void = msg_send![event, CGEvent];

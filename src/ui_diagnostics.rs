@@ -2,7 +2,7 @@
 pub(crate) use super::scenes::{check_scene_fixture, quick_choices};
 use super::*;
 
-pub(super) fn pump(seconds: f64) {
+pub(crate) fn pump(seconds: f64) {
     let end = Instant::now() + Duration::from_secs_f64(seconds);
     while Instant::now() < end {
         objc2::rc::autoreleasepool(|_| unsafe {
@@ -712,6 +712,29 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
             tab_delivery::check_visual_fallback(target_ptr, sender)?;
             check_permission_recovery(target_ptr, &defaults)?;
             check_power_reentry(target_ptr, &defaults)?;
+            // Use the real monitor/timer lifecycle, but never ask AX to focus
+            // a personal window: the probe is parked before its first tick.
+            with_app(|app| {
+                app.start_hover_timer();
+                app.park_hover();
+            });
+            if !APP.with_borrow(|a| {
+                a.as_ref()
+                    .is_some_and(|a| a.hover_wake.is_some() && a.hover_timer.is_none())
+            }) {
+                return Err("El foco en reposo dejó activo su reloj.".into());
+            }
+            resume_hover(target_ptr, sel!(resumeHover:), ptr::null_mut());
+            let resumed = APP.with_borrow_mut(|a| {
+                let a = a.as_mut().unwrap();
+                let resumed = a.hover_timer.is_some() && a.hover_wake.is_none();
+                a.hover_enabled = false;
+                a.configure_hover();
+                resumed
+            });
+            if !resumed {
+                return Err("La entrega del puntero no reanudó el foco.".into());
+            }
             APP.with(|cell| {
                 let mut borrowed = cell.borrow_mut();
                 let app = borrowed.as_mut().unwrap();
@@ -856,6 +879,33 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
                     );
                 }
             }
+            let motion: Obj = msg_send![view, viewWithTag:63isize];
+            let liquid: Obj = msg_send![view, viewWithTag:121isize];
+            if motion.is_null() || liquid.is_null() {
+                return Err("No aparecen los controles de animación.".into());
+            }
+            let initial: isize = msg_send![liquid, state];
+            if initial != 0 {
+                return Err("El efecto líquido debe estar desactivado por defecto.".into());
+            }
+            for (button, state) in [(liquid, 1isize), (motion, 0), (motion, 1), (liquid, 0)] {
+                let _: () = msg_send![button, setState:state];
+                let sent: bool = msg_send![button, sendAction:sel!(change:), to:target_ptr];
+                let enabled: bool = msg_send![liquid, isEnabled];
+                let animated: isize = msg_send![motion, state];
+                let checked: isize = msg_send![liquid, state];
+                if !sent
+                    || enabled != (animated != 0)
+                    || crate::tile_manager::pref(Retained::as_ptr(&defaults) as Obj, "tile.liquid")
+                        != checked
+                    || APP.with(|c| c.borrow().as_ref().unwrap().tile_clock.armed())
+                {
+                    return Err(
+                        "Cambiar la animación perdió la preferencia líquida o activó el reloj."
+                            .into(),
+                    );
+                }
+            }
             let live: Obj = msg_send![view, viewWithTag:69isize];
             let preview: Obj = msg_send![view, viewWithTag:61isize];
             if live.is_null() || preview.is_null() {
@@ -881,7 +931,31 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
             }
             let _: () = msg_send![&*panel, orderFrontRegardless];
             pump(0.06);
+            crate::tile_manager::Manager::check_liquid_panel(&panel)?;
             let capture = capture_window(&panel, ".cache/float-drop-settings.png");
+            let inspect: Obj = msg_send![view, viewWithTag:122isize];
+            if inspect.is_null() {
+                return Err("Falta el diagnóstico por ventana.".into());
+            }
+            // The settings document above is intentionally taller than a laptop
+            // screen. Attach the sheet to a normally sized, owned host.
+            let host = window(rect(0., 0., 520., 350.), 1 | 128);
+            let _: () = msg_send![&host, center];
+            let _: () = msg_send![&host, orderFrontRegardless];
+            let previous =
+                APP.with_borrow_mut(|a| a.as_mut().unwrap().settings.replace(host.clone()));
+            let _: () = msg_send![inspect, performClick:ptr::null::<AnyObject>()];
+            pump(0.32);
+            let sheet: Obj = msg_send![&host, attachedSheet];
+            if sheet.is_null() {
+                return Err("El diagnóstico de ventana no abrió su hoja nativa.".into());
+            }
+            let content: Obj = msg_send![sheet, contentView];
+            let proof = capture_view(content, ns_string!(".cache/window-diagnosis.png"));
+            let _: () = msg_send![&host, endSheet:sheet, returnCode:1000isize];
+            let _: () = msg_send![&host, orderOut:ptr::null::<AnyObject>()];
+            APP.with_borrow_mut(|a| a.as_mut().unwrap().settings = previous);
+            proof?;
             let _: () = msg_send![&*panel, orderOut:ptr::null::<AnyObject>()];
             capture?;
             println!(

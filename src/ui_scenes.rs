@@ -153,17 +153,15 @@ fn prepare_app(
             };
             let mut windows: Vec<_> = inventory.windows.into_iter().collect();
             windows.sort_unstable_by_key(|(id, _)| *id);
-            let local = |id| {
-                crate::spaces::window_space(id).is_some_and(|space| context.contains_space(space))
-            };
-            let all_local = inventory.complete && windows.iter().all(|(id, _)| local(*id));
+            let all_local =
+                inventory.complete && windows.iter().all(|(id, w)| context.owns_element(*id, w.0));
             let local_windows = || {
                 all_local
                     && crate::window_server::transition_windows().is_some_and(|compositor| {
                         compositor
                             .iter()
-                            .filter(|w| w.pid == pid && w.layer == 0 && w.frame.is_some())
-                            .all(|w| local(w.id))
+                            .filter(|w| w.pid == pid && w.layer == 0)
+                            .all(|w| w.frame.is_some_and(|frame| context.owns_frame(w.id, frame)))
                     })
             };
             let hidden: bool = msg_send![app, isHidden];
@@ -171,23 +169,29 @@ fn prepare_app(
                 prepared = context.is_current() && msg_send![app, unhide];
                 return (preparation_result(prepared), prepared);
             }
-            let can_request = inventory.complete
+            let can_request = all_local
                 && !hidden
                 && !crate::focus::secure_input()
                 && !ax::focus_is_protected(pid);
-            // A target app with hidden windows may still offer a direct New
-            // Window command. A generic reopen could instead recall its old
-            // desktop, so only use it when every known window is local.
+            // New Window and reopen are app-wide requests, not display-targeted.
+            // Don't issue either if it could recall a secondary window.
             let mut minimized: Vec<_> = windows
                 .into_iter()
                 .filter_map(|(id, window)| {
-                    (local(id) && ax::flag(window.0, "AXMinimized"))
-                        .then(|| (crate::tile_manager::scenes::scene_title(window.0), window))
+                    (ax::flag(window.0, "AXMinimized") && context.owns_element(id, window.0)).then(
+                        || {
+                            (
+                                crate::tile_manager::scenes::scene_title(window.0),
+                                id,
+                                window,
+                            )
+                        },
+                    )
                 })
                 .collect();
             let mut remaining = titles.to_vec();
             for exact in [true, false] {
-                minimized.retain(|(title, window)| {
+                minimized.retain(|(title, id, window)| {
                     let matching = remaining
                         .iter()
                         .position(|saved| !title.is_empty() && *saved == Some(title.as_str()));
@@ -199,6 +203,7 @@ fn prepare_app(
                         return true;
                     };
                     if context.is_current()
+                        && context.owns_element(*id, window.0)
                         && ax::restore_minimized_window(window.0, matching.is_some())
                     {
                         prepared = true;
@@ -211,7 +216,12 @@ fn prepare_app(
             }
             // Wait for deminiaturized windows to appear before asking for a
             // new one. A complete layout can sometimes reuse every live window.
-            if !prepared && !remaining.is_empty() && can_request && context.is_current() {
+            if !prepared
+                && !remaining.is_empty()
+                && can_request
+                && context.is_current()
+                && local_windows()
+            {
                 if ax::request_new_window(pid, || {
                     !crate::focus::secure_input() && context.is_current()
                 }) {
@@ -290,7 +300,10 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
             RestorePhase::Ask(origin) => {
                 if origin.context().is_current() {
                     app.scene_prompt_open = true;
-                    prompt = Some((restore.entry, origin));
+                    let choices = app.scene_choices(&restore.entry.id, &origin);
+                    let reuse = choices.iter().flatten().count();
+                    let counts = (reuse, choices.len() - reuse, origin.extra_count(&choices));
+                    prompt = Some((restore.entry, origin, counts));
                 } else {
                     app.scene_failed(tr(
                         "La pantalla o el escritorio han cambiado. Vuelve a cargar la escena.",
@@ -316,7 +329,20 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
                     }
                     Ok(None) => {
                         scene_log("verify", "completed");
-                        app.scene_applied(partial);
+                        if apply.reverting {
+                            app.kick_tiling();
+                            app.refresh_tile_controls();
+                            app.show_notice(
+                                &crate::tr_format!(
+                                    "Organización anterior recuperada.",
+                                    "Previous layout restored."
+                                ),
+                                crate::discovery::NoticeKind::Success,
+                            );
+                        } else {
+                            app.tile_manager.remember_scene(restore.entry, apply);
+                            app.scene_applied(partial);
+                        }
                     }
                     Err(message) => {
                         scene_log(stage, "failed");
@@ -326,7 +352,7 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
             }
         }
     });
-    let Some((entry, origin)) = prompt else {
+    let Some((entry, origin, (reuse, open, minimize))) = prompt else {
         return;
     };
     // The native modal runs its own loop. Do not hold the App borrow while it is up.
@@ -338,8 +364,11 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
             entry.name
         );
         let warning = crate::tr_format!(
-            "La distribución se aplicará a los escritorios visibles. Las ventanas que sobren se minimizarán sin cerrarse.",
-            "The layout will be applied to the visible desktops. Extra windows will be minimized, not closed."
+            "Solo se cambiará la pantalla principal. No se cerrará ninguna ventana.\n\nReutilizar: {} · Abrir o recuperar: {} · Minimizar: {}",
+            "Only the main display will change. No windows will be closed.\n\nReuse: {} · Open or recover: {} · Minimize: {}",
+            reuse,
+            open,
+            minimize
         );
         let _: () = msg_send![&alert, setMessageText:&*NSString::from_str(&title)];
         let _: () = msg_send![&alert, setInformativeText:&*NSString::from_str(&warning)];
@@ -369,9 +398,10 @@ pub(super) struct Panel {
     status: Obj,
     apply: Obj,
     load: Obj,
+    variant: Obj,
     shortcut: Obj,
     entries: Vec<scene_library::Entry>,
-    captured_windows: HashMap<String, Vec<SceneWindow>>,
+    captured_windows: HashMap<String, (scene_library::Profile, Vec<SceneWindow>)>,
     review: Option<SceneReview>,
     controls: Vec<Obj>,
     confirming: bool,
@@ -517,9 +547,9 @@ fn frame_distance(a: NSRect, b: NSRect) -> f64 {
 }
 
 /// One normalized rectangle per ordinal slot, in the same order as the saved bundles.
-fn slot_previews(entry: &scene_library::Entry) -> Vec<NSRect> {
+fn slot_previews(review: &SceneReview) -> Vec<NSRect> {
     let mut slots = Vec::new();
-    for display in &entry.displays {
+    for display in &review.displays {
         let base = slots.len();
         slots.resize(base + display.bundles.len(), NSRect::ZERO);
         if let Some(g) = &display.geometry {
@@ -609,8 +639,8 @@ impl Panel {
                 root,
                 rect(21., 402., 578., 23.),
                 &crate::tr_format!(
-                    "Guarda las ventanas visibles y su disposición por pantalla.",
-                    "Save visible windows and their arrangement on each screen."
+                    "Guarda la distribución de la pantalla principal. Las demás no cambian.",
+                    "Save the layout of the main display. Other displays are not changed."
                 ),
                 13.,
                 0.,
@@ -648,7 +678,14 @@ impl Panel {
                 target,
                 133,
             );
-            let scroll = alloc_view(class!(NSScrollView), rect(20., 112., 580., 191.));
+            let variant = button(
+                root,
+                rect(18., 278., 210., 30.),
+                &crate::tr_format!("Guardar variante actual", "Save current variant"),
+                target,
+                137,
+            );
+            let scroll = alloc_view(class!(NSScrollView), rect(20., 112., 580., 160.));
             let _: () = msg_send![&scroll, setHasVerticalScroller:true];
             let _: () = msg_send![&scroll, setBorderType:1usize];
             let _: () = msg_send![root, addSubview:&*scroll];
@@ -677,6 +714,7 @@ impl Panel {
                 status,
                 apply,
                 load,
+                variant,
                 shortcut,
                 entries: Vec::new(),
                 captured_windows: HashMap::new(),
@@ -704,6 +742,7 @@ impl Panel {
             }
             let _: () = msg_send![self.delete, setEnabled:!self.entries.is_empty()];
             let _: () = msg_send![self.load, setEnabled:!self.entries.is_empty()];
+            let _: () = msg_send![self.variant, setEnabled:!self.entries.is_empty()];
             let _: () = msg_send![self.shortcut, setEnabled:!self.entries.is_empty()];
         }
         self.refresh_scene_shortcut(defaults);
@@ -735,8 +774,14 @@ impl Panel {
     ) -> Result<(), String> {
         let value: Retained<NSString> = unsafe { msg_send![self.name, stringValue] };
         let scene = manager.capture_scene(defaults)?;
-        let id = scene_library::save(defaults, &value.to_string(), &scene.displays)?;
-        self.captured_windows.insert(id.clone(), scene.windows);
+        let id = scene_library::save_profile(
+            defaults,
+            &value.to_string(),
+            &scene.displays,
+            scene.profile,
+        )?;
+        self.captured_windows
+            .insert(id.clone(), (scene.profile, scene.windows));
         self.reload(defaults, Some(&id));
         unsafe {
             text(self.name, "");
@@ -746,6 +791,43 @@ impl Panel {
             );
         }
         Ok(())
+    }
+    fn save_current_variant(
+        &mut self,
+        defaults: Obj,
+        manager: &mut crate::tile_manager::Manager,
+    ) -> Result<(), String> {
+        let entry = self
+            .selected()
+            .ok_or(tr("Esta escena ya no está guardada. Elige otra."))?;
+        let capture = manager.capture_scene(defaults)?;
+        scene_library::save_variant(
+            defaults,
+            &entry.id,
+            &entry.name,
+            &capture.displays,
+            capture.profile,
+        )?;
+        let id = entry.id.clone();
+        self.captured_windows
+            .insert(id.clone(), (capture.profile, capture.windows));
+        self.reload(defaults, Some(&id));
+        unsafe {
+            text(
+                self.status,
+                &crate::tr_format!(
+                    "Variante guardada: {}. Se conserva el atajo de la escena.",
+                    "Variant saved: {}. The scene shortcut is unchanged.",
+                    capture.profile.label()
+                ),
+            );
+        }
+        Ok(())
+    }
+    fn remembered(&self, id: &str, review: &SceneReview) -> Option<&[SceneWindow]> {
+        let (profile, windows) = self.captured_windows.get(id)?;
+        (Some(*profile) == scene_library::Profile::for_count(review.context().physical_screens()))
+            .then_some(windows)
     }
     fn reset_delete(&mut self) {
         self.confirming = false;
@@ -763,11 +845,10 @@ impl Panel {
             let doc = alloc_view(class!(NSView), rect(0., 0., 556., height));
             let root = Retained::as_ptr(&doc) as Obj;
             if let Some(review) = &self.review {
-                let slots = self.selected().map(slot_previews).unwrap_or_default();
+                let slots = slot_previews(review);
                 let remembered = self
                     .selected()
-                    .and_then(|entry| self.captured_windows.get(&entry.id))
-                    .map(Vec::as_slice);
+                    .and_then(|entry| self.remembered(&entry.id, review));
                 let preferred = quick_choices(review, remembered);
                 let remembered = remembered_slots(review, remembered);
                 let selected: Vec<_> = review
@@ -943,6 +1024,49 @@ impl Panel {
 }
 
 impl App {
+    pub(super) fn undo_organization(&mut self) {
+        let defaults = Retained::as_ptr(&self.defaults) as Obj;
+        let result = self.scene_access(defaults).and_then(|()| {
+            if !ax::trusted()
+                || self.scene_restore.is_some()
+                || self.scene_prompt_open
+                || self.layout_picker.is_some()
+                || self.tile_manager.gesture_captured()
+                || focus::secure_input()
+                || geometry_barrier_pending()
+                || input_boundary_pending()
+            {
+                return Err(crate::tr_format!(
+                    "No se puede deshacer durante otra operación.",
+                    "Finish the current operation before undoing."
+                ));
+            }
+            if let Some((entry, apply)) = self.tile_manager.start_scene_undo()? {
+                self.queue_scene(
+                    entry,
+                    RestorePhase::Applying {
+                        apply,
+                        partial: false,
+                    },
+                    0.,
+                );
+            } else {
+                self.tile_manager.undo_model(defaults)?;
+                self.kick_tiling();
+                self.show_notice(
+                    &crate::tr_format!(
+                        "Aplicando la organización anterior…",
+                        "Applying the previous layout…"
+                    ),
+                    crate::discovery::NoticeKind::Info,
+                );
+            }
+            Ok(())
+        });
+        if let Err(message) = result {
+            self.show_notice(&message, crate::discovery::NoticeKind::Info);
+        }
+    }
     fn scene_access(&self, defaults: Obj) -> Result<(), String> {
         if self.sleeping
             || self.tiling_paused
@@ -1028,7 +1152,7 @@ impl App {
     }
 
     fn begin_scene(&mut self, defaults: Obj, entry: scene_library::Entry) -> Result<(), String> {
-        let review = self.tile_manager.review_scene(defaults, &entry.displays)?;
+        let review = self.tile_manager.review_entry(defaults, &entry)?;
         if review.has_unavailable_destinations() {
             return Err(tr("Hay pantallas de la escena que no están disponibles.").into());
         }
@@ -1077,7 +1201,7 @@ impl App {
         origin: &SceneReview,
     ) -> Result<SceneReview, String> {
         self.scene_access(defaults)?;
-        let review = self.tile_manager.review_scene(defaults, &entry.displays)?;
+        let review = self.tile_manager.review_entry(defaults, entry)?;
         if !origin.same_destinations(&review) {
             return Err(
                 tr("La pantalla o el escritorio han cambiado. Vuelve a cargar la escena.").into(),
@@ -1235,8 +1359,7 @@ impl App {
         let remembered = self
             .scenes
             .as_ref()
-            .and_then(|panel| panel.captured_windows.get(id))
-            .map(Vec::as_slice);
+            .and_then(|panel| panel.remembered(id, review));
         quick_choices(review, remembered)
     }
 
@@ -1423,7 +1546,7 @@ impl App {
     }
 
     pub(super) fn scene_action(&mut self, tag: isize) {
-        if self.scene_owns_geometry() && matches!(tag, 131..=135 | 138) {
+        if self.scene_owns_geometry() && matches!(tag, 131..=135 | 137..=138) {
             return;
         }
         let target = Retained::as_ptr(&self.target) as Obj;
@@ -1446,7 +1569,7 @@ impl App {
             }
             return;
         }
-        if matches!(tag, 131 | 133..=135) {
+        if matches!(tag, 131 | 133..=135 | 137) {
             self.scene_restore = None;
             self.kick_tiling();
         }
@@ -1503,6 +1626,9 @@ impl App {
             if tag == 131 {
                 return panel.save_scene(defaults, &mut self.tile_manager);
             }
+            if tag == 137 {
+                return panel.save_current_variant(defaults, &mut self.tile_manager);
+            }
             if tag == 135 {
                 if let (Some(entry), Some(review), Some(choices)) =
                     (panel.selected(), &panel.review, panel.choices())
@@ -1512,7 +1638,7 @@ impl App {
                 return Ok(());
             }
             if let Some(entry) = panel.selected() {
-                let review = self.tile_manager.review_scene(defaults, &entry.displays)?;
+                let review = self.tile_manager.review_entry(defaults, entry)?;
                 panel.populate(Some(review), target);
             }
             Ok(())
@@ -1543,7 +1669,7 @@ fn approve_fixture_scene(app: &mut App) -> Result<(), String> {
     ) {
         let Some(Restore {
             phase: RestorePhase::Applying { mut apply, partial },
-            ..
+            entry,
         }) = app.scene_restore.take()
         else {
             unreachable!("fixture placement phase changed");
@@ -1554,6 +1680,7 @@ fn approve_fixture_scene(app: &mut App) -> Result<(), String> {
             defaults,
             &mut apply,
         )?;
+        app.tile_manager.remember_scene(entry, apply);
         app.scene_applied(partial);
     }
     Ok(())
@@ -1683,7 +1810,7 @@ pub(crate) fn check_scene_fixture(
                     );
                 }
                 park(workspace)?;
-                super::diagnostics::pump(0.10);
+                recover_fixture_window(fixture_pid, ids[2], &mut restore)?;
                 println!("PASS: el guardado excluye una ventana en otro Space real del monitor.");
             } else {
                 println!("SKIP: el monitor del fixture no tiene un segundo escritorio normal.");
@@ -1787,7 +1914,7 @@ pub(crate) fn check_scene_fixture(
             }
             panel
                 .captured_windows
-                .insert(saved.clone(), round_trip.windows);
+                .insert(saved.clone(), (round_trip.profile, round_trip.windows));
             app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
             super::diagnostics::capture_window(&gallery, ".cache/work-scenes-picker.png")?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
@@ -1894,7 +2021,8 @@ pub(crate) fn check_scene_fixture(
             }
             panel.captured_windows.remove(&saved);
             displays.push(offline);
-            let offline_id = scene_library::save(defaults, "Pantalla ausente", &displays)?;
+            let offline_id =
+                scene_library::save_legacy_fixture(defaults, "Pantalla ausente", &displays)?;
             panel.reload(defaults, Some(&offline_id));
             panel.populate(Some(manager.review_scene(defaults, &displays)?), target);
             if panel.choices().is_some() {
@@ -1921,8 +2049,10 @@ pub(crate) fn check_scene_fixture(
                 occupied += 1;
             }
             panel.update_status();
-            if occupied != ids.len() || skipped != ids.len() {
-                return Err("Una pantalla ausente cambió los destinos de revisión.".into());
+            if occupied != ids.len() || skipped != 0 || review.rows.len() != ids.len() {
+                return Err(
+                    "La revisión histórica ofreció una pantalla distinta de la principal.".into(),
+                );
             }
             let choices = panel
                 .choices()
@@ -2266,7 +2396,14 @@ pub(crate) fn check_scene_fixture(
                 let title = review.rows[0].title.as_deref();
                 let (opened, _) = prepare_app(&bundle, &fixture_url, &[title], review.context());
                 if opened.try_recv() != Ok(true) {
-                    return Err("AX no aceptó recuperar la ventana minimizada del fixture.".into());
+                    return Err(format!(
+                        "AX no aceptó recuperar el fixture {last}: id AX {:?}, Space {:?}, geometría AX {:?}, marco Quartz {:?}, principal {:?}.",
+                        ax::window_id(element.0),
+                        crate::spaces::window_space(last),
+                        ax::geometry(element.0),
+                        ws::bounds(last),
+                        review.context().main_uuid()
+                    ));
                 }
                 let end = Instant::now() + Duration::from_secs(2);
                 while ws::owned_visible_frame(pid, last).is_none()
@@ -2422,11 +2559,32 @@ pub(crate) fn check_scene_fixture(
                 .map(geometry)
                 .collect::<Result<Vec<_>, _>>()?;
             text(panel.name, "Ida y vuelta");
+            // Migrate explicitly from an unmatched historic display. A real
+            // button press must preserve the library id and capture the primary.
+            let historic =
+                scene_library::save_legacy_fixture(defaults, "Variante de prueba", &displays[1..])?;
+            panel.reload(defaults, Some(&historic));
+            let variant = panel.variant;
             let name = panel.name;
             let mut app = App::build(controller.clone(), prefs.clone());
             app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
             std::mem::swap(&mut app.tile_manager, &mut manager);
             APP.with(|cell| *cell.borrow_mut() = Some(app));
+            let _: () = msg_send![variant,performClick:ptr::null::<AnyObject>()];
+            let migrated = scene_library::entry(defaults, &historic)
+                .ok_or("Desapareció la escena al guardar su variante.")?;
+            if migrated.profile != scene_library::Profile::current()
+                || migrated.displays.len() != 1
+                || migrated.displays[0].uuid != displays[0].uuid
+                || migrated.displays[0]
+                    .geometry
+                    .as_ref()
+                    .is_none_or(|g| g.frames.len() != ids.len())
+            {
+                return Err(
+                    "La acción nativa no guardó la principal bajo el mismo UUID histórico.".into(),
+                );
+            }
             let sent: bool = msg_send![name, sendAction:sel!(change:), to:target];
             let mut app = APP.with(|cell| cell.borrow_mut().take()).unwrap();
             std::mem::swap(&mut app.tile_manager, &mut manager);
@@ -2436,10 +2594,7 @@ pub(crate) fn check_scene_fixture(
                 .filter(|entry| sent && entry.name == "Ida y vuelta")
                 .ok_or("La acción nativa no guardó ni seleccionó la escena de ida y vuelta.")?;
             let original = manager.review_scene(defaults, &saved.displays)?;
-            let mut reordered = quick_choices(
-                &original,
-                panel.captured_windows.get(&saved.id).map(Vec::as_slice),
-            );
+            let mut reordered = quick_choices(&original, panel.remembered(&saved.id, &original));
             let extra = reordered[2].ok_or("Falta el tercer miembro del mosaico inicial.")?;
             reordered.rotate_left(1);
             crate::tile_manager::close_diagnostics::apply_scene_fixture(
@@ -2649,8 +2804,19 @@ pub(crate) fn check_scene_fixture(
                     return Err(format!("La escena vacía dejó el fixture {id} visible."));
                 }
             }
+            let (_, mut inverse) = app
+                .tile_manager
+                .start_scene_undo()?
+                .ok_or("La escena vacía no dejó una organización que deshacer.")?;
+            crate::tile_manager::close_diagnostics::finish_scene_fixture(
+                &mut app.tile_manager,
+                defaults,
+                &mut inverse,
+            )?;
             for &id in ids {
-                recover_fixture_window(fixture_pid, id, &mut restore)?;
+                if ws::owned_visible_frame(fixture_pid, id) != Some(geometry(id)?) {
+                    return Err("Deshacer una escena vacía no devolvió la ventana original.".into());
+                }
             }
             restore_fixture_scene(&mut app, &saved_id)?;
             std::mem::swap(&mut app.tile_manager, &mut manager);

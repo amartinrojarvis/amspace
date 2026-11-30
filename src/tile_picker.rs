@@ -408,68 +408,124 @@ unsafe fn choice(
     }
 }
 
-unsafe fn scene_thumbnail(root: Obj, card: NSRect, entry: &crate::scene_library::Entry) {
+type Images<K> = std::collections::HashMap<K, Retained<AnyObject>>;
+
+unsafe fn icon_view(parent: Obj, bounds: NSRect, image: &AnyObject, maximum: f64) {
+    let size = maximum
+        .min(bounds.size.width - 4.)
+        .min(bounds.size.height - 4.);
+    if size < 10. {
+        return;
+    }
     unsafe {
-        let count = entry.displays.len();
-        let shown = count.min(3);
-        let monitor_width = 39.;
-        let gap = 5.;
-        let extra = if count > shown { 22. } else { 0. };
-        let width = shown as f64 * (monitor_width + gap) - gap + extra;
-        let x = card.origin.x + (card.size.width - width) / 2.;
-        let y = card.origin.y + 32.;
-        for (index, display) in entry.displays.iter().take(shown).enumerate() {
-            let monitor = rect(
-                x + index as f64 * (monitor_width + gap),
-                y,
-                monitor_width,
-                26.,
-            );
-            plate(root, monitor, 0.9, false, 4.);
-            let draw = |art: NSRect, slot: NSRect| {
-                let sx = (monitor_width - 4.) / art.size.width;
-                let sy = 22. / art.size.height;
-                let x0 = (slot.origin.x - art.origin.x).clamp(0., art.size.width);
-                let y0 = (slot.origin.y - art.origin.y).clamp(0., art.size.height);
-                let x1 = (slot.origin.x + slot.size.width - art.origin.x).clamp(x0, art.size.width);
-                let y1 =
-                    (slot.origin.y + slot.size.height - art.origin.y).clamp(y0, art.size.height);
-                if x1 > x0 && y1 > y0 {
-                    plate(
-                        root,
-                        rect(
-                            monitor.origin.x + 2. + x0 * sx,
-                            monitor.origin.y + 24. - y1 * sy,
-                            (x1 - x0) * sx,
-                            (y1 - y0) * sy,
-                        ),
-                        0.64,
-                        true,
-                        1.5,
-                    );
-                }
-            };
-            if let Some(g) = &display.geometry {
-                for (i, &frame) in g.frames.iter().enumerate() {
-                    if i < g.tiled || !g.groups.iter().any(|group| group.contains(&i)) {
-                        draw(g.area, frame);
-                    }
-                }
-            } else if let Some(desktop) = crate::scene_library::ordinal_desktop(display) {
-                let art = rect(0., 0., 1200., 800.);
-                for (_, slot) in desktop.frames(art, 14.) {
-                    draw(art, slot);
-                }
+        let view = alloc_view(
+            class!(NSImageView),
+            rect(
+                bounds.origin.x + (bounds.size.width - size) / 2.,
+                bounds.origin.y + (bounds.size.height - size) / 2.,
+                size,
+                size,
+            ),
+        );
+        let _: () = msg_send![&view,setImage:image];
+        let _: () = msg_send![&view,setImageScaling:3usize];
+        let _: () = msg_send![&view,setAccessibilityHidden:true];
+        let _: () = msg_send![parent,addSubview:&*view];
+    }
+}
+
+unsafe fn window_icons(context: &PickerContext) -> Images<u32> {
+    let mut result = Images::new();
+    if context.desktop.order.is_empty() {
+        return result;
+    }
+    let mut apps = std::collections::HashMap::<i32, Option<Retained<AnyObject>>>::new();
+    unsafe {
+        for (pid, id) in crate::window_server::visible_stack().unwrap_or_default() {
+            if !context.desktop.order.contains(&id) {
+                continue;
+            }
+            let image = apps.entry(pid).or_insert_with(|| {
+                let app: Obj = msg_send![class!(NSRunningApplication),runningApplicationWithProcessIdentifier:pid];
+                if app.is_null() { return None; }
+                msg_send![app,icon]
+            });
+            if let Some(image) = image {
+                result.insert(id, image.clone());
             }
         }
-        if extra > 0. {
-            light_label(
-                root,
-                rect(x + width - extra, y + 2., extra, 20.),
-                &format!("+{}", count - shown),
-                10.,
-                true,
-            );
+    }
+    result
+}
+
+unsafe fn scene_icon<'a>(
+    cache: &'a mut std::collections::HashMap<String, Option<Retained<AnyObject>>>,
+    bundle: &str,
+) -> Option<&'a AnyObject> {
+    if !cache.contains_key(bundle) {
+        let icon = unsafe {
+            let ws: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let url: Obj =
+                msg_send![ws,URLForApplicationWithBundleIdentifier:&*NSString::from_str(bundle)];
+            if url.is_null() {
+                None
+            } else {
+                let path: Obj = msg_send![url, path];
+                msg_send![ws,iconForFile:path]
+            }
+        };
+        cache.insert(bundle.to_owned(), icon);
+    }
+    cache.get(bundle)?.as_deref()
+}
+
+unsafe fn scene_thumbnail(
+    root: Obj,
+    card: NSRect,
+    entry: &crate::scene_library::Entry,
+    cache: &mut std::collections::HashMap<String, Option<Retained<AnyObject>>>,
+) {
+    unsafe {
+        let [display] = entry.displays.as_slice() else {
+            return;
+        };
+        let monitor_width = card.size.width - 30.;
+        let monitor = rect(card.origin.x + 15., card.origin.y + 32., monitor_width, 32.);
+        plate(root, monitor, 0.9, false, 4.);
+        let mut draw = |art: NSRect, slot: NSRect, index: usize| {
+            let scale = ((monitor_width - 4.) / art.size.width).min(28. / art.size.height);
+            let x0 = (slot.origin.x - art.origin.x).clamp(0., art.size.width);
+            let y0 = (slot.origin.y - art.origin.y).clamp(0., art.size.height);
+            let x1 = (slot.origin.x + slot.size.width - art.origin.x).clamp(x0, art.size.width);
+            let y1 = (slot.origin.y + slot.size.height - art.origin.y).clamp(y0, art.size.height);
+            if x1 > x0 && y1 > y0 {
+                let bounds = rect(
+                    monitor.origin.x + (monitor_width - art.size.width * scale) / 2. + x0 * scale,
+                    monitor.origin.y + (32. + art.size.height * scale) / 2. - y1 * scale,
+                    (x1 - x0) * scale,
+                    (y1 - y0) * scale,
+                );
+                plate(root, bounds, 0.64, true, 1.5);
+                if bounds.size.width >= 14.
+                    && bounds.size.height >= 14.
+                    && let Some(bundle) = display.bundles.get(index)
+                    && let Some(icon) = scene_icon(cache, bundle)
+                {
+                    icon_view(root, bounds, icon, 17.);
+                }
+            }
+        };
+        if let Some(g) = &display.geometry {
+            for (i, &frame) in g.frames.iter().enumerate() {
+                if i < g.tiled || !g.groups.iter().any(|group| group.contains(&i)) {
+                    draw(g.area, frame, i);
+                }
+            }
+        } else if let Some(desktop) = crate::scene_library::ordinal_desktop(display) {
+            let art = rect(0., 0., 1200., 800.);
+            for (id, slot) in desktop.frames(art, 14.) {
+                draw(art, slot, id.saturating_sub(1) as usize);
+            }
         }
     }
 }
@@ -544,6 +600,8 @@ pub struct Picker {
     custom: Vec<crate::custom_templates::Template>,
     card_views: Vec<Obj>,
     buttons: Vec<Obj>,
+    window_icons: Images<u32>,
+    high_contrast: bool,
     ghost: Obj,
     status: Obj,
 }
@@ -603,6 +661,7 @@ impl Picker {
                 rect(0., 0., area.size.width, area.size.height),
             );
             let _: () = msg_send![root,addSubview:&*ghost];
+            let window_icons = window_icons(&context);
             let all_custom = crate::custom_templates::entries(defaults);
             let scene_entries = crate::scene_library::entries(defaults);
             let library_size = Layout::ALL.len() + all_custom.len();
@@ -812,6 +871,7 @@ impl Picker {
                     false,
                 );
             }
+            let mut scene_icons = std::collections::HashMap::new();
             for (offset, entry) in scene_entries
                 .into_iter()
                 .skip(scene_page.start)
@@ -825,7 +885,7 @@ impl Picker {
                     72.,
                 );
                 card_views.push(plate(root, card, 0.10, true, 12.));
-                scene_thumbnail(root, card, &entry);
+                scene_thumbnail(root, card, &entry, &mut scene_icons);
                 card_caption(root, card, SCENE_KEYS[offset].1, &entry.name, true);
                 buttons.push(choice(
                     root,
@@ -835,7 +895,26 @@ impl Picker {
                     &entry.name,
                     true,
                 ));
-                titles.push(entry.name);
+                let description = if let [display] = entry.displays.as_slice() {
+                    let groups = display.geometry.as_ref().map_or(0, |g| g.groups.len());
+                    crate::tr_format!(
+                        "{} · {} · principal · {} ventanas · {} grupos",
+                        "{} · {} · primary display · {} windows · {} groups",
+                        entry.name,
+                        entry
+                            .profile
+                            .map_or(crate::i18n::tr("Escenas de trabajo"), |p| p.label()),
+                        display.bundles.len(),
+                        groups
+                    )
+                } else {
+                    crate::tr_format!(
+                        "{} · confirma la pantalla principal antes de cargar",
+                        "{} · confirm the primary display before loading",
+                        entry.name
+                    )
+                };
+                titles.push(description);
                 valid.push(true);
                 scenes.push(entry.id);
             }
@@ -856,6 +935,8 @@ impl Picker {
             } else {
                 context.desktop.layout.selection_index() as usize
             };
+            let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let high_contrast = msg_send![workspace, accessibilityDisplayShouldIncreaseContrast];
             let mut picker = Self {
                 panel,
                 scenes,
@@ -872,6 +953,8 @@ impl Picker {
                 custom,
                 card_views,
                 buttons,
+                window_icons,
+                high_contrast,
                 ghost: Retained::as_ptr(&ghost) as Obj,
                 status,
             };
@@ -999,6 +1082,13 @@ impl Picker {
                     index == self.selected && self.valid[index],
                     0.95,
                 );
+                if self.high_contrast {
+                    let layer: Obj = msg_send![*view, layer];
+                    let ink: Obj = msg_send![class!(NSColor), whiteColor];
+                    let stroke: *const crate::native::CgColor = msg_send![ink, CGColor];
+                    let _: () = msg_send![layer,setBorderColor:stroke];
+                    let _: () = msg_send![layer,setBorderWidth:if index == self.selected {4f64} else {1.5f64}];
+                }
                 let _: () = msg_send![self.buttons[index],setState:if index==self.selected {1isize}else{0isize}];
             }
             let selected = self.card_views[self.selected];
@@ -1017,7 +1107,7 @@ impl Picker {
             };
             if let Some(desktop) = proposed {
                 let area = self.context.area;
-                for (index, (_, frame)) in desktop.window_frames(area, 10.).iter().enumerate() {
+                for (index, (id, frame)) in desktop.window_frames(area, 10.).iter().enumerate() {
                     let r = rect(
                         frame.origin.x - area.origin.x,
                         area.size.height - (frame.origin.y - area.origin.y) - frame.size.height,
@@ -1025,6 +1115,9 @@ impl Picker {
                         frame.size.height,
                     );
                     plate(self.ghost, r, 0.20, true, 10.);
+                    if let Some(icon) = self.window_icons.get(id) {
+                        icon_view(self.ghost, r, icon, 46.);
+                    }
                     light_label(
                         self.ghost,
                         rect(r.origin.x + 16., r.origin.y + r.size.height - 38., 60., 24.),
@@ -1034,7 +1127,13 @@ impl Picker {
                     );
                 }
             }
-            let hint = if self.valid[self.selected] {
+            let hint = if self.selected >= self.template_count {
+                crate::tr_format!(
+                    "{} · Intro: revisar carga",
+                    "{} · Return: review before loading",
+                    self.titles[self.selected]
+                )
+            } else if self.valid[self.selected] {
                 crate::tr_format!(
                     "Tecla de tarjeta: elegir · Flechas: explorar · Intro: aceptar · Esc: cerrar",
                     "Card key: choose · Arrows: browse · Return: accept · Esc: close",

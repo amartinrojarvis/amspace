@@ -211,6 +211,7 @@ pub enum Action {
     PreviousTab,
     NextTab,
     DetachTab,
+    UndoOrganization,
     Scene(u8),
 }
 impl Action {
@@ -225,6 +226,7 @@ impl Action {
             Self::PreviousTab => 60,
             Self::NextTab => 61,
             Self::DetachTab => 62,
+            Self::UndoOrganization => 63,
             Self::Scene(slot) => 64 + u32::from(slot),
         }
     }
@@ -239,6 +241,7 @@ impl Action {
             60 => Some(Self::PreviousTab),
             61 => Some(Self::NextTab),
             62 => Some(Self::DetachTab),
+            63 => Some(Self::UndoOrganization),
             64..=127 => Some(Self::Scene((id - 64) as u8)),
             _ => None,
         }

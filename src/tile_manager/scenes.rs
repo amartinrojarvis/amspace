@@ -57,6 +57,7 @@ impl SceneWindow {
 }
 
 pub(crate) struct SceneCapture {
+    pub profile: crate::scene_library::Profile,
     pub displays: Vec<SceneDisplay>,
     pub windows: Vec<SceneWindow>,
 }
@@ -93,7 +94,7 @@ pub(crate) struct SceneRow {
 }
 pub(crate) struct SceneReview {
     pub rows: Vec<SceneRow>,
-    displays: Vec<SceneDisplay>,
+    pub(crate) displays: Vec<SceneDisplay>,
     destinations: Vec<Option<(Workspace, NSRect)>>,
     inventory: Vec<InventoryWindow>,
     context: SceneContext,
@@ -169,22 +170,65 @@ impl SceneReview {
     }
 }
 
+// Distinct from NSScreen.mainScreen, which follows the key window.
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGMainDisplayID() -> u32;
+}
+
+fn main_display_id() -> u32 {
+    unsafe { CGMainDisplayID() }
+}
+
 #[derive(PartialEq)]
 pub(crate) struct SceneContext {
+    /// Every physical screen, in display-id order.
     screens: Vec<crate::native::ScreenGeometry>,
+    /// Every normal desktop of every physical screen, in display-id order.
     desktops: Vec<Workspace>,
+    main: u32,
+    main_uuid: String,
 }
 
 impl SceneContext {
     pub(crate) fn read() -> Result<Self, String> {
-        let desktops = spaces::desktop_inventory()
-            .filter(|inventory| inventory.complete && !inventory.normal.is_empty())
-            .ok_or_else(stale)?
-            .normal;
+        // Full inventory first: window membership is classified against every
+        // physical area, so a window that crosses a display limit or a shared
+        // Space is resolved by real overlap instead of by elimination.
+        let inventory = spaces::desktop_inventory()
+            .filter(|inventory| inventory.complete)
+            .ok_or_else(stale)?;
+        let main = main_display_id();
+        let screens = crate::native::screen_configuration();
+        let main_uuid = spaces::display_uuid(main).ok_or_else(stale)?;
+        let desktops = inventory.normal;
+        // The scene owns the main display alone: it must be present exactly
+        // once and expose exactly one normal desktop.
+        if screens.iter().filter(|screen| screen.id == main).count() != 1
+            || desktops
+                .iter()
+                .filter(|(display, _)| *display == main)
+                .count()
+                != 1
+        {
+            return Err(stale());
+        }
         Ok(Self {
+            screens,
             desktops,
-            screens: crate::native::screen_configuration(),
+            main,
+            main_uuid,
         })
+    }
+
+    /// Physical screens observed with this context, main included.
+    pub(crate) fn physical_screens(&self) -> usize {
+        self.screens.len()
+    }
+
+    /// UUID of the display that was main for this context.
+    pub(crate) fn main_uuid(&self) -> &str {
+        &self.main_uuid
     }
 
     pub(crate) fn is_current(&self) -> bool {
@@ -195,9 +239,48 @@ impl SceneContext {
         Self::read().is_ok_and(|context| context == *self)
     }
 
-    pub(crate) fn contains_space(&self, space: u64) -> bool {
-        self.desktops.iter().any(|&(_, active)| active == space)
+    /// A shared native Space or a minimized AX window alone cannot authorize
+    /// an app-wide unhide. Require a unique physical owner in Quartz coordinates.
+    pub(crate) fn owns_frame(&self, id: u32, frame: NSRect) -> bool {
+        spaces::window_space(id).is_some_and(|s| self.contains_space(s))
+            && self.main_owns_rect(frame)
     }
+    fn main_owns_rect(&self, frame: NSRect) -> bool {
+        let Some(main) = self.screens.iter().find(|s| s.id == self.main) else {
+            return false;
+        };
+        let height = main.frame.size.height;
+        let coverage = overlap(frame, appkit(main.frame, height));
+        coverage > 0.
+            && self
+                .screens
+                .iter()
+                .filter(|s| s.id != self.main)
+                .all(|s| overlap(frame, appkit(s.frame, height)) < coverage)
+    }
+    pub(crate) fn owns_element(&self, id: u32, window: ax::Cf) -> bool {
+        scene_element_frame(id, window).is_some_and(|frame| self.owns_frame(id, frame))
+    }
+
+    pub(crate) fn contains_space(&self, space: u64) -> bool {
+        self.desktops.contains(&(self.main, space))
+    }
+}
+
+// AX deliberately withholds usable geometry for a minimized window. Its
+// retained AX identity still owns a native ID; read that exact ID's last
+// compositor frame, never the application's focused window or its old screen.
+fn scene_element_frame(id: u32, window: ax::Cf) -> Option<NSRect> {
+    if ax::window_id(window) != Some(id) {
+        return None;
+    }
+    ax::geometry(window)
+        .map(|(p, s)| NSRect::new(p, s))
+        .or_else(|| {
+            ax::flag(window, "AXMinimized")
+                .then(|| ws::bounds(id))
+                .flatten()
+        })
 }
 
 struct Screen {
@@ -291,6 +374,7 @@ pub(super) fn configured_grid(defaults: Obj) -> Grid {
 
 pub(super) type Grid = Option<(u32, u32)>;
 
+#[derive(Clone)]
 pub(super) struct SceneLayout {
     pub configured: Grid,
     pub grid: Grid,
@@ -369,6 +453,8 @@ pub(crate) struct SceneApply {
     layouts: SceneFrames,
     base_grid: Grid,
     failure: Option<String>,
+    pub(super) previous: Option<organization::Previous>,
+    pub(crate) reverting: bool,
 }
 
 fn translated_frame(frame: NSRect, from: NSRect, to: NSRect) -> NSRect {
@@ -588,6 +674,8 @@ impl Manager {
         let desktops = spaces::settings_desktops();
         let by_id: HashMap<_, _> = inventory.iter().map(|w| (w.id, w)).collect();
         let mut capture = SceneCapture {
+            profile: crate::scene_library::Profile::for_count(context.physical_screens())
+                .ok_or_else(stale)?,
             displays: Vec::new(),
             windows: Vec::new(),
         };
@@ -595,6 +683,11 @@ impl Manager {
             let Some((key, area)) = s.visible else {
                 continue;
             };
+            // The scene owns the main display alone; other physical screens
+            // keep their own windows and are never written from here.
+            if s.uuid != context.main_uuid() {
+                continue;
+            }
             let desktop = s.tiling.then(|| self.desktops.get(&key)).flatten();
             let mut projection = None;
             if let Some(model) = desktop {
@@ -652,11 +745,10 @@ impl Manager {
                 }
             }
             let mut included: HashSet<_> = order.iter().copied().collect();
-            order.extend(
-                inventory
-                    .iter()
-                    .filter_map(|w| (w.source == key && included.insert(w.id)).then_some(w.id)),
-            );
+            order.extend(inventory.iter().filter_map(|w| {
+                (w.source == key && context.main_owns_rect(w.frame) && included.insert(w.id))
+                    .then_some(w.id)
+            }));
             if order.is_empty() && self.scene_fixture_only {
                 continue;
             }
@@ -666,7 +758,7 @@ impl Manager {
             for id in order {
                 let w = by_id
                     .get(&id)
-                    .filter(|w| w.source == key)
+                    .filter(|w| w.source == key && context.main_owns_rect(w.frame))
                     .ok_or_else(stale)?;
                 bundles.push(w.application.clone());
                 frames.push(w.frame);
@@ -717,16 +809,44 @@ impl Manager {
         defaults: Obj,
         displays: &[SceneDisplay],
     ) -> Result<SceneReview, String> {
+        self.review_scoped(defaults, displays, false)
+    }
+    pub(crate) fn review_entry(
+        &mut self,
+        defaults: Obj,
+        entry: &crate::scene_library::Entry,
+    ) -> Result<SceneReview, String> {
+        self.review_scoped(defaults, &entry.displays, entry.profile.is_some())
+    }
+    fn review_scoped(
+        &mut self,
+        defaults: Obj,
+        displays: &[SceneDisplay],
+        portable: bool,
+    ) -> Result<SceneReview, String> {
         self.scene_guard(defaults)?;
         let context = SceneContext::read()?;
         let screens = screens(defaults, &context)?;
         let areas: Vec<_> = screens.iter().filter_map(|s| s.visible).collect();
+        let display = if portable {
+            let [d] = displays else { return Err(stale()) };
+            d
+        } else {
+            displays.iter().find(|d| d.uuid == context.main_uuid()).ok_or_else(|| crate::tr_format!(
+                "Esta escena no contiene la pantalla principal actual. Guarda una variante para esta configuración.",
+                "This scene does not contain the current main display. Save a variant for this configuration."
+            ))?
+        };
+        let mut projected = display.clone();
+        projected.uuid.clone_from(&context.main_uuid);
+        let displays = vec![projected];
         let needed: HashSet<_> = displays
             .iter()
             .flat_map(|d| d.bundles.iter().map(String::as_str))
             .collect();
         let mut candidates: HashMap<String, Vec<(Rc<SceneCandidate>, bool)>> = HashMap::new();
-        let inventory = self.scene_inventory(&areas)?;
+        let mut inventory = self.scene_inventory(&areas)?;
+        inventory.retain(|w| w.source.0 == context.main && context.main_owns_rect(w.frame));
         for w in inventory
             .iter()
             .filter(|w| needed.contains(w.application.as_str()))
@@ -761,7 +881,7 @@ impl Manager {
         }
         let mut rows = Vec::new();
         let mut destinations = Vec::new();
-        for display in displays {
+        for display in &displays {
             let screen = screens.iter().find(|s| s.uuid == display.uuid);
             let destination = screen
                 .filter(|s| s.tiling || display.tiled() == 0)
@@ -802,7 +922,7 @@ impl Manager {
         }
         Ok(SceneReview {
             rows,
-            displays: displays.to_vec(),
+            displays,
             destinations,
             inventory,
             context,
@@ -892,7 +1012,7 @@ impl Manager {
                     .remove(id);
             }
         }
-        let destinations = fresh.participating(choices).collect();
+        let destinations: HashSet<_> = fresh.participating(choices).collect();
         let areas = fresh.areas;
         let mut writes = Vec::with_capacity(chosen.len());
         let mut layouts = HashMap::new();
@@ -973,7 +1093,8 @@ impl Manager {
                     *derived.get(&id).ok_or_else(stale)?
                 };
                 let target = ax::integral_frame(target);
-                if workspace_at_frame(key.1, target, &areas) != Some(key)
+                if !fresh.context.main_owns_rect(target)
+                    || workspace_at_frame(key.1, target, &areas) != Some(key)
                     || (!floating
                         && (target.size.width < 80.
                             || target.size.height < 60.
@@ -1030,6 +1151,11 @@ impl Manager {
             phase: ApplyPhase::Place(0),
             deadline: Instant::now() + Duration::from_secs(30),
             context: fresh.context,
+            previous: destinations
+                .iter()
+                .next()
+                .and_then(|&key| self.organization_before(key, Some(defaults))),
+            reverting: false,
             destinations,
             areas,
             touched: Vec::with_capacity(writes.len()),
@@ -1118,5 +1244,34 @@ impl Manager {
             self.desktops.insert(key, model);
         }
         self.invalidate();
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn shared_space_does_not_grant_authority_on_second_screen_or_at_boundary() {
+        let screen = |id, frame| crate::native::ScreenGeometry {
+            id,
+            frame,
+            visible: frame,
+            scale: 2.,
+        };
+        let ctx = SceneContext {
+            main: 8,
+            main_uuid: "primary".into(),
+            desktops: vec![(1, 42), (8, 42)],
+            screens: vec![
+                screen(1, rect(-1000., 200., 1000., 800.)),
+                screen(8, rect(0., 0., 1600., 900.)),
+            ],
+        };
+        assert!(ctx.contains_space(42));
+        assert!(!ctx.main_owns_rect(rect(-800., 0., 300., 200.)));
+        assert!(!ctx.main_owns_rect(rect(-150., 0., 300., 200.)));
+        assert!(ctx.main_owns_rect(rect(-140., 0., 300., 200.)));
+        assert!(!ctx.main_owns_rect(rect(0., -400., 300., 200.)));
     }
 }

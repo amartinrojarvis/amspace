@@ -31,7 +31,10 @@ pub mod close_diagnostics;
 pub mod diagnostics;
 #[path = "tab_drag_diagnostics.rs"]
 mod drag_diagnostics;
+mod liquid;
+pub(crate) mod organization;
 pub(crate) mod scenes;
+pub(crate) mod window_diagnosis;
 
 fn centered_resize_request(
     from: NSRect,
@@ -1359,6 +1362,8 @@ pub struct Manager {
     /// `Some(false)` selects the single-write commit; `None`/`Some(true)` keeps
     /// the eased 160 ms batch. `tick_mode_input` refreshes it from preferences.
     animated: Option<bool>,
+    liquid: liquid::Liquid,
+    history: organization::History,
     pub last_error: Option<String>,
     /// One-shot notice for the gesture that just ended. The parent consumes it
     /// after each mouse event and tile tick; routine background fitting
@@ -1878,11 +1883,13 @@ impl Manager {
     }
 
     fn commit_tab_reorder(&mut self, space: Workspace, id: u32, index: usize) {
+        let before = self.organization_before(space, None);
         if let Some(desktop) = self.desktops.get_mut(&space)
             && desktop.reorder_tab(id, index)
         {
             // No focus, AX writes or cancellation of unrelated placements.
             self.dirty = true;
+            self.remember_organization(before);
         }
     }
 
@@ -1905,6 +1912,7 @@ impl Manager {
     }
 
     fn commit_tab_model(&mut self, space: Workspace, id: u32, proposed: Desktop) {
+        self.remember_group(space, &proposed);
         if let Some(previous) = self.desktops.insert(space, proposed) {
             self.cancel_desktop_placements(&previous);
         }
@@ -2674,6 +2682,8 @@ impl Manager {
         self.space_changed_with_visible_at(now, &[]);
     }
     fn space_changed_with_visible_at(&mut self, now: Instant, visible: &[Workspace]) {
+        self.liquid.cancel();
+        self.history = Default::default();
         self.direct.clear();
         self.end_live_resize();
         self.reentry_preserved = self
@@ -2922,6 +2932,17 @@ impl Manager {
             {
                 continue;
             }
+            // A moving window on an unchanged independent monitor must not
+            // restart the arrival barrier on the monitor that actually slid.
+            // Keep PID/ID/membership in the sample: arrivals and disappearances
+            // still count. Nothing here authorizes a placement.
+            if !self.events.authority_missing
+                && let Some(stable) =
+                    independent_reentry_area(native, cg, active, &self.reentry_preserved)
+            {
+                windows.push((pid, id, native, stable, None));
+                continue;
+            }
             let ax = if let Some(w) = self.windows.get(&id).filter(|w| w.pid == pid) {
                 // AX wrappers can expire while inactive. Use the same fresh-ID
                 // recovery as reconciliation instead of waiting on a dead one.
@@ -2975,6 +2996,8 @@ impl Manager {
         true
     }
     fn cancel_placements(&mut self) {
+        self.liquid.cancel();
+        self.history = Default::default();
         // Cached destinations are not evidence that cancelled animations arrived.
         for id in self.transitions.keys().chain(self.verifications.keys()) {
             self.applied.remove(id);
@@ -4037,6 +4060,12 @@ impl Manager {
                 {
                     if near(frame, verification.target) {
                         timing::confirmed(id);
+                        self.liquid.settle(id, frame, *area, || {
+                            self.observed_frames
+                                .get(&id)
+                                .filter(|o| o.pid == w.pid && o.space == w.space)
+                                .map(|o| o.frame)
+                        });
                     }
                     self.observed_frames.insert(
                         id,
@@ -4081,6 +4110,19 @@ impl Manager {
                     self.verifications.remove(&id);
                     self.constrained.remove(&id);
                     if let Some((_, area)) = active.iter().find(|(key, _)| *key == w.space) {
+                        if !self.inactive_tabs.contains(&id)
+                            && !self
+                                .desktops
+                                .get(&w.space)
+                                .is_some_and(|d| d.is_hidden_tab(id))
+                        {
+                            self.liquid.settle(id, actual, *area, || {
+                                self.observed_frames
+                                    .get(&id)
+                                    .filter(|o| o.pid == w.pid && o.space == w.space)
+                                    .map(|o| o.frame)
+                            });
+                        }
                         self.observed_frames.insert(
                             id,
                             ObservedFrame {
@@ -4265,7 +4307,12 @@ impl Manager {
             .unwrap_or_default()
     }
     pub fn picker_context(&self) -> Option<PickerContext> {
-        let workspace = self.current_workspace()?;
+        self.picker_context_for(self.current_workspace()?)
+    }
+    pub(crate) fn picker_context_for(&self, workspace: Workspace) -> Option<PickerContext> {
+        if self.space_quiet_until.is_some() || self.space_reentry.is_some() {
+            return None;
+        }
         Some(PickerContext {
             workspace,
             area: self
@@ -4303,6 +4350,7 @@ impl Manager {
         let Some(proposed) = context.proposal(layout) else {
             return false;
         };
+        let before = self.organization_before(context.workspace, Some(defaults));
         self.cancel_desktop_placements(&context.desktop);
         save(defaults, &layout_key(context.workspace), layout.index());
         if trace_tiling() {
@@ -4313,6 +4361,7 @@ impl Manager {
             );
         }
         self.desktops.insert(context.workspace, proposed);
+        self.remember_organization(before);
         self.invalidate();
         true
     }
@@ -4500,6 +4549,9 @@ impl Manager {
         {
             return false;
         }
+        let before = preserve_grid
+            .then(|| self.organization_before(space, Some(defaults)))
+            .flatten();
         if !preserve_grid {
             save(
                 defaults,
@@ -4514,6 +4566,7 @@ impl Manager {
         save(defaults, &layout_key(space), desktop.layout.index());
         self.cancel_desktop_placements(&desktop);
         self.desktops.insert(space, desktop);
+        self.remember_organization(before);
         self.invalidate();
         true
     }
@@ -5327,6 +5380,11 @@ impl Manager {
                                     drop.destination,
                                     proposed.frames(*area, 10.)
                                 );
+                            }
+                            if drop.source == drop.destination
+                                && matches!(drop.intent, Some(DropIntent::Group(_)))
+                            {
+                                self.remember_group(drop.destination, &proposed);
                             }
                             self.desktops.insert(drop.destination, proposed);
                             if let Some(w) = self.windows.get_mut(&drop.id) {
@@ -6288,6 +6346,29 @@ fn areas_changed(old: &[(Workspace, NSRect)], new: &[(Workspace, NSRect)]) -> bo
         new.iter()
             .any(|(candidate, updated)| candidate == key && updated != area)
     })
+}
+
+fn independent_reentry_area(
+    native: u64,
+    frame: NSRect,
+    active: &[(Workspace, NSRect)],
+    preserved: &[(Workspace, NSRect)],
+) -> Option<NSRect> {
+    if preserved.is_empty() || active.iter().all(|row| preserved.contains(row)) {
+        return None;
+    }
+    let mut owners = active.iter().filter(|((_, space), _)| *space == native);
+    let row = owners.next()?;
+    let area = row.1;
+    (owners.next().is_none()
+        && preserved.contains(row)
+        && frame.size.width > 0.
+        && frame.size.height > 0.
+        && area.origin.x <= frame.origin.x
+        && area.origin.y <= frame.origin.y
+        && frame.origin.x + frame.size.width <= area.origin.x + area.size.width
+        && frame.origin.y + frame.size.height <= area.origin.y + area.size.height)
+        .then_some(area)
 }
 
 fn desktop_keys_changed(old: &[(Workspace, NSRect)], new: &[(Workspace, NSRect)]) -> bool {

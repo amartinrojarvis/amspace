@@ -100,14 +100,18 @@ extern "C-unwind" fn command(_: Obj, _: Sel, value: Obj) {
 
 pub(crate) fn scene_fixture_desktops() -> Vec<Workspace> {
     let mut desktops = spaces::visible_desktops();
-    let configured = spaces::settings_desktops();
-    // Prefer a display where the same fixture can prove isolation between
-    // visible and hidden Spaces without navigating the user's desktop.
-    desktops.sort_by_key(|&(display, space)| {
-        !configured.iter().any(|desktop| {
-            desktop.display_id == Some(display) && desktop.id != space && desktop.uuid.is_some()
-        })
-    });
+    let screens: Obj = unsafe { msg_send![class!(NSScreen), screens] };
+    let primary: Obj = unsafe { msg_send![screens, firstObject] };
+    if primary.is_null() {
+        return Vec::new();
+    }
+    let desc: Obj = unsafe { msg_send![primary, deviceDescription] };
+    let number: Obj = unsafe { msg_send![desc,objectForKey:ns_string!("NSScreenNumber")] };
+    let id: u32 = unsafe { msg_send![number, unsignedIntValue] };
+    if !desktops.iter().any(|key| key.0 == id) {
+        return Vec::new();
+    }
+    desktops.sort_by_key(|key| key.0 != id);
     desktops
 }
 
@@ -294,9 +298,8 @@ fn check_scene_interruption(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let mut apply = manager.prepare_scene(defaults, review, choices)?;
-    if manager.step_scene(defaults, &mut apply)?.is_none() {
-        return Err("La escena terminó antes de la interrupción de prueba".into());
-    }
+    // The transaction may need more than one run-loop turn to issue its
+    // first write. Interrupt after that write, not merely after preparation.
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
         if original.iter().any(|&(id, pid, frame, _)| {
@@ -307,12 +310,15 @@ fn check_scene_interruption(
         if Instant::now() >= deadline {
             return Err("La interrupción no llegó después de un cambio físico".into());
         }
+        if manager.step_scene(defaults, &mut apply)?.is_none() {
+            return Err("La escena terminó antes de la interrupción de prueba".into());
+        }
         pump(0.01);
     }
     apply.cancel("Interrupción deliberada del fixture.".into());
-    if finish_scene_fixture(manager, defaults, &mut apply).is_ok() {
-        return Err("La escena interrumpida informó éxito".into());
-    }
+    let failure = finish_scene_fixture(manager, defaults, &mut apply)
+        .err()
+        .ok_or("La escena interrumpida informó éxito")?;
     for (id, pid, frame, space) in original {
         let w = &manager.windows[&id];
         if ax::geometry(w.element.0).map(|(p, s)| NSRect::new(p, s)) != Some(frame)
@@ -320,12 +326,15 @@ fn check_scene_interruption(
             || spaces::window_space(id) != Some(space)
         {
             return Err(format!(
-                "La recuperación no devolvió el fixture {id} a su posición inicial"
+                "La recuperación no devolvió el fixture {id} a {frame:?}/{space}: AX {:?}, WS {:?}, Space {:?}; {failure}",
+                ax::geometry(w.element.0),
+                ws::owned_visible_frame(pid, id),
+                spaces::window_space(id)
             ));
         }
     }
     println!(
-        "PASS: interrumpir una escena tras un traslado nativo recupera los marcos y Spaces iniciales."
+        "PASS: interrumpir la colocación recupera los marcos y Spaces iniciales de la principal."
     );
     Ok(())
 }
@@ -397,92 +406,155 @@ fn check_scene_displays(
         let defaults = Retained::as_ptr(&prefs) as Obj;
         save(defaults, "tile.enabled", 1);
         let result: Result<(), String> = (|| {
-            let mut capture = manager.capture_scene(defaults)?;
-            if capture.displays.len() != 2 || capture.windows.len() != 5 {
-                return Err("La escena no capturó los cinco puestos de dos monitores".into());
+            let capture = manager.capture_scene(defaults)?;
+            let uuid = spaces::display_uuid(first.0).ok_or("Sin UUID principal")?;
+            if capture.displays.len() != 1
+                || capture.displays[0].uuid != uuid
+                || capture.windows.len() != 3
+                || capture.windows.iter().any(|w| !ids[..3].contains(&w.id))
+            {
+                return Err("La escena no aisló los tres puestos de la pantalla principal.".into());
             }
-            // Reproduce an older capture that treated a macOS authorization
-            // panel on the second display as a required floating window.
-            let second_uuid =
-                spaces::display_uuid(second.0).ok_or("Sin UUID de segunda pantalla")?;
-            let secondary = capture
-                .displays
-                .iter_mut()
-                .find(|d| d.uuid == second_uuid)
-                .ok_or("Falta la segunda pantalla guardada")?;
-            secondary
-                .bundles
-                .push("com.apple.accessibility.universalAccessAuthWarn".into());
-            let geometry = secondary.geometry.as_mut().unwrap();
-            let area = geometry.area;
-            geometry
-                .frames
-                .push(rect(area.origin.x + 80., area.origin.y + 80., 461., 181.));
-            geometry.titles.push("System authorization".into());
-            let id = crate::scene_library::save(defaults, "Dos pantallas", &capture.displays)?;
+            let id = crate::scene_library::save(defaults, "Solo principal", &capture.displays)?;
             let scene =
                 crate::scene_library::entry(defaults, &id).ok_or("Falta la escena persistida")?;
-            let desktop_metadata = spaces::settings_desktops();
-            for key in [first, second] {
-                let uuid = spaces::display_uuid(key.0).ok_or("Sin UUID de pantalla")?;
-                let desktop = desktop_metadata
-                    .iter()
-                    .find(|d| d.display_id == Some(key.0) && d.id == key.1)
-                    .and_then(|d| d.uuid.as_deref())
-                    .ok_or("El escritorio físico no publicó su identidad")?;
-                let screen = scene.displays.iter().find(|d| d.uuid == uuid);
-                if screen.and_then(|d| d.desktop_uuid.as_deref()) != Some(desktop) {
-                    return Err("La escena persistida perdió el escritorio de una pantalla".into());
-                }
+            let metadata = spaces::settings_desktops();
+            let saved_space = metadata
+                .iter()
+                .find(|d| d.display_id == Some(first.0) && d.id == first.1)
+                .and_then(|d| d.uuid.as_deref())
+                .ok_or("Sin identidad de escritorio principal")?;
+            if scene.displays[0].desktop_uuid.as_deref() != Some(saved_space) {
+                return Err("Se perdió la identidad del escritorio principal.".into());
             }
-            let review = manager.review_scene(defaults, &scene.displays)?;
+            // Same persisted format on a replacement main display: portable
+            // captures follow the current main, legacy captures cannot guess.
+            let mut foreign = scene.clone();
+            foreign.displays[0].uuid = "absent-fixture-monitor".into();
+            let portable = manager.review_entry(defaults, &foreign)?;
+            if manager.review_scene(defaults, &foreign.displays).is_ok()
+                || crate::ui::diagnostics::quick_choices(&portable, None)
+                    .iter()
+                    .flatten()
+                    .count()
+                    != 3
+            {
+                return Err("La compatibilidad confundió una variante portátil con una pantalla antigua ausente.".into());
+            }
+            let review = manager.review_entry(defaults, &scene)?;
             let choices = crate::ui::diagnostics::quick_choices(&review, None);
-            if choices.len() != 5 || choices.iter().any(Option::is_none) {
+            if choices.len() != 3
+                || choices
+                    .iter()
+                    .any(|id| id.is_none_or(|id| !ids[..3].contains(&id)))
+                || review.extra_count(&choices) != 0
+            {
                 return Err(
-                    "El aviso del sistema bloqueó la asignación del segundo monitor".into(),
+                    "El plan incluyó o trató como sobrantes ventanas de la secundaria.".into(),
                 );
             }
             let absent = choices[0].ok_or("Falta la primera ventana del fixture")?;
             let held = manager.windows.remove(&absent).unwrap();
             let partial = manager.review_scene(defaults, &scene.displays)?;
             let partial = crate::ui::diagnostics::quick_choices(&partial, None);
-            let split = scene.displays[0].bundles.len();
-            let missing = partial[..split]
-                .iter()
-                .filter(|slot| slot.is_none())
-                .count();
-            if partial[split..] != choices[split..] || missing != 1 {
+            if partial.iter().filter(|slot| slot.is_none()).count() != 1
+                || partial.iter().flatten().any(|id| ids[3..].contains(id))
+            {
                 return Err("Un puesto vacío tomó la ventana del otro monitor".into());
             }
             manager.windows.insert(absent, held);
-            for (index, &(id, _, frame)) in expected.iter().enumerate() {
+            let mut before_scene = Vec::new();
+            for &(id, key, frame) in &expected {
+                if key != first {
+                    continue;
+                }
                 let w = &manager.windows[&id];
                 let p = frame.origin;
                 let s = frame.size;
-                let drifted = if index == 0 {
-                    // Reuse a window that currently belongs to the other
-                    // monitor, with both a different size and a different origin.
-                    let (_, _, other) = expected[3];
-                    rect(other.origin.x + 10., other.origin.y + 10., 300., 220.)
-                } else {
-                    rect(p.x + 2., p.y + 1., s.width - 3., s.height - 2.)
-                };
+                let drifted = rect(p.x + 12., p.y + 14., s.width - 28., s.height - 44.);
                 if !ax::set_frame(w.element.0, drifted) {
                     return Err("No se pudo desplazar la ventana de prueba".into());
                 }
+                before_scene.push((id, drifted));
             }
-            let moved = expected[0].0;
-            let deadline = Instant::now() + Duration::from_secs(1);
-            while spaces::window_space(moved) != Some(second.1) {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !before_scene.iter().all(|&(id, want)| {
+                ws::owned_visible_frame(pid, id) == Some(want)
+                    && ax::geometry(manager.windows[&id].element.0).map(|(p, s)| NSRect::new(p, s))
+                        == Some(want)
+            }) {
                 if Instant::now() >= deadline {
-                    return Err("WindowServer no confirmó el cruce previo del fixture".into());
+                    return Err(
+                        "El compositor no confirmó el desplazamiento previo a la prueba.".into(),
+                    );
                 }
-                pump(0.02);
+                pump(0.01);
             }
             let review = manager.review_scene(defaults, &scene.displays)?;
             check_scene_interruption(manager, defaults, &review, &choices)?;
-            let review = manager.review_scene(defaults, &scene.displays)?;
-            apply_scene_fixture(manager, defaults, &review, &choices)?;
+            let review = manager
+                .review_scene(defaults, &scene.displays)
+                .map_err(|e| format!("Revisión después de cancelar: {e}"))?;
+            let mut placement = Box::new(
+                manager
+                    .prepare_scene(defaults, &review, &choices)
+                    .map_err(|e| format!("Preparación después de cancelar: {e}"))?,
+            );
+            finish_scene_fixture(manager, defaults, &mut placement)
+                .map_err(|e| format!("Aplicación después de cancelar: {e}"))?;
+            manager.remember_scene(scene.clone(), placement);
+            // An independent AX edit between apply and undo must survive.
+            let (changed, original) = before_scene[0];
+            let target = expected.iter().find(|(id, _, _)| *id == changed).unwrap().2;
+            let element = manager.windows[&changed].element.0;
+            let confirmed_edit = |frame| {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    if ws::owned_visible_frame(pid, changed) == Some(frame)
+                        && ax::geometry(element).map(|(p, s)| NSRect::new(p, s)) == Some(frame)
+                    {
+                        return true;
+                    }
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    pump(0.01);
+                }
+            };
+            if !ax::set_frame(element, original)
+                || !confirmed_edit(original)
+                || manager.start_scene_undo().is_ok()
+                || ax::geometry(element).map(|(p, s)| NSRect::new(p, s)) != Some(original)
+            {
+                return Err(
+                    "Deshacer no respetó un desplazamiento posterior de la ventana.".into(),
+                );
+            }
+            if !ax::set_frame(element, target) || !confirmed_edit(target) {
+                return Err("No se pudo reponer la ventana fixture.".into());
+            }
+            let (_, mut inverse) = manager
+                .start_scene_undo()
+                .map_err(|e| format!("Preparación de deshacer: {e}"))?
+                .ok_or("No se conservó la organización previa.")?;
+            finish_scene_fixture(manager, defaults, &mut inverse)
+                .map_err(|e| format!("Confirmación de deshacer: {e}"))?;
+            for (id, frame) in before_scene {
+                if ws::owned_visible_frame(pid, id) != Some(frame)
+                    || ax::geometry(manager.windows[&id].element.0).map(|(p, s)| NSRect::new(p, s))
+                        != Some(frame)
+                {
+                    return Err("Deshacer no recuperó el marco de la ventana.".into());
+                }
+            }
+            let review = manager
+                .review_scene(defaults, &scene.displays)
+                .map_err(|e| format!("Revisión después de deshacer: {e}"))?;
+            apply_scene_fixture(manager, defaults, &review, &choices)
+                .map_err(|e| format!("Aplicación después de deshacer: {e}"))?;
+            println!(
+                "PASS: Deshacer rechazó una edición posterior y restituyó tres marcos confirmados sin abrir ni cerrar apps."
+            );
             for (id, key, frame) in expected {
                 let w = &manager.windows[&id];
                 let (p, s) = ax::geometry(w.element.0).ok_or("Sin marco final")?;
@@ -496,6 +568,8 @@ fn check_scene_displays(
                 if workspace_at_frame(space, actual, &areas) != Some(key)
                     || actual != frame
                     || key != initial
+                    || ws::owned_visible_frame(pid, id) != Some(frame)
+                    || ax::flag(w.element.0, "AXMinimized")
                 {
                     return Err(format!(
                         "La escena no recuperó monitor, Space y marco de {id}"
@@ -503,45 +577,23 @@ fn check_scene_displays(
                 }
             }
             println!(
-                "PASS: guardado y carga de cinco ventanas en dos monitores físicos ({first:?}, {second:?}); identidad de los escritorios y restauración exacta tras cruzar una ventana de monitor."
+                "PASS: tres ventanas guardadas y restauradas en la principal {first:?}; dos ventanas de la misma app mantuvieron marco, visibilidad y escritorio en la secundaria {second:?}."
             );
-            println!(
-                "PASS: una escena antigua ignora el aviso de permisos del segundo monitor sin perder ventanas ni alterar marcos."
-            );
-            let first_only = scene
-                .displays
-                .iter()
-                .find(|d| d.uuid != second_uuid)
-                .ok_or("Falta la primera pantalla guardada")?;
-            let review = manager.review_scene(defaults, std::slice::from_ref(first_only))?;
-            let choices = crate::ui::diagnostics::quick_choices(&review, None);
-            if review.extra_count(&choices) != 0 {
-                return Err(
-                    "La vista previa incluyó ventanas de una pantalla no participante".into(),
-                );
-            }
-            apply_scene_fixture(manager, defaults, &review, &choices)?;
-            for id in &ids[3..] {
-                if ax::flag(manager.windows[id].element.0, "AXMinimized") {
-                    return Err("Se minimizó una ventana de una pantalla no participante".into());
-                }
-            }
-            println!("PASS: aplicar una sola pantalla no retira ventanas de la otra.");
-            let disabled = format!("tile.off.{}", second.1);
+            let disabled = format!("tile.off.{}", first.1);
             save(defaults, &disabled, 1);
             let captured = manager.capture_scene(defaults)?;
             let floating = captured
                 .displays
                 .iter()
-                .find(|d| d.uuid == second_uuid)
-                .ok_or("Se perdió el monitor visible sin mosaico.")?;
+                .find(|d| d.uuid == uuid)
+                .ok_or("Se perdió la principal sin mosaico.")?;
             let g = floating
                 .geometry
                 .as_ref()
                 .ok_or("Sin geometría del monitor sin mosaico.")?;
-            if g.tiled != 0 || g.frames.len() != 2 || !g.groups.is_empty() {
+            if g.tiled != 0 || g.frames.len() != 3 || !g.groups.is_empty() {
                 return Err(
-                    "El monitor sin mosaico no se guardó como dos ventanas flotantes.".into(),
+                    "La principal sin mosaico no se guardó como tres ventanas flotantes.".into(),
                 );
             }
             let id = crate::scene_library::save(
@@ -551,7 +603,7 @@ fn check_scene_displays(
             )?;
             let entry = crate::scene_library::entry(defaults, &id)
                 .ok_or("No se leyó el monitor flotante.")?;
-            for &id in &ids[3..] {
+            for &id in &ids[..3] {
                 let w = &manager.windows[&id];
                 let (p, s) = ax::geometry(w.element.0).ok_or("Sin marco flotante")?;
                 if !ax::set_frame(w.element.0, rect(p.x + 12., p.y + 13., s.width, s.height)) {
@@ -565,7 +617,7 @@ fn check_scene_displays(
             if recovered
                 .displays
                 .iter()
-                .find(|d| d.uuid == second_uuid)
+                .find(|d| d.uuid == uuid)
                 .and_then(|d| d.geometry.as_ref())
                 != Some(g)
                 || pref(defaults, &disabled) != 1
@@ -758,6 +810,74 @@ fn check_shared_app_tabs(
         }
     }
     println!("PASS: foco AX por ventana y selección independiente en dos grupos del mismo PID.");
+    Ok(())
+}
+
+fn check_template_undo(
+    manager: &mut Manager,
+    key: Workspace,
+    area: NSRect,
+    ids: &[u32],
+) -> Result<(), String> {
+    let key_name = NSString::from_str(&format!("amspace.undo-fixture.{}", std::process::id()));
+    let prefs: Retained<AnyObject> = unsafe {
+        let alloc: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+        msg_send![alloc,initWithSuiteName:&*key_name]
+    };
+    let defaults = Retained::as_ptr(&prefs) as Obj;
+    let result: Result<(), String> = (|| {
+        save(defaults, "tile.enabled", 1);
+        let context = PickerContext {
+            workspace: key,
+            area,
+            desktop: manager.desktops[&key].clone(),
+        };
+        for group in [false, true] {
+            if group {
+                let proposed = context
+                    .desktop
+                    .proposed_drop(ids[1], DropIntent::Group(ids[0]), area, 10.)
+                    .ok_or("Sin agrupación para el fixture")?;
+                manager.commit_tab_model(key, ids[1], proposed);
+            } else if !manager.apply_template(defaults, &context, Layout::ThreeBands) {
+                return Err("No se aplicó la plantilla del fixture.".into());
+            }
+            manager.queue_direct(key, ids[0]);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while manager.drain_direct() {
+                pump(0.005);
+            }
+            loop {
+                let visible = ids
+                    .iter()
+                    .filter_map(|id| Some(((manager.windows[id].pid, *id), ws::bounds(*id)?)))
+                    .collect();
+                manager.verify_placements(&[(key, area)], &visible, false, &mut HashMap::new());
+                if manager.verifications.is_empty() {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err("Colocación del fixture sin confirmar.".into());
+                }
+                pump(0.02);
+            }
+            manager.undo_model(defaults)?;
+            if manager.desktops.get(&key) != Some(&context.desktop)
+                || pref_or(defaults, &layout_key(key), -1) != -1
+                || manager.undo_model(defaults).is_ok()
+            {
+                return Err("Deshacer perdió la distribución anterior, retuvo la preferencia explícita o se repitió.".into());
+            }
+        }
+        Ok(())
+    })();
+    unsafe {
+        let _: () = msg_send![&prefs,removePersistentDomainForName:&*key_name];
+    }
+    result?;
+    println!(
+        "PASS: deshacer plantilla y agrupación tras confirmar tres ventanas externas; preferencia heredada preservada y sin segundo deshacer."
+    );
     Ok(())
 }
 
@@ -1092,13 +1212,21 @@ pub fn check(mode: &str) -> Result<(), String> {
     if scenes_only {
         manager.restrict_scene_fixture();
         manager.desktops.insert(space, desktop);
+        check_template_undo(&mut manager, space, area, &ids[..3])?;
         if two_displays {
-            check_scene_displays(&mut manager, pid, &ids, space)?;
-            // The two-display phase already exercised the extra fixture windows.
-            // Keep the single-display phase isolated to its original three.
-            for id in &ids[3..] {
-                manager.forget_window(*id);
+            // This phase finishes with all primary windows floating. Never
+            // carry that model into the separate legacy tiled-layout scenario.
+            let mut probe = Manager::default();
+            probe.restrict_scene_fixture();
+            let local = admit_launched_fixture(&mut probe, pid, area);
+            if local.len() != 3 || !ids[..3].iter().all(|id| local.contains(id)) {
+                return Err("Inventario de prueba inicial inesperado.".into());
             }
+            probe.floating.clear();
+            probe
+                .desktops
+                .insert(space, manager.desktops[&space].clone());
+            check_scene_displays(&mut probe, pid, &ids, space)?;
         }
         return crate::ui::diagnostics::check_scene_fixture(manager, &ids[..3], pid, area, |id| {
             send(&format!("restore-scene:{id}"), &mut input, &mut output)

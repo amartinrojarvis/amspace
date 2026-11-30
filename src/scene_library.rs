@@ -13,11 +13,58 @@ fn key() -> &'static NSString {
     ns_string!("tile.scenes.v1")
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Profile {
+    Laptop,
+    Station,
+}
+impl Profile {
+    pub(crate) fn for_count(screens: usize) -> Option<Self> {
+        match screens {
+            0 => None,
+            1 => Some(Self::Laptop),
+            _ => Some(Self::Station),
+        }
+    }
+    pub(crate) fn current() -> Option<Self> {
+        // CoreGraphics is safe from a metadata-only reader without launching
+        // NSApplication (e.g. validating a shortcut in a separate process).
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGGetActiveDisplayList(max: u32, list: *mut u32, count: *mut u32) -> i32;
+        }
+        let mut count = 0;
+        if unsafe { CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut count) } != 0 {
+            return None;
+        }
+        Self::for_count(count as usize)
+    }
+    pub(crate) fn label(self) -> &'static str {
+        crate::i18n::tr(match self {
+            Self::Laptop => "Portátil",
+            Self::Station => "Estación",
+        })
+    }
+    fn key(self) -> &'static NSString {
+        match self {
+            Self::Laptop => ns_string!("main.laptop"),
+            Self::Station => ns_string!("main.station"),
+        }
+    }
+    fn other(self) -> Self {
+        match self {
+            Self::Laptop => Self::Station,
+            Self::Station => Self::Laptop,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Entry {
     pub id: String,
     pub name: String,
     pub displays: Vec<SceneDisplay>,
+    pub profile: Option<Profile>,
 }
 
 fn valid_text(value: &str, limit: usize) -> bool {
@@ -290,13 +337,26 @@ fn remove_system_slots(display: &mut SceneDisplay) -> Option<()> {
     Some(())
 }
 
-fn parse_entry(dict: Obj, key: Obj, id: String) -> Option<Entry> {
+fn parse_entry(dict: Obj, key: Obj, id: String, current: Option<Profile>) -> Option<Entry> {
     let obj: Obj = unsafe { msg_send![dict, objectForKey:key] };
     if !valid_text(&id, 80) || !is_dict(obj) {
         return None;
     }
     let name = string(property(obj, ns_string!("name")))?;
-    let mut displays = array(property(obj, ns_string!("displays")), 32, parse_display)?;
+    // Prefer the matching variant. Keep historical captures as fallback until
+    // explicitly replaced on that configuration. Never mix slots from two profiles.
+    let variant = |p: Profile| {
+        let data = property(obj, p.key());
+        (!data.is_null()).then_some((data, Some(p)))
+    };
+    let (data, profile) = current
+        .and_then(variant)
+        .or_else(|| {
+            let legacy = property(obj, ns_string!("displays"));
+            (!legacy.is_null()).then_some((legacy, None))
+        })
+        .or_else(|| current.and_then(|p| variant(p.other())))?;
+    let mut displays = array(data, if profile.is_some() { 1 } else { 32 }, parse_display)?;
     if !valid_text(&name, 240) || !valid(&displays) {
         return None;
     }
@@ -310,7 +370,12 @@ fn parse_entry(dict: Obj, key: Obj, id: String) -> Option<Entry> {
     for display in &mut displays {
         remove_system_slots(display)?;
     }
-    (!displays.is_empty()).then_some(Entry { id, name, displays })
+    (!displays.is_empty()).then_some(Entry {
+        id,
+        name,
+        displays,
+        profile,
+    })
 }
 
 pub(crate) fn entry(defaults: Obj, id: &str) -> Option<Entry> {
@@ -319,7 +384,12 @@ pub(crate) fn entry(defaults: Obj, id: &str) -> Option<Entry> {
         return None;
     }
     let key = NSString::from_str(id);
-    parse_entry(dict, Retained::as_ptr(&key) as Obj, id.to_owned())
+    parse_entry(
+        dict,
+        Retained::as_ptr(&key) as Obj,
+        id.to_owned(),
+        Profile::current(),
+    )
 }
 
 pub(crate) fn entries(defaults: Obj) -> Vec<Entry> {
@@ -330,10 +400,11 @@ pub(crate) fn entries(defaults: Obj) -> Vec<Entry> {
         }
         let keys: Obj = msg_send![dict, allKeys];
         let count: usize = msg_send![keys, count];
+        let profile = Profile::current();
         let mut entries: Vec<_> = (0..count.min(LIMIT))
             .filter_map(|i| {
                 let key: Obj = msg_send![keys, objectAtIndex:i];
-                parse_entry(dict, key, string(key)?)
+                parse_entry(dict, key, string(key)?, profile)
             })
             .collect();
         entries.sort_by_cached_key(|item| item.name.to_lowercase());
@@ -357,6 +428,50 @@ pub(crate) fn save(
     name: &str,
     displays: &[SceneDisplay],
 ) -> Result<String, &'static str> {
+    let profile = Profile::current().ok_or(tr("No se puede guardar esta escena."))?;
+    save_profile(defaults, name, displays, profile)
+}
+pub(crate) fn save_profile(
+    defaults: Obj,
+    name: &str,
+    displays: &[SceneDisplay],
+    profile: Profile,
+) -> Result<String, &'static str> {
+    if displays.len() != 1 || Profile::current() != Some(profile) {
+        return Err(tr("No se puede guardar esta escena."));
+    }
+    store(defaults, name, displays, Some(profile), None)
+}
+
+/// Produces the pre-profile record for the explicit compatibility diagnostic.
+pub(crate) fn save_legacy_fixture(
+    defaults: Obj,
+    name: &str,
+    displays: &[SceneDisplay],
+) -> Result<String, &'static str> {
+    store(defaults, name, displays, None, None)
+}
+
+pub(crate) fn save_variant(
+    defaults: Obj,
+    id: &str,
+    name: &str,
+    displays: &[SceneDisplay],
+    profile: Profile,
+) -> Result<(), &'static str> {
+    if displays.len() != 1 || Profile::current() != Some(profile) {
+        return Err(tr("No se puede guardar esta escena."));
+    }
+    store(defaults, name, displays, Some(profile), Some(id)).map(drop)
+}
+
+fn store(
+    defaults: Obj,
+    name: &str,
+    displays: &[SceneDisplay],
+    profile: Option<Profile>,
+    existing: Option<&str>,
+) -> Result<String, &'static str> {
     let name = name.trim();
     if !valid_text(name, 240) || name.chars().count() > 60 {
         return Err(tr("Escribe un nombre de entre 1 y 60 caracteres."));
@@ -364,18 +479,23 @@ pub(crate) fn save(
     if !valid(displays) {
         return Err(tr("No se puede guardar esta escena."));
     }
-    let normalized = name.to_lowercase();
-    if entries(defaults)
-        .iter()
-        .any(|item| item.name.to_lowercase() == normalized)
-    {
-        return Err(tr("Ya existe una escena con ese nombre."));
-    }
     unsafe {
         let library = mutable_library(defaults);
         let count: usize = msg_send![&library, count];
-        if count >= LIMIT {
+        if existing.is_none() && count >= LIMIT {
             return Err(tr("La biblioteca admite hasta 64 escenas."));
+        }
+        if existing.is_none() {
+            let normalized = name.to_lowercase();
+            let values: Obj = msg_send![&library, allValues];
+            if (0..count).any(|i| {
+                let value: Obj = msg_send![values,objectAtIndex:i];
+                is_dict(value)
+                    && string(property(value, ns_string!("name")))
+                        .is_some_and(|old| old.to_lowercase() == normalized)
+            }) {
+                return Err(tr("Ya existe una escena con ese nombre."));
+            }
         }
         let screens: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
         for d in displays {
@@ -400,14 +520,25 @@ pub(crate) fn save(
             }
             let _: () = msg_send![&screens, addObject:&*record];
         }
-        let entry: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), new];
-        let _: () = msg_send![&entry, setObject:&*screens, forKey:ns_string!("displays")];
+        let (entry, id) = if let Some(id) = existing {
+            let id = NSString::from_str(id);
+            let old = property(Retained::as_ptr(&library) as Obj, &id);
+            if !is_dict(old) || string(property(old, ns_string!("name"))).as_deref() != Some(name) {
+                return Err(tr("No se puede guardar esta escena."));
+            }
+            (msg_send![old, mutableCopy], id)
+        } else {
+            let uuid: Obj = msg_send![class!(NSUUID), UUID];
+            let id: Retained<NSString> = msg_send![uuid, UUIDString];
+            let entry: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), new];
+            (entry, id)
+        };
+        let field = profile.map_or(ns_string!("displays"), Profile::key);
+        let _: () = msg_send![&entry, setObject:&*screens, forKey:field];
         let _: () =
             msg_send![&entry, setObject:&*NSString::from_str(name), forKey:ns_string!("name")];
-        let uuid: Obj = msg_send![class!(NSUUID), UUID];
-        let id: Obj = msg_send![uuid, UUIDString];
-        let result = string(id).ok_or(tr("No se puede guardar esta escena."))?;
-        let _: () = msg_send![&library, setObject:&*entry, forKey:id];
+        let result = id.to_string();
+        let _: () = msg_send![&library, setObject:&*entry, forKey:&*id];
         let _: () = msg_send![defaults, setObject:&*library, forKey:key()];
         Ok(result)
     }
@@ -458,6 +589,37 @@ mod tests {
             assert_eq!(display.bundles, displays[0].bundles);
             assert!(display.geometry.is_none());
             assert!(display.desktop_uuid.is_none());
+            let current = Profile::current().unwrap();
+            let mut alternative = displays[0].clone();
+            alternative.bundles = vec!["app.other".into(); 2];
+            // Simulate disconnect/reconnect without changing the tester's physical setup.
+            assert_eq!(
+                store(
+                    prefs,
+                    "Trabajo",
+                    std::slice::from_ref(&alternative),
+                    Some(current.other()),
+                    Some(&id)
+                )
+                .unwrap(),
+                id
+            );
+            assert_eq!(
+                super::entry(prefs, &id).unwrap().displays[0].bundles,
+                displays[0].bundles
+            );
+            let key_id = NSString::from_str(&id);
+            let dict: Obj = msg_send![prefs,dictionaryForKey:key()];
+            let other = parse_entry(
+                dict,
+                Retained::as_ptr(&key_id) as Obj,
+                id.clone(),
+                Some(current.other()),
+            )
+            .unwrap();
+            assert_eq!(other.profile, Some(current.other()));
+            assert_eq!(other.displays[0].bundles, alternative.bundles);
+            assert!(save_variant(prefs, &id, "Trabajo", &displays, current.other()).is_err());
             let mut mixed = displays[0].clone();
             mixed.bundles.resize(4, "app.notes".into());
             let geometry = SceneGeometry {

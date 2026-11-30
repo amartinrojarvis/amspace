@@ -556,6 +556,28 @@ unsafe fn notice_screen() -> Obj {
     }
 }
 
+unsafe fn announce_notice(message: &str, kind: NoticeKind) {
+    unsafe extern "C" {
+        static NSAccessibilityAnnouncementRequestedNotification: Obj;
+        static NSAccessibilityAnnouncementKey: Obj;
+        static NSAccessibilityPriorityKey: Obj;
+        fn NSAccessibilityPostNotificationWithUserInfo(element: Obj, name: Obj, info: Obj);
+    }
+    unsafe {
+        let info: Obj = msg_send![class!(NSMutableDictionary),dictionaryWithCapacity:2usize];
+        let priority: Obj = msg_send![class!(NSNumber),numberWithInteger:if kind == NoticeKind::Error {90isize} else {10isize}];
+        let text = NSString::from_str(&format!("{}: {message}", kind.title()));
+        let _: () = msg_send![info,setObject:&*text,forKey:NSAccessibilityAnnouncementKey];
+        let _: () = msg_send![info,setObject:priority,forKey:NSAccessibilityPriorityKey];
+        let app: Obj = msg_send![class!(NSApplication), sharedApplication];
+        NSAccessibilityPostNotificationWithUserInfo(
+            app,
+            NSAccessibilityAnnouncementRequestedNotification,
+            info,
+        );
+    }
+}
+
 /// A reusable AppKit popover with its own pointer gestures. Never becomes key.
 pub struct Notice {
     window: Retained<AnyObject>,
@@ -652,7 +674,8 @@ impl Notice {
             }
             let first = self.kind.is_none();
             let previous: NSRect = msg_send![&self.window, frame];
-            if self.kind != Some(kind) {
+            let kind_changed = self.kind != Some(kind);
+            if kind_changed {
                 self.kind = Some(kind);
                 text(self.title, kind.title());
                 let symbol = NSString::from_str(kind.symbol());
@@ -663,6 +686,15 @@ impl Notice {
                 ];
                 let _: () = msg_send![self.icon, setImage:image.as_deref()];
                 let _: () = msg_send![self.icon, setContentTintColor:kind.tint()];
+            }
+            let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let reads: bool = msg_send![workspace, isVoiceOverEnabled];
+            if reads {
+                let previous_text: Retained<NSString> = msg_send![self.label, stringValue];
+                let visible: bool = msg_send![&self.window, isVisible];
+                if !visible || kind_changed || previous_text.to_string() != message {
+                    announce_notice(message, kind);
+                }
             }
             text(self.label, message);
             if first || width != previous.size.width {

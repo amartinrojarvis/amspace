@@ -89,7 +89,7 @@ To generate the guided installer from that bundle: `./scripts/dmg.sh`. It produc
 
 The running application is Rust + AppKit/Core Animation. `scripts/icon.swift` and `scripts/dmg-background.swift` are development tools to draw the icon and the installer background; they are not part of the executable. The packaging downloads Sparkle 2.10.1 from its official repository and verifies a pinned SHA-256 before integrating it. The direct Rust dependencies are `objc2`, `objc2-foundation`, `block2` and `libc`; the versions are pinned in Cargo.lock.
 
-To regenerate the icons: `./scripts/make-icon.sh`. To sign with your certificate, define `SIGNING_IDENTITY` when running the packager. The notarized distribution additionally requires setting up the hardened runtime, signing with Developer ID and submitting the package to the notarization service; this script does not perform those steps.
+To regenerate the icons: `./scripts/make-icon.sh`. Local builds use ad hoc signing by default. For Developer ID signing and notarization, see [Apple signing](docs/UPDATES.md#firma-de-apple).
 
 ## Usage and behavior
 
@@ -119,6 +119,16 @@ In **Settings → Tiling → Default layouts**, choose one of the eight built-in
 
 **Animate placements** (`tile.animate`) controls decorative transitions. It does not add a second animation on resize release. macOS **Reduce Motion** does not overwrite your saved preference. **Border on re-selecting the desktop** (`flash`) independently controls the red confirmation when choosing the active desktop again.
 
+**Liquid motion**, under the placement controls, adds a brief elastic corner accent after a placement is confirmed. It defaults to off. It never warps document contents or issues extra size writes to other apps. Disabling **Animate placements** or enabling macOS **Reduce Motion** cancels it.
+
+If a window won't tile, select it in its app and open **Settings → Tiling → Inspect window…**. The sheet explains permissions, app exceptions, floating state, size limits or pending discovery. It never applies a remedy by default and rejects it if the active window changes.
+
+The picker uses application icons without capturing documents. Scene cards summarize primary-display windows and groups; keyboard selection supports Increase Contrast. Notices request VoiceOver announcements without taking focus.
+
+**Work Scenes → Save current variant** updates the selected scene for one display (Laptop) or multiple displays (Station). Both variants share a name and a shortcut. Only the visible desktop of the **macOS main display** is captured and restored, regardless of pointer position. A single modern variant adapts to the current main display. Legacy scenes require a matching display; otherwise explicitly save a variant. Connecting a display never applies a scene. The confirmation counts windows to reuse, open or minimize; no documents are closed.
+
+**Settings → Shortcuts → Undo layout change** restores the last template, grouping or scene placement of this session. Its global shortcut is optional and configurable. Undo never closes apps opened during a scene load. If the desktop, windows or their positions have changed, it can decline rather than overwrite your work.
+
 ### Tabs and helpers
 
 - **Right-click or Control-click on a tab:** **Place in…** chooses its independent position; you can also detach from the group, make floating, move to another group of the same desktop and screen, or close the window. Closing respects the applications' save confirmations; it does not force their termination.
@@ -135,7 +145,7 @@ Grouping keeps the configurable limit of **5 tabs** by default (2–20), the out
 - When idle, there is no window polling with automatic focus and tiling disabled. Automatic update checking is optional, initially disabled, and scheduled once a day.
 - Spaces is queried when switching desktop, application or screen and when opening settings. With Tiling active there is additionally periodic reconciliation to recover missing notifications.
 - The border identifies the window by its WindowServer ID. The movement is applied directly from the compositor notification, without redrawing nor waiting for Accessibility. The size updates on the next main-thread turn, with no artificial delay; there is no permanent animation loop.
-- The optional focus uses a tolerant timer every 80 ms. It only performs AX and WindowServer hit-testing after the cursor stops, once per position; it does not continuously scan all windows.
+- Pointer focus wakes on mouse movement or release and checks for a pause using a tolerant 80 ms timer. It parks the timer after focus is confirmed or its attempts at that position are exhausted. If macOS denies event monitors, timed checking remains available.
 - "Show desktop", including the active corner, suspends tiling, focus and border. New windows remain floating on return; previous tiles keep their layout per screen/desktop. On recent macOS the WindowManager presentation is detected from the compositor metadata, with an exit check only while active.
 - Open menus keep keyboard tracking even when the cursor leaves their area. Modals, Finder Get Info/Inspector, the Archive Utility and the system service panels (copy progress, Open/Save, Safari View) stay outside the mosaic: they keep their own geometry.
 - The mosaic animation and the confirmation frame add no polling: the frames are produced by the already existing timer and the frame uses two unique, replaceable deferred deliveries with a new click.
@@ -254,11 +264,11 @@ In **Mosaic → Grid and layout…** you can enable snapping to a virtual grid. 
 
 **Save layout** keeps the layout, proportions, structure and grid per desktop. **Restore layout** uses logical positions and requires the same number of windows; it does not distinguish applications.
 
-In **Settings → Tiling → Manage scenes…**, name the arrangement and click **Save current scene**, or press Return. AMSpace saves the real size and position of compatible windows on each visible desktop, including floating windows, along with the layout and the order and active tab of each AMSpace group.
+In **Settings → Tiling → Manage scenes…**, name the arrangement and click **Save current scene**, or press Return. Scenes save the compatible windows on the **macOS primary display’s visible desktop**: actual frames, floating windows, layout and AMSpace group tab order and active tab. Pointer and Settings locations do not determine the primary display.
 
-Choose a scene from the layout picker, click **Load** in the library, or assign a global shortcut. AMSpace asks before applying the arrangement to the desktop currently visible on each saved display. It does not go back to the original desktop or pull windows from hidden Spaces. If you switch desktops or disconnect a display during preparation, load the scene again.
+Choose a scene in the picker, click **Load** in the library, or assign a global shortcut. AMSpace asks before applying it to the desktop currently visible on the primary display. It does not switch to the original desktop.
 
-AMSpace reuses compatible windows, opens missing apps and requests new windows when those apps support it. It minimizes extra windows only on participating desktops without closing documents. If a saved display or window is unavailable, automatic loading does not apply a partial layout; use **Review** to assign windows manually. App-internal tabs and document contents are not captured.
+AMSpace reuses compatible windows on that desktop, prepares missing windows where safe, and minimizes extras only on the primary display without closing documents. It does not take windows from secondary displays to complete a layout. App-internal tabs and document contents are not captured.
 
 Repositioning the windows of a snapped grid keeps their slots and proportions; it swaps or reorders which window occupies each slot. Resizing from an outer corner adjusts the opposite internal division keeping the screen limit, including the case of one left window and two stacked on the right.
 

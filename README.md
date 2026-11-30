@@ -91,7 +91,7 @@ Para generar el instalador guiado desde ese bundle: `./scripts/dmg.sh`. Produce 
 
 La aplicación en ejecución es Rust + AppKit/Core Animation. `scripts/icon.swift` y `scripts/dmg-background.swift` son herramientas de desarrollo para dibujar el icono y el fondo del instalador; no forman parte del ejecutable. El empaquetado descarga Sparkle 2.10.1 desde su repositorio oficial y verifica un SHA-256 fijado antes de integrarlo. Las dependencias directas de Rust son `objc2`, `objc2-foundation`, `block2` y `libc`; las versiones están fijadas en Cargo.lock.
 
-Para regenerar los iconos: `./scripts/make-icon.sh`. Para firmar con tu certificado, define `SIGNING_IDENTITY` al ejecutar el empaquetador. La distribución notarizada requiere además configurar hardened runtime, firmar con Developer ID y enviar el paquete al servicio de notarización; este script no realiza esos pasos.
+Para regenerar los iconos: `./scripts/make-icon.sh`. El empaquetado local usa firma ad hoc por defecto. Para una distribución con Developer ID y notarización, consulta [Firma de Apple](docs/UPDATES.md#firma-de-apple).
 
 ## Uso y comportamiento
 
@@ -121,6 +121,16 @@ En **Ajustes → Mosaico → Distribuciones predeterminadas** puedes elegir una 
 
 **Animar colocaciones** (`tile.animate`) controla las animaciones decorativas. No añade una segunda transición al soltar un borde; **Reducir movimiento** de macOS tampoco modifica la preferencia que has guardado. Si reeliges el escritorio activo, **Borde al reelegir el escritorio** (`flash`) permite apagar la confirmación roja, independiente del mosaico.
 
+**Efecto líquido**, dentro de **Colocación y gestos**, añade un rebote corto en las esquinas al confirmar una colocación. Está apagado inicialmente. No deforma los documentos ni añade escrituras de tamaño en otras apps. Desactivar **Animar colocaciones** o activar **Reducir movimiento** lo cancela.
+
+Si una ventana no entra en el grid, déjala seleccionada en su aplicación y abre **Ajustes → Mosaico → Diagnosticar ventana…**. La hoja distingue falta de permisos, excepción por app, ventana flotante, restricciones de tamaño e inventario pendiente. Ofrece la acción correspondiente sin ejecutarla por defecto. Si cambia la ventana antes de aceptar, no actúa sobre su sustituta.
+
+En el selector, la vista previa de cada plantilla identifica las ventanas por el icono de su aplicación, sin leer el contenido. Las escenas resumen ventanas y grupos en la pantalla principal. Las teclas de tarjeta, flechas, Intro y Esc funcionan sin ratón. Con **Aumentar contraste**, la selección tiene un contorno más grueso; con VoiceOver activo, los avisos anuncian su texto sin robar el foco.
+
+**Escenas de trabajo → Guardar variante actual** actualiza la escena seleccionada para una pantalla (Portátil) o varias (Estación). Las dos variantes comparten nombre y atajo. Solo se captura y restaura el escritorio visible de la **pantalla principal de macOS**, independientemente de dónde esté el puntero. Si solo existe una variante nueva, se ajusta al área útil de la principal. Las escenas antiguas solo se aplican si incluyen esa pantalla; si no, guarda una variante explícita. Conectar un monitor no carga nada. Antes de actuar, el diálogo cuenta las ventanas que se reutilizarán, abrirán o minimizarán; nunca se cierran documentos.
+
+**Ajustes → Atajos → Deshacer organización** recupera la última plantilla, agrupación o colocación de escena de esta sesión. Puedes activar y personalizar su atajo. No es un historial de documentos: no cierra aplicaciones que se hayan abierto durante la carga. Si cambiaron el escritorio, las ventanas o sus posiciones, puede rechazar la operación en lugar de sobrescribir tu trabajo.
+
 ### Pestañas y ayudas
 
 - **Clic derecho o Control-clic en una pestaña:** **Colocar en…** permite elegir su posición independiente; también puedes separar del grupo, hacer flotante, mover a otro grupo del mismo escritorio y pantalla, o cerrar la ventana. El cierre respeta las confirmaciones de guardar de la aplicación; no fuerza su terminación.
@@ -137,7 +147,7 @@ La agrupación conserva el límite configurable de **5 pestañas** por defecto (
 - En reposo normal, sin sondeo de ventanas con foco automático y Mosaico desactivados. La búsqueda automática de versiones, opcional y desactivada inicialmente, se programa una vez al día.
 - Spaces se consulta al cambiar de escritorio, aplicación o pantalla y al abrir ajustes. Con Mosaico activo hay además reconciliación periódica para recuperar notificaciones ausentes.
 - El borde identifica la ventana por su ID de WindowServer. El movimiento se aplica directamente desde la notificación del compositor, sin redibujar ni esperar a Accesibilidad. El tamaño se actualiza en el siguiente turno del hilo principal, sin demora artificial; no hay un bucle de animación permanente.
-- El foco opcional utiliza un temporizador tolerante cada 80 ms. Solo realiza hit-testing AX y de WindowServer después de que el cursor se detenga, una vez por posición; no escanea continuamente todas las ventanas.
+- El foco bajo el cursor despierta al mover o soltar el ratón y comprueba la pausa con un temporizador tolerante de 80 ms. Cuando confirma el foco o agota los intentos para esa posición, aparca el temporizador. Si macOS no permite instalar los monitores de eventos, conserva la comprobación temporizada.
 - «Mostrar escritorio», incluida la esquina activa, suspende tiling, foco y borde. Las ventanas nuevas quedan flotantes al volver; los mosaicos anteriores conservan su distribución por pantalla/escritorio. En macOS reciente se detecta la presentación de WindowManager desde los metadatos del compositor, con comprobación de salida solo mientras está activa.
 - Los menús abiertos conservan el seguimiento de teclado aunque el cursor salga de su área. Modales, ventanas de Obtener información, Inspector y progreso de copia de Finder, la Utilidad de Compresión y los paneles de servicio del sistema (Abrir/Guardar y Vista de Safari) quedan fuera del mosaico: conservan su posición y tamaño y no ocupan una celda.
 - La animación del mosaico y el marco de confirmación no añaden sondeo: los fotogramas los produce el temporizador ya existente y el marco usa dos entregas diferidas únicos, reemplazables con un nuevo clic.
@@ -263,17 +273,17 @@ En **Mosaico → Rejilla y distribución…** puedes activar el ajuste a una rej
 
 **Guardar distribución** conserva plantilla, proporciones, estructura y rejilla por escritorio. **Restaurar distribución** usa posiciones lógicas y requiere el mismo número de ventanas; no distingue aplicaciones.
 
-Para guardar una escena, abre **Ajustes → Mosaico → Gestionar escenas…**, escribe un nombre y pulsa **Guardar escena actual** (o **Intro**). Guarda por monitor la posición y el tamaño reales de las ventanas visibles compatibles, incluidas las flotantes de pantallas donde no esté activo el mosaico. También guarda la rejilla, el orden de las pestañas de cada grupo de AMSpace y cuál queda al frente.
+Para guardar una escena, abre **Ajustes → Mosaico → Gestionar escenas…**, escribe un nombre y pulsa **Guardar escena actual** (o **Intro**). Guarda la posición y el tamaño de las ventanas compatibles del escritorio visible de la **pantalla principal de macOS**, incluidas las flotantes. También guarda la rejilla, el orden de las pestañas de cada grupo de AMSpace y cuál queda al frente. La ubicación del puntero o de Ajustes no cambia la pantalla elegida.
 
 Los avisos de permisos y otros paneles auxiliares de macOS no forman parte de la escena ni se mueven o minimizan al cargarla. Si una versión anterior guardó uno, AMSpace lo ignora sin que tengas que volver a guardar la escena.
 
 Para cargar una escena, pulsa la letra de su tarjeta o haz clic en el selector; también puedes seleccionar **Cargar** en **Gestionar escenas…** o asignarle un atajo global desde **Atajo de escena…**. Siempre se pide confirmación antes de cambiar la distribución.
 
-Al confirmar, AMSpace reutiliza ventanas de la misma aplicación aunque el título o el contenido hayan cambiado. Prioriza la ventana original, luego el título, la pantalla y el marco guardados. Recupera las minimizadas u ocultas y, si faltan varias, solicita nuevas ventanas a la misma instancia cuando la app lo permite. Solo minimiza las sobrantes de las pantallas incluidas, sin cerrar documentos ni agrupar ventanas independientes.
+Al confirmar, AMSpace reutiliza ventanas de la misma aplicación aunque el título o el contenido hayan cambiado. Solo utiliza las de la principal y su escritorio visible; no importa ventanas de la secundaria para completar puestos. Si faltan ventanas, intenta prepararlas sin cambiar de escritorio. Las sobrantes de la principal pueden minimizarse, nunca cerrarse.
 
-La escena se aplica al escritorio normal que esté visible en cada monitor guardado, aunque sea distinto del escritorio donde se creó. No cambia de Space ni trae ventanas de escritorios ocultos. Si cambias de escritorio o desconectas una pantalla durante la preparación, tendrás que volver a cargarla.
+La distribución se aplica en la principal actual, no en el escritorio original. Un cambio de pantalla principal o de escritorio puede invalidar la operación: vuelve a revisar antes de cargar.
 
-Si falta una pantalla o una app no ofrece suficientes ventanas, AMSpace avisa sin aplicar un reparto parcial. Las apps preparadas pueden quedar abiertas. La biblioteca conserva **Revisar** para una asignación manual deliberada. Se guarda el orden y la pestaña activa de los apilamientos de **AMSpace**, no las pestañas internas de las apps, documentos o contenido de las ventanas. Guarda de nuevo las escenas antiguas para registrar marcos exactos, flotantes y grupos.
+Si no se pueden completar los puestos de forma segura, AMSpace avisa. Las apps preparadas pueden quedar abiertas. Se guarda el orden y la pestaña activa de los apilamientos de **AMSpace**, no las pestañas internas de las apps, documentos o contenido de las ventanas.
 
 Recolocar las ventanas de una cuadrícula ajustada conserva sus huecos y proporciones; intercambia o reordena qué ventana ocupa cada hueco. Redimensionar desde una esquina exterior ajusta la división interna opuesta manteniendo el límite de pantalla, incluido el caso de una ventana izquierda y dos apiladas a la derecha.
 

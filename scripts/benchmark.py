@@ -34,7 +34,7 @@ def wakeups(fn, pid):
     data = RUsageV0()
     if fn is None or fn(pid, 0, ctypes.byref(data)) != 0:
         return None
-    return data.started, data.package_idle, data.interrupt, data.user + data.system
+    return data.started, data.package_idle, data.interrupt, data.user + data.system, data.resident
 
 
 def sample(pid):
@@ -47,13 +47,17 @@ def sample(pid):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("pid", type=int)
-parser.add_argument("--seconds", type=int, default=20)
+parser.add_argument("--seconds", type=int, help="20 by default; 28800 with --workday")
+parser.add_argument("--workday", action="store_true", help="long read-only Darwin sample: one native read per minute, no per-second subprocess")
 parser.add_argument("--window-server", type=int, help="WindowServer PID for a bounded gesture session")
 parser.add_argument("--fixture", type=int, action="append", default=[], help="one disposable process PID; repeat if needed")
 parser.add_argument("--gestures", type=int, help="completed gestures in this measurement interval, from fixture evidence")
 args = parser.parse_args()
-if not 1 <= args.seconds <= 300:
-    parser.error("--seconds must be between 1 and 300")
+if args.seconds is None:
+    args.seconds = 28800 if args.workday else 20
+maximum = 86400 if args.workday else 300
+if not 1 <= args.seconds <= maximum:
+    parser.error(f"--seconds must be between 1 and {maximum}")
 group = [args.pid]
 if args.window_server is not None or args.fixture or args.gestures is not None:
     if not args.window_server or not args.fixture or not args.gestures or args.gestures < 1:
@@ -64,12 +68,25 @@ if args.window_server is not None or args.fixture or args.gestures is not None:
 native = wakeup_reader()
 begin = {pid: wakeups(native, pid) for pid in group}
 first = begin[args.pid]
-start_cpu, start_rss = sample(args.pid)
+if args.workday and first is None:
+    parser.exit(1, "Workday measurement requires Darwin process counters.\n")
+if first is not None:
+    start_cpu, start_rss = first[3] / 1e9, first[4] / (1024 ** 2)
+else:
+    start_cpu, start_rss = sample(args.pid)
 start = time.monotonic()
 rss = [start_rss]
-for _ in range(args.seconds):
-    time.sleep(1)
-    end_cpu, memory = sample(args.pid)
+interval = 60 if args.workday else 1
+for offset in range(0, args.seconds, interval):
+    deadline = start + min(args.seconds, offset + interval)
+    time.sleep(max(0, deadline - time.monotonic()))
+    if first is None:
+        end_cpu, memory = sample(args.pid)
+    else:
+        current = wakeups(native, args.pid)
+        if current is None or current[0] != first[0]:
+            parser.exit(1, "Process exited, changed or became unreadable; discard sample.\n")
+        end_cpu, memory = current[3] / 1e9, current[4] / (1024 ** 2)
     rss.append(memory)
 elapsed = time.monotonic() - start
 end = {pid: wakeups(native, pid) for pid in group}
@@ -78,6 +95,8 @@ result = {"pid": args.pid, "seconds": round(elapsed, 2),
     "cpu_seconds": round(end_cpu - start_cpu, 3),
     "cpu_percent_one_core": round(100 * (end_cpu - start_cpu) / elapsed, 3),
     "rss_mib_min": round(min(rss), 2), "rss_mib_max": round(max(rss), 2),
+    "rss_mib_first": round(rss[0], 2), "rss_mib_last": round(rss[-1], 2),
+    "rss_samples": len(rss), "sample_interval_seconds": interval,
     "rss_mib_median": round(statistics.median(rss), 2)}
 if first is not None and last is not None:
     if first[0] != last[0] or last[1] < first[1] or last[2] < first[2]:

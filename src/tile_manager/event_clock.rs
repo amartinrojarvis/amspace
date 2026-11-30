@@ -129,7 +129,11 @@ impl Manager {
         self.events.reduced = reduced;
         if reduced {
             self.animated = Some(false);
+            self.liquid.configure(false);
         }
+    }
+    pub(crate) fn set_liquid_motion(&mut self, enabled: bool) {
+        self.liquid.configure(enabled && !self.events.reduced);
     }
     pub(crate) fn missing_authority(&self) -> bool {
         self.events.authority_missing

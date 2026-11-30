@@ -2,6 +2,22 @@
 use super::*;
 use objc2_foundation::NSSize;
 
+#[test]
+fn reentry_ignores_motion_only_inside_a_proven_unchanged_independent_display() {
+    let left = ((1, 11), rect(-1000., 0., 1000., 800.));
+    let right = ((2, 22), rect(0., 0., 1200., 800.));
+    let inside = rect(-900., 30., 800., 600.);
+    let shared = ((2, 11), right.1);
+    let before = [left];
+    let area =
+        |areas: &[(Workspace, NSRect)], frame| independent_reentry_area(11, frame, areas, &before);
+    assert_eq!(area(&[left, right], inside), Some(left.1));
+    assert_eq!(area(&[left, right], rect(-100., 30., 800., 600.)), None);
+    assert_eq!(area(&[left, shared], inside), None);
+    assert_eq!(area(&[left], inside), None);
+    assert_eq!(area(&[((1, 11), right.1), right], inside), None);
+}
+
 fn geometry(desktop: &Desktop, area: NSRect, case: &str) {
     let frames = desktop.frames(area, 10.);
     assert_eq!(frames.len(), desktop.order.len(), "missing leaves: {case}");

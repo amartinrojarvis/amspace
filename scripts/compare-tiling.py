@@ -31,10 +31,12 @@ def trace_summary(path):
             effects = [r[k] for k in ('preview_ns', 'first_ax_ns', 'native_request_ns') if k in r]
             if effects:
                 r['first_effect_ns'] = min(effects)
-        for start, end in [('origin','received'), ('origin','first_effect'), ('origin','observed'),
+        for start, end in [('origin','received'), ('origin','preview'), ('origin','first_effect'),
+                           ('origin','observed'), ('origin','all_confirmed'),
                            ('received','delivered'), ('received','preview'), ('received','first_ax'),
                            ('received','first_effect'), ('received','observed'), ('received','confirmed'),
-                           ('received','all_confirmed'), ('received','eligible'), ('eligible','first_ax')]:
+                           ('preview','all_confirmed'), ('received','all_confirmed'),
+                           ('received','eligible'), ('eligible','first_ax')]:
             a, b = start + '_ns', end + '_ns'
             values = [(r[b] - r[a]) / 1e6 for r in rows if a in r and b in r and r[b] >= r[a]]
             if values:

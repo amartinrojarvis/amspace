@@ -31,6 +31,8 @@ mod scenes;
 mod tab_delivery;
 #[path = "ui_tiling.rs"]
 mod tiling_delivery;
+#[path = "ui_window_diagnosis.rs"]
+mod window_diagnosis;
 pub(crate) use keyboard::{
     ShortcutOrigin, cancel_layout_picker, focus_changed as keyboard_focus_changed,
     layout_picker_key, queue_shortcut,
@@ -288,6 +290,8 @@ struct App {
     border_retry_pending: bool,
     settle_queued: bool,
     hover_timer: Option<Retained<AnyObject>>,
+    hover_wake: Option<[crate::tile_mouse::Monitor; 2]>,
+    hover_monitor_unavailable: bool,
     last_mouse: NSPoint,
     mouse_since: Instant,
     hover_probe: focus::ProbeBudget,
@@ -568,7 +572,7 @@ const SETTINGS_GENERAL_HEIGHT: f64 = 488.;
 fn settings_tile_height(width: f64) -> f64 {
     let columns = if width >= 560. { 4 } else { 3 };
     let rows = crate::tiling::Layout::ALL.len().div_ceil(columns);
-    1134. + rows.saturating_sub(2) as f64 * 108.
+    1168. + rows.saturating_sub(2) as f64 * 108.
 }
 
 fn settings_window_size(visible: NSSize) -> NSSize {
@@ -832,6 +836,8 @@ impl App {
                 border_space_pause: Default::default(),
                 settle_queued: false,
                 hover_timer: None,
+                hover_wake: None,
+                hover_monitor_unavailable: false,
                 last_mouse: NSPoint::new(-1., -1.),
                 mouse_since: Instant::now(),
                 hover_probe: Default::default(),
@@ -1473,6 +1479,8 @@ impl App {
     }
     fn configure_hover(&mut self) {
         self.ensure_desktop_observer();
+        self.hover_wake = None;
+        self.hover_monitor_unavailable = false;
         unsafe {
             if let Some(t) = self.hover_timer.take() {
                 let _: () = msg_send![&t, invalidate];
@@ -1486,11 +1494,37 @@ impl App {
                 && !self.sleeping
                 && !crate::desktop_mode::active()
             {
-                let timer: Retained<AnyObject> = msg_send![class!(NSTimer), timerWithTimeInterval:0.08f64, target:&*self.target, selector:sel!(hover:), userInfo:ptr::null::<AnyObject>(), repeats:true];
-                let _: () = msg_send![&timer, setTolerance:0.03f64];
-                let run: Obj = msg_send![class!(NSRunLoop), mainRunLoop];
-                add_common_timer(run, &timer);
-                self.hover_timer = Some(timer);
+                self.start_hover_timer();
+            }
+        }
+    }
+    fn start_hover_timer(&mut self) {
+        unsafe {
+            let timer: Retained<AnyObject> = msg_send![class!(NSTimer), timerWithTimeInterval:0.08f64, target:&*self.target, selector:sel!(hover:), userInfo:ptr::null::<AnyObject>(), repeats:true];
+            let _: () = msg_send![&timer, setTolerance:0.03f64];
+            let run: Obj = msg_send![class!(NSRunLoop), mainRunLoop];
+            add_common_timer(run, &timer);
+            self.hover_timer = Some(timer);
+        }
+    }
+    fn park_hover(&mut self) {
+        let target = Retained::as_ptr(&self.target) as Obj;
+        if self.hover_timer.is_none() || self.hover_monitor_unavailable {
+            return;
+        }
+        // During continuous motion the timer bounds work; after dwell there
+        // are no periodic wakeups. Keep the timer if either monitor is absent.
+        let scheduled = std::cell::Cell::new(false);
+        self.hover_wake = crate::tile_mouse::Monitor::hover_wake(move || {
+            if !scheduled.replace(true) {
+                schedule_app_callback(target, sel!(resumeHover:), 0.);
+            }
+        });
+        if self.hover_wake.is_none() {
+            self.hover_monitor_unavailable = true;
+        } else if let Some(timer) = self.hover_timer.take() {
+            unsafe {
+                let _: () = msg_send![&timer, invalidate];
             }
         }
     }
@@ -1528,8 +1562,11 @@ impl App {
             }
             if self.pending_focus.is_some()
                 || self.mouse_since.elapsed() < Duration::from_millis(240)
-                || !self.hover_probe.attempt()
             {
+                return;
+            }
+            if !self.hover_probe.attempt() {
+                self.park_hover();
                 return;
             }
             if !ax::trusted() {
@@ -2056,6 +2093,7 @@ impl App {
             action,
             Action::Float
                 | Action::DetachTab
+                | Action::UndoOrganization
                 | Action::SendSpace(_)
                 | Action::MonitorLeft
                 | Action::MonitorRight
@@ -2090,6 +2128,7 @@ impl App {
                 }
             }
             Action::Layouts => self.toggle_picker(),
+            Action::UndoOrganization => self.undo_organization(),
             Action::Scene(slot) => {
                 let defaults = Retained::as_ptr(&self.defaults) as Obj;
                 if let Some(id) = crate::shortcuts::scene::id(defaults, slot) {
@@ -2478,12 +2517,28 @@ impl App {
                     0,
                     Some(7),
                 ),
+                (
+                    crate::i18n::tr("Atajo para deshacer"),
+                    "tile.undo",
+                    0,
+                    Some(27),
+                ),
             ]
             .into_iter()
             .enumerate()
             {
-                let y = 496. - row as f64 * 43.;
-                if width < 560. {
+                let y = 506. - row as f64 * 39.;
+                if prefix == "tile.undo" {
+                    let check = button(
+                        root,
+                        rect(16., y - 2., width - 296., 30.),
+                        title,
+                        target,
+                        123,
+                    );
+                    let _: () = msg_send![check,setButtonType:3usize];
+                    let _: () = msg_send![check,setState:crate::tile_manager::pref(defaults,"tile.undo.enabled").clamp(0,1)];
+                } else if width < 560. {
                     let title =
                         wrapping_label(root, rect(18., y - 4., width - 300., 36.), title, 13.);
                     let foreground: Obj = msg_send![class!(NSColor), labelColor];
@@ -2553,11 +2608,18 @@ impl App {
             let _: () = msg_send![stay,setState:crate::tile_manager::pref_or(defaults,"shortcuts.stay",1).clamp(0,1)];
             wrapping_label(
                 root,
-                rect(18., 15., width - 36., 32.),
+                rect(18., 8., width - 214., 44.),
                 crate::i18n::tr(
                     "Los escritorios se numeran por pantalla. Flotante y selector requieren Mosaico activo.",
                 ),
                 11.,
+            );
+            button(
+                root,
+                rect(width - 183., 18., 165., 30.),
+                crate::i18n::tr("Deshacer organización"),
+                target,
+                124,
             );
             finish_settings_scroll(Retained::as_ptr(&scroll) as Obj, root);
             self.refresh_shortcut_fields();
@@ -2652,11 +2714,18 @@ impl App {
             card(root, rect(0., height - 64., width, 64.));
             label(
                 root,
-                rect(18., height - 43., width - 90., 24.),
+                rect(18., height - 43., width - 300., 24.),
                 crate::i18n::tr("Activar mosaico"),
                 14.,
                 0.3,
                 false,
+            );
+            button(
+                root,
+                rect(width - 264., height - 47., 188., 30.),
+                crate::i18n::tr("Diagnosticar ventana…"),
+                target,
+                122,
             );
             toggle(
                 root,
@@ -2799,9 +2868,9 @@ impl App {
                 target,
                 57,
             );
-            let tabs_top = gestures_top - 238.;
+            let tabs_top = gestures_top - 272.;
             for (top, height, title) in [
-                (gestures_top, 224., "Colocación y gestos"),
+                (gestures_top, 258., "Colocación y gestos"),
                 (tabs_top, 156., "Pestañas del mosaico"),
             ] {
                 card(root, rect(0., top - height, width, height));
@@ -2825,7 +2894,8 @@ impl App {
             );
             let simple_row = gestures_top - 72.;
             let animation_row = simple_row - 34.;
-            let preview_row = animation_row - 34.;
+            let liquid_row = animation_row - 34.;
+            let preview_row = liquid_row - 34.;
             let live_row = preview_row - 34.;
             let float_drop_row = live_row - 34.;
             let groups_row = tabs_top - 72.;
@@ -2848,6 +2918,27 @@ impl App {
                 63,
                 crate::tile_manager::pref_or(defaults, "tile.animate", 1) != 0,
             );
+            let liquid_title = crate::i18n::tr("Efecto líquido");
+            label(
+                root,
+                rect(32., liquid_row, width - 104., 22.),
+                liquid_title,
+                13.,
+                0.,
+                false,
+            );
+            let liquid = toggle(
+                root,
+                width - 58.,
+                liquid_row,
+                liquid_title,
+                target,
+                121,
+                crate::tile_manager::pref(defaults, "tile.liquid") != 0,
+            );
+            let animated: isize = msg_send![self.animate_switch, state];
+            let _: () = msg_send![liquid, setEnabled:animated != 0];
+            let _: () = msg_send![liquid, setToolTip:&*NSString::from_str(crate::i18n::tr("Solo durante la colocación. Respeta Reducir movimiento."))];
             let float_drop_label = label(
                 root,
                 rect(18., float_drop_row, width - 90., 22.),
@@ -3161,6 +3252,9 @@ impl App {
         }
     }
     fn toggle_picker(&mut self) {
+        self.toggle_picker_for(None);
+    }
+    fn toggle_picker_for(&mut self, workspace: Option<crate::tile_manager::Workspace>) {
         if self.tiling_paused {
             self.show_notice(
                 crate::i18n::tr("Reanuda Mosaico antes de cambiar la plantilla."),
@@ -3196,7 +3290,11 @@ impl App {
         }
         self.pending_focus = None;
         self.tile_manager.refresh_for_picker(defaults);
-        let Some(context) = self.tile_manager.picker_context() else {
+        let context = match workspace {
+            Some(key) => self.tile_manager.picker_context_for(key),
+            None => self.tile_manager.picker_context(),
+        };
+        let Some(context) = context else {
             self.feedback(crate::i18n::tr(
                 "Activa el mosaico en el escritorio de esta pantalla.",
             ));
@@ -4657,9 +4755,29 @@ impl App {
                         "tile.animate",
                         state,
                     );
+                    let parent: Obj = msg_send![sender, superview];
+                    let liquid: Obj = msg_send![parent, viewWithTag:121isize];
+                    let _: () = msg_send![liquid, setEnabled:(state != 0)];
+                    self.sync_liquid_motion();
                     // The next tick re-reads the flag and picks its own cadence.
                     self.tile_manager.invalidate();
                     self.update_tile_timer();
+                }
+                123 => {
+                    let state: isize = msg_send![sender, state];
+                    self.edit_shortcuts(&[("tile.undo.enabled", state)]);
+                    let _: () = msg_send![sender,setState:crate::tile_manager::pref(Retained::as_ptr(&self.defaults) as Obj,"tile.undo.enabled").clamp(0,1)];
+                }
+                124 => self.undo_organization(),
+                122 => self.diagnose_window(),
+                121 => {
+                    let state: isize = msg_send![sender, state];
+                    crate::tile_manager::save(
+                        Retained::as_ptr(&self.defaults) as Obj,
+                        "tile.liquid",
+                        state,
+                    );
+                    self.sync_liquid_motion();
                 }
                 65 => {
                     let state: isize = msg_send![sender, state];
@@ -4836,7 +4954,7 @@ impl App {
                 }
                 57 => self.toggle_picker(),
                 49 => self.show_tile_grid(),
-                130..=136 | 138 | 139 => self.scene_action(tag),
+                130..=139 => self.scene_action(tag),
                 50 => {
                     let state: isize = msg_send![sender, state];
                     crate::tile_manager::save(
@@ -5343,6 +5461,7 @@ pub fn desktop_presentation_changed(mode: crate::desktop_mode::Mode) -> bool {
         a.update_presentation_timer();
         if mode != crate::desktop_mode::Mode::Normal {
             a.suspend_tile_sources();
+            a.hover_wake = None;
             unsafe {
                 if let Some(timer) = a.hover_timer.take() {
                     let _: () = msg_send![&timer, invalidate];
@@ -5784,6 +5903,15 @@ extern "C-unwind" fn tile_tick(target: Obj, selector: Sel, timer: Obj) {
         }
     });
 }
+extern "C-unwind" fn resume_hover(target: Obj, selector: Sel, _: Obj) {
+    with_app_deferred(target, selector, |a| {
+        if a.hover_wake.take().is_some() {
+            a.mouse_since = Instant::now();
+            a.hover_probe.reset();
+            a.start_hover_timer();
+        }
+    });
+}
 extern "C-unwind" fn hover(_: Obj, _: Sel, _: Obj) {
     autoreleasepool(|_| with_app(|a| a.hover()));
 }
@@ -5810,6 +5938,9 @@ extern "C-unwind" fn space_changed(target: Obj, selector: Sel, _: Obj) {
         a.pause_border_for_space();
         a.mouse_since = Instant::now();
         a.hover_probe.reset();
+        if a.hover_wake.take().is_some() {
+            a.start_hover_timer();
+        }
         a.layout_picker = None;
         a.tile_manager.space_changed();
         if a.tile_active {
@@ -6044,6 +6175,7 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(windowWillClose:), scenes::will_close),
                 (sel!(sceneLaunchProgress:), scenes::launch_progress),
                 (sel!(hover:), hover),
+                (sel!(resumeHover:), resume_hover),
                 (sel!(tileTick:), tile_tick),
                 (sel!(tileObserverStep:), tiling_delivery::observer_step),
                 (sel!(tileMouseEvent:), mouse_delivery::drain),
