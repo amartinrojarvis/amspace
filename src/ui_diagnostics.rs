@@ -1520,6 +1520,9 @@ unsafe fn check_full_picker(defaults: Obj) -> Result<(), String> {
                 }
                 pump(0.005);
             }
+            if code != 48 {
+                continue;
+            }
             // AppKit can send this as the document scrolls underneath a
             // stationary pointer. Keyboard focus must keep the visible choice.
             let current: Obj = msg_send![app, keyWindow];
