@@ -1,18 +1,16 @@
-AMSpace 0.10.17 — Estabilidad del mosaico.
+AMSpace 0.10.18 — Escenas en la pantalla principal y ajustes renovados.
 
-- El mosaico vuelve a comprobar las ventanas cuando se recupera la lectura de macOS, incluso si las ventanas visibles no han cambiado.
-- Si un aviso de apertura o cierre llega sin indicar la aplicación, el mosaico vuelve a comprobar las ventanas con reintentos limitados.
-- Cerrar el selector sin aplicar una plantilla reanuda las colocaciones pendientes.
-- Las ventanas verificadas siguen disponibles en los traslados y al volver a un escritorio, aunque su aplicación también publique entradas de Accesibilidad incompletas.
-- Una entrada incompleta del compositor ya no impide organizar las demás ventanas.
+- Guarda y restaura la escena en el escritorio visible de la pantalla principal, con variantes para portátil y estación bajo el mismo atajo. El diálogo anticipa qué ventanas se reutilizarán, abrirán o minimizarán.
+- Deshaz la última organización y consulta por qué una ventana no entra en el mosaico.
+- Efecto líquido opcional para las colocaciones. Respeta Reducir movimiento y no captura el contenido de las ventanas.
+- Ajustes distingue las preferencias del escritorio activo. La página Ventanas permite desplazarse cuando falta altura. El inventario de escenas consulta cada aplicación por turnos sin retener todos sus inventarios de Accesibilidad a la vez.
 
 English
 
-- Tiling checks windows again after macOS inventory recovers, even when the visible windows have not changed.
-- If a window opens or closes and macOS does not name its app, tiling checks again with bounded retries.
-- Closing the picker without applying a layout resumes pending placements.
-- Verified windows remain available for transfers and desktop reentry even when their app publishes incomplete Accessibility entries.
-- An incomplete WindowServer entry no longer prevents other windows from tiling.
+- Save and restore scenes on the visible desktop of the main display, with laptop and station variants sharing one shortcut. The confirmation shows which actions to expect.
+- Undo the last layout change and inspect why a window is not tiling.
+- Optional liquid placement effect respects Reduce Motion and does not capture window contents.
+- Settings separates preferences from the active desktop. The Windows page scrolls on shorter screens. Scenes now inspect one app at a time instead of retaining every app’s Accessibility inventory at once.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

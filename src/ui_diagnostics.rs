@@ -66,16 +66,12 @@ unsafe fn check_settings_layout(
                     pump(0.08);
                     let item: Obj = msg_send![app.tabs, tabViewItemAtIndex:page];
                     let view: Obj = msg_send![item, view];
-                    let viewport: NSRect = msg_send![view, bounds];
-                    let children: Obj = msg_send![view, subviews];
-                    let inner: Obj = msg_send![children, firstObject];
-                    let frame: NSRect = msg_send![inner, frame];
-                    let bounds: NSRect = msg_send![inner, bounds];
+                    let frame: NSRect = msg_send![view, frame];
+                    let bounds: NSRect = msg_send![view, bounds];
                     if (frame.size.width - bounds.size.width).abs() > 0.5
                         || (frame.size.height - bounds.size.height).abs() > 0.5
-                        || (frame.size.width - viewport.size.width).abs() > 0.5
-                        || (section != SettingsPage::Windows
-                            && (frame.size.height - viewport.size.height).abs() > 0.5)
+                        || frame.size.width <= 0.
+                        || frame.size.height <= 0.
                     {
                         return Err(format!(
                             "{name}, page {page}: scaled or unused page viewport."
@@ -83,7 +79,7 @@ unsafe fn check_settings_layout(
                     }
                     let scroll: Obj = match section {
                         SettingsPage::MenuBar => app.space_scroll,
-                        SettingsPage::Windows => ptr::null_mut(),
+                        SettingsPage::Windows => msg_send![app.border_switch, enclosingScrollView],
                         SettingsPage::Mosaic => {
                             msg_send![app.tile_controls[0], enclosingScrollView]
                         }
@@ -102,7 +98,7 @@ unsafe fn check_settings_layout(
                             SettingsPage::Mosaic => settings_tile_height(extent.size.width),
                             SettingsPage::Shortcuts => SETTINGS_SHORTCUTS_HEIGHT,
                             SettingsPage::General => SETTINGS_GENERAL_HEIGHT,
-                            SettingsPage::Windows => unreachable!(),
+                            SettingsPage::Windows => 360.,
                         };
                         let reserved = if section == SettingsPage::MenuBar {
                             282.

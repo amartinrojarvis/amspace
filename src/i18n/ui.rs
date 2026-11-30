@@ -1,6 +1,8 @@
 //! Authored settings, sidebar, menu, tooltip, accessibility and feedback strings.
 pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Preferencias" => "Preferences",
+        "Escritorio activo" => "Active desktop",
         "Atajo para deshacer" => "Undo shortcut",
         "Deshacer organización" => "Undo layout change",
         "Portátil" => "Laptop",

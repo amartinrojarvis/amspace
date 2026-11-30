@@ -418,8 +418,10 @@ pub(crate) unsafe fn card(parent: Obj, frame: NSRect) {
         let _: () = msg_send![&b, setBoxType:4usize]; // NSBoxCustom
         let _: () = msg_send![&b, setTransparent:false];
         let _: () = msg_send![&b, setTitlePosition:0usize];
-        let _: () = msg_send![&b, setBorderWidth:0f64];
-        let _: () = msg_send![&b, setCornerRadius:10f64];
+        let edge: Obj = msg_send![class!(NSColor), separatorColor];
+        let _: () = msg_send![&b, setBorderColor:edge];
+        let _: () = msg_send![&b, setBorderWidth:0.5f64];
+        let _: () = msg_send![&b, setCornerRadius:12f64];
         let c: Obj = msg_send![class!(NSColor), controlBackgroundColor];
         let _: () = msg_send![&b, setFillColor:c];
         let _: () = msg_send![parent, addSubview:&*b];
@@ -1844,14 +1846,30 @@ impl App {
             let side = Retained::as_ptr(&sidebar) as Obj;
             label(
                 side,
-                rect(20., height - 82., 150., 32.),
-                "amspace",
-                23.,
+                rect(20., height - 79., 150., 32.),
+                "AMSpace",
+                22.,
                 0.5,
                 false,
             );
+            label(
+                side,
+                rect(20., height - 108., 150., 18.),
+                crate::i18n::tr("Preferencias"),
+                11.,
+                0.4,
+                true,
+            );
             self.settings_navigation =
-                build_navigation(side, rect(12., height - 328., 160., 228.), target, false);
+                build_navigation(side, rect(12., height - 318., 160., 204.), target, false);
+            label(
+                side,
+                rect(20., 176., 150., 18.),
+                crate::i18n::tr("Escritorio activo"),
+                11.,
+                0.4,
+                true,
+            );
             self.preview = label(
                 side,
                 rect(20., 144., 145., 28.),
@@ -1883,18 +1901,7 @@ impl App {
             let _: () = msg_send![&tabs, setTabViewType:6usize];
             for (section, _, _) in SETTINGS_SECTIONS {
                 let view = alloc_view(class!(NSView), rect(0., 0., content_width, tab_height));
-                let page_height = if section == SettingsPage::Windows {
-                    360.
-                } else {
-                    tab_height
-                };
-                let inner = alloc_view(
-                    class!(NSView),
-                    rect(0., tab_height - page_height, content_width, page_height),
-                );
-                // Frame and bounds match: never shrink text or hit targets.
-                let _: () = msg_send![&view, addSubview:&*inner];
-                let page = Retained::as_ptr(&inner) as Obj;
+                let page = Retained::as_ptr(&view) as Obj;
                 match section {
                     SettingsPage::General => self.build_application_page(page, target),
                     SettingsPage::MenuBar => self.build_space_page(page, target),
@@ -1940,7 +1947,14 @@ impl App {
     unsafe fn build_window_page(&mut self, root: Obj, target: Obj) {
         unsafe {
             let bounds: NSRect = msg_send![root, bounds];
-            let width = bounds.size.width;
+            let scroll = alloc_view(class!(NSScrollView), bounds);
+            let _: () = msg_send![&scroll, setHasVerticalScroller:true];
+            let _: () = msg_send![&scroll, setAutohidesScrollers:true];
+            let _: () = msg_send![&scroll, setDrawsBackground:false];
+            let _: () = msg_send![root, addSubview:&*scroll];
+            let width = bounds.size.width - 16.;
+            let document = alloc_view(class!(NSView), rect(0., 0., width, 360.));
+            let root = Retained::as_ptr(&document) as Obj;
             card(root, rect(0., 180., width, 180.));
             label(
                 root,
@@ -2064,6 +2078,7 @@ impl App {
                 0.,
                 true,
             );
+            finish_settings_scroll(Retained::as_ptr(&scroll) as Obj, root);
         }
     }
     fn shortcut_action(&mut self, action: crate::tile_hotkey::Action) {

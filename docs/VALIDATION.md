@@ -1,4 +1,9 @@
-## En desarrollo — organización y movimiento nativos
+## 0.10.18/build 126 — Ajustes, escenas y motor de mosaico
+
+- Referencia anterior a los cambios de esta pasada: 129.024 combinaciones de traslado, 1.536 combinaciones de grupos, 20.496 entradas de plantilla y 64 sesiones sembradas de 500 operaciones. Se comprobaron además 10.000 notificaciones repetidas sin reiniciar plazos. Son casos del modelo, no gestos físicos.
+- En arm64, el diagnóstico de Ajustes recuperó su panel desde otro Space sin navegar; dos fixtures flotantes (fijo y redimensionable) se trasladaron sin cambiar el marco ni el escritorio del usuario. Se observaron ocho pasos de colocación de tres ventanas y confirmación final por AX y WindowServer. No se cerró AMSpace para forzar pruebas que requieran inyección global de entrada.
+
+### Trabajo de integración anterior a la publicación
 
 - Pruebas sobre una copia de las fuentes sin las modificaciones locales ajenas en `src/tiling.rs`. Suites de preferencias aisladas y ventanas de prueba; no se instaló la candidata ni se modificó el catálogo público.
 - Candidata universal arm64/x86_64: `./scripts/check.sh` pasó formato, Clippy, plist y 331 pruebas (diez ignoradas). `./scripts/e2e.sh` pasó sus 13 diagnósticos sobre el bundle universal en Apple Silicon, en español e inglés, y verificó que el dominio persistente de la aplicación instalada seguía idéntico.

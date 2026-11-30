@@ -566,66 +566,60 @@ impl Manager {
     ) -> Result<Vec<InventoryWindow>, String> {
         // One compositor snapshot proves identity for retained group members
         // and discovers ordinary and floating windows not yet in the model.
-        let mut visible: Vec<_> = ws::transition_windows()
-            .ok_or_else(stale)?
-            .into_iter()
-            .filter(|w| {
-                w.pid > 0
-                    && w.pid != std::process::id() as i32
-                    && (self
-                        .windows
-                        .get(&w.id)
-                        .is_some_and(|known| known.pid == w.pid)
-                        || (!self.scene_fixture_only
-                            && w.onscreen
-                            && matches!(w.layer, 0 | 3)
-                            && w.frame.is_some()))
-            })
-            .map(|w| (w.pid, w.id))
-            .collect();
-        visible.sort_unstable();
-        let mut apps = HashMap::new();
-        let mut elements = HashMap::new();
+        let own_pid = std::process::id() as i32;
+        let mut visible = ws::transition_windows().ok_or_else(stale)?;
+        visible.retain(|w| {
+            w.pid > 0
+                && w.pid != own_pid
+                && !self.inactive_tabs.contains(&w.id)
+                && (self
+                    .windows
+                    .get(&w.id)
+                    .is_some_and(|known| known.pid == w.pid)
+                    || (!self.scene_fixture_only
+                        && w.onscreen
+                        && matches!(w.layer, 0 | 3)
+                        && w.frame.is_some()))
+        });
+        visible.sort_unstable_by_key(|w| (w.pid, w.id));
         let mut windows = Vec::new();
-        for (pid, id) in visible {
-            let Some(app) = apps.entry(pid).or_insert_with(|| bundle(pid)).as_ref() else {
-                continue;
-            };
-            if self.inactive_tabs.contains(&id) {
-                continue;
+        for rows in visible.chunk_by(|a, b| a.pid == b.pid) {
+            let pid = rows[0].pid;
+            let Some(app) = bundle(pid) else { continue };
+            let inventory = std::cell::OnceCell::new();
+            for row in rows {
+                let id = row.id;
+                let Some(element) = self
+                    .windows
+                    .get(&id)
+                    .filter(|w| w.pid == pid)
+                    .map(|w| &w.element)
+                    .or_else(|| {
+                        inventory
+                            .get_or_init(|| ax::window_inventory(pid))
+                            .as_ref()?
+                            .windows
+                            .get(&id)
+                    })
+                else {
+                    continue;
+                };
+                let Some((source, frame)) = scene_live_frame(id, element.0, areas) else {
+                    continue;
+                };
+                if !ax::movable_standard(element.0) {
+                    continue;
+                }
+                windows.push(InventoryWindow {
+                    id,
+                    pid,
+                    application: app.clone(),
+                    source,
+                    frame,
+                    resizable: ax::resizable(element.0),
+                    element: element.clone(),
+                });
             }
-            let Some(element) = self
-                .windows
-                .get(&id)
-                .filter(|w| w.pid == pid)
-                .map(|w| w.element.clone())
-                .or_else(|| {
-                    elements
-                        .entry(pid)
-                        .or_insert_with(|| ax::window_inventory(pid))
-                        .as_ref()?
-                        .windows
-                        .get(&id)
-                        .cloned()
-                })
-            else {
-                continue;
-            };
-            let Some((source, frame)) = scene_live_frame(id, element.0, areas) else {
-                continue;
-            };
-            if !ax::movable_standard(element.0) {
-                continue;
-            }
-            windows.push(InventoryWindow {
-                id,
-                pid,
-                application: app.clone(),
-                source,
-                frame,
-                resizable: ax::resizable(element.0),
-                element,
-            });
         }
         Ok(windows)
     }
