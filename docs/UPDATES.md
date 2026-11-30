@@ -39,6 +39,16 @@ La clave compatible con `generate_keys --account io.github.amartinrojarvis.amspa
 
 Ed25519 autentica el canal de actualización; no sustituye Developer ID ni notarización. Los paquetes actuales están firmados ad hoc: Gatekeeper puede intervenir en la primera descarga y TCC puede requerir eliminar y volver a añadir AMSpace en Accesibilidad tras sustituir el ejecutable. La app no elude estas decisiones. Para una distribución sin esa renovación recurrente se necesita una identidad Developer ID estable y un proceso de notarización.
 
+El canal existente no requiere notarización para seguir funcionando. Para preparar una futura distribución con Developer ID, guarda primero las credenciales de notarización en un perfil del Llavero (`xcrun notarytool store-credentials`) en el Mac autorizado. En ese Mac:
+
+```sh
+export SIGNING_IDENTITY='Developer ID Application: Nombre (TEAMID)'
+./scripts/bundle.sh --universal
+./scripts/prepare-release.py --with-dmg --notary-profile AMSpace
+```
+
+El empaquetador firma de dentro hacia fuera con hardened runtime y sello de tiempo, incluidas las herramientas de [Sparkle](https://sparkle-project.org/documentation/sandboxing/#code-signing). La preparación exige una firma Developer ID Application, espera la aceptación de Apple, grapa el ticket y verifica la app antes de comprimirla. El DMG, si se solicita, también se firma y notariza antes de calcular su firma Ed25519. Un rechazo detiene el proceso. Estos comandos no publican el catálogo ni cambian la URL del canal. La identidad ad hoc y Apple Development no sirven para este flujo.
+
 ## Desarrollo
 
 `fetch-sparkle.sh` fija versión y SHA-256 de la distribución oficial y la guarda en .cache (ignorada por Git). `bundle.sh` integra el framework y sus auxiliares, preserva symlinks, incluye licencias y verifica la firma del bundle. CI empaqueta pero no publica ni dispone de la clave privada.

@@ -3,12 +3,14 @@
 import argparse
 import datetime
 import hashlib
-from pathlib import Path
+import os
 import plistlib
 import re
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
@@ -23,7 +25,25 @@ def run(*args):
     return subprocess.check_output([str(a) for a in args], text=True).strip()
 
 
-def prepare(*, feed_only=False, with_dmg=False):
+def notarize(upload, staple_target, profile):
+    reply = plistlib.loads(subprocess.check_output([
+        "xcrun", "notarytool", "submit", str(upload), "--keychain-profile", profile,
+        "--wait", "--timeout", "30m", "--output-format", "plist",
+    ]))
+    if reply.get("status") != "Accepted":
+        raise SystemExit(f"Notarización no aceptada: {reply.get('status')} ({reply.get('id')}).")
+    run("xcrun", "stapler", "staple", staple_target)
+    run("xcrun", "stapler", "validate", staple_target)
+
+
+def prepare(*, feed_only=False, with_dmg=False, notary_profile=None):
+    identity = os.environ.get("SIGNING_IDENTITY", "")
+    if notary_profile is not None:
+        if feed_only or not identity or identity == "-" or not notary_profile:
+            raise SystemExit("Notarizar requiere SIGNING_IDENTITY y un perfil del Llavero; es incompatible con --feed-only.")
+        # Apple's Developer ID Application leaf extension; a development or
+        # ad-hoc signed bundle must never be submitted or advertised as notarized.
+        run("codesign", "--verify", "-R=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists", APP)
     if feed_only and with_dmg:
         raise SystemExit("--feed-only conserva el paquete publicado; no se combina con --with-dmg.")
     built = plistlib.loads((APP / "Contents/Info.plist").read_bytes())
@@ -38,6 +58,12 @@ def prepare(*, feed_only=False, with_dmg=False):
     key_args = ["--account", ACCOUNT]
     if run(KEY_LOOKUP, *key_args, "-p") != built["SUPublicEDKey"]:
         raise SystemExit("La clave pública del Llavero no coincide con SUPublicEDKey.")
+    if notary_profile:
+        with tempfile.TemporaryDirectory(dir=DIST) as directory:
+            upload = Path(directory) / "submission.zip"
+            run("ditto", "-c", "-k", "--keepParent", APP, upload)
+            notarize(upload, APP, notary_profile)
+        run("spctl", "--assess", "--type", "execute", APP)
     archive = DIST / "AMSpace-universal.zip"
     if feed_only:
         with zipfile.ZipFile(archive) as existing:
@@ -78,6 +104,10 @@ def prepare(*, feed_only=False, with_dmg=False):
     if with_dmg:
         print(run(ROOT / "scripts/dmg.sh"))
         installer = DIST / "AMSpace-installer.dmg"
+        if notary_profile:
+            run("codesign", "--force", "--timestamp", "--sign", identity, installer)
+            run("codesign", "--verify", "-R=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists", installer)
+            notarize(installer, installer, notary_profile)
         installer_signature = run(SIGNER, *key_args, "-p", installer)
         run(SIGNER, *key_args, "--verify", installer, installer_signature)
         detached = DIST / "AMSpace-installer.dmg.ed25519"
@@ -95,5 +125,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--feed-only", action="store_true", help="Regenerar el catálogo firmado conservando el ZIP existente.")
     parser.add_argument("--with-dmg", action="store_true", help="Añadir instalador DMG guiado y firma separada; necesita una sesión de Finder.")
+    parser.add_argument("--notary-profile", metavar="PERFIL", help="Notarizar y grapar antes de firmar con Sparkle. Usa credenciales preexistentes del Llavero.")
     args = parser.parse_args()
-    prepare(feed_only=args.feed_only, with_dmg=args.with_dmg)
+    prepare(feed_only=args.feed_only, with_dmg=args.with_dmg, notary_profile=args.notary_profile)

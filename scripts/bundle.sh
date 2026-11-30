@@ -30,7 +30,22 @@ if [[ ! -f assets/AMSpace.icns ]]; then ./scripts/make-icon.sh; fi
 cp assets/AMSpace.icns "$APP/Contents/Resources/AMSpace.icns"
 mkdir -p "$APP/Contents/Frameworks"
 ditto .cache/sparkle/Sparkle.framework "$APP/Contents/Frameworks/Sparkle.framework"
-codesign --force --deep --sign "${SIGNING_IDENTITY:--}" --identifier io.github.amartinrojarvis.amspace "$APP"
+identity=${SIGNING_IDENTITY:--}
+framework="$APP/Contents/Frameworks/Sparkle.framework"
+if [[ "$identity" != "-" ]]; then
+  # Sign inside out; only Downloader has entitlements to preserve (Sparkle 2.10).
+  sign=(codesign --force --sign "$identity" --options runtime --timestamp)
+  helpers="$framework/Versions/B"
+  "${sign[@]}" "$helpers/XPCServices/Installer.xpc"
+  "${sign[@]}" --preserve-metadata=entitlements "$helpers/XPCServices/Downloader.xpc"
+  "${sign[@]}" "$helpers/Autoupdate"
+  "${sign[@]}" "$helpers/Updater.app"
+  "${sign[@]}" "$framework"
+  "${sign[@]}" --identifier io.github.amartinrojarvis.amspace "$APP"
+else
+  # The pinned upstream framework and its helpers already carry valid signatures.
+  codesign --force --sign - --identifier io.github.amartinrojarvis.amspace "$APP"
+fi
 codesign --verify --deep --strict "$APP"
 if [[ -e dist/AMSpace.app ]]; then mv dist/AMSpace.app "$BUNDLE_STAGE/previous.app"; fi
 mv "$APP" dist/AMSpace.app
