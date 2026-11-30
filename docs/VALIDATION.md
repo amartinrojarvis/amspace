@@ -7,6 +7,7 @@
 - Los 13 escenarios nativos de `scripts/e2e.sh` pasaron en el bundle definitivo: cierre y reentrada, pestañas, foco y apilado, las ocho plantillas, ajuste en vivo, observadores AX, escenas, atajos y avisos en español e inglés. Las preferencias persistentes quedaron idénticas.
 - Las cinco descargas anónimas de [v0.10.6](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.6) coincidieron con los artefactos locales. El DMG firmado se montó en solo lectura: firma ad hoc válida, ejecutable universal exacto, build 114, enlace a Aplicaciones, fondo y guía.
 - La copia inmutable del ZIP en `updates` (`3a45a5565c`) se descargó sin autenticar; coincidieron bytes, tamaño, versión, build y firma Ed25519 del catálogo.
+- El catálogo estable (`bfe60ea102`) devolvió 0.10.6, build 114, desde la URL exacta de Sparkle. Tanto la respuesta sin compresión como la solicitada con las cabeceras de AMSpace 0.10.5 coincidieron con el catálogo firmado y pasaron Ed25519.
 - No se midieron el consumo energético, la latencia física ni una sesión de varias horas. La compilación universal no acredita ejecución en Intel. No se sustituyó la instalación en uso.
 
 ## 0.10.5/build 113 — Carga de escenas de trabajo
