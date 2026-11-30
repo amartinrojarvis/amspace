@@ -328,7 +328,10 @@ fn execute(
                 None
             };
             if changed
-                && !matches!(action, Action::Desktop(_) | Action::Layouts)
+                && !matches!(
+                    action,
+                    Action::Desktop(_) | Action::Layouts | Action::Scene(_)
+                )
                 && !(cycle
                     && anchor.is_some()
                     && prior == anchor.map(|g| (command.epoch, focus, g)))

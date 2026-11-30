@@ -174,6 +174,11 @@ fn probe(key: usize, mods: usize) -> bool {
         }
     }
 }
+
+pub(crate) fn shortcut_available(key: usize, mods: usize) -> bool {
+    let physical = (KEYS[key].1, MODIFIERS[mods].1);
+    !system_shortcuts().is_some_and(|system| system.contains(&physical)) && probe(key, mods)
+}
 /// Only returns candidates successfully reserved and immediately released on this Mac.
 /// Local shortcuts inside other apps cannot be enumerated by macOS.
 pub fn suggestions(excluded: &[(usize, usize)]) -> Option<Vec<(usize, usize)>> {
@@ -206,6 +211,7 @@ pub enum Action {
     PreviousTab,
     NextTab,
     DetachTab,
+    Scene(u8),
 }
 impl Action {
     pub fn id(self) -> u32 {
@@ -219,6 +225,7 @@ impl Action {
             Self::PreviousTab => 60,
             Self::NextTab => 61,
             Self::DetachTab => 62,
+            Self::Scene(slot) => 64 + u32::from(slot),
         }
     }
     pub fn from_id(id: u32) -> Option<Self> {
@@ -232,6 +239,7 @@ impl Action {
             60 => Some(Self::PreviousTab),
             61 => Some(Self::NextTab),
             62 => Some(Self::DetachTab),
+            64..=127 => Some(Self::Scene((id - 64) as u8)),
             _ => None,
         }
     }
@@ -240,7 +248,7 @@ fn action(signature: u32, id: u32, handler: usize) -> Option<Action> {
     if signature != u32::from_be_bytes(*b"AMSt") || id as usize != handler {
         return None;
     }
-    Action::from_id(id & 0x3f)
+    Action::from_id(id & 0x7f)
 }
 const PRESSED: u32 = 5;
 const RELEASED: u32 = 6;
@@ -279,7 +287,7 @@ impl HotKey {
         }
         unsafe {
             let generation = crate::shortcuts::generation();
-            let id = ((generation as u32) << 6) | action.id();
+            let id = ((generation as u32) << 7) | action.id();
             let mut this = Self {
                 key: ptr::null_mut(),
                 handler: ptr::null_mut(),
@@ -371,46 +379,22 @@ extern "C" fn pressed(_: *mut c_void, event: *mut c_void, data: *mut c_void) -> 
     }
     0
 }
-/// Deliver Carbon events only to this diagnostic process. No keyboard events
-/// are posted to macOS and no App is installed to execute the queued command.
-pub(crate) fn check_local_delivery(accepted: impl Fn() -> u64) -> Result<(), String> {
-    unsafe extern "C" {
-        fn CreateEvent(
-            allocator: *const c_void,
-            class: u32,
-            kind: u32,
-            when: f64,
-            flags: u32,
-            out: *mut *mut c_void,
-        ) -> i32;
-        fn GetCurrentEventTime() -> f64;
-        fn SetEventParameter(
-            event: *mut c_void,
-            name: u32,
-            kind: u32,
-            size: u32,
-            data: *const c_void,
-        ) -> i32;
-        fn SendEventToEventTarget(event: *mut c_void, target: *mut c_void) -> i32;
-        fn ReleaseEvent(event: *mut c_void);
+impl HotKey {
+    pub(crate) fn post_local_press(&self) -> Result<(), String> {
+        for kind in [PRESSED, RELEASED] {
+            let status = self.send_local(kind)?;
+            if status != 0 {
+                return Err(format!("Entrega Carbon kind={kind}: estado={status}"));
+            }
+        }
+        Ok(())
     }
-    let system = system_shortcuts();
-    let key = (0..KEYS.len())
-        .rev()
-        .find_map(|n| HotKey::new(n, 10, Action::SendSpace(0), system.as_ref()))
-        .ok_or("No hay una reserva temporal disponible para comprobar Carbon.")?;
-    let id = HotKeyId {
-        signature: u32::from_be_bytes(*b"AMSt"),
-        id: key.registration.id,
-    };
-    let initial = accepted();
-    for (kind, count) in [
-        (PRESSED, 1),
-        (PRESSED, 1),
-        (RELEASED, 1),
-        (PRESSED, 2),
-        (RELEASED, 2),
-    ] {
+
+    fn send_local(&self, kind: u32) -> Result<i32, String> {
+        let id = HotKeyId {
+            signature: u32::from_be_bytes(*b"AMSt"),
+            id: self.registration.id,
+        };
         unsafe {
             let mut event = ptr::null_mut();
             let status = CreateEvent(
@@ -437,12 +421,54 @@ pub(crate) fn check_local_delivery(accepted: impl Fn() -> u64) -> Result<(), Str
                 param
             };
             ReleaseEvent(event);
-            if status != 0 || accepted() != initial + count {
-                return Err(format!(
-                    "Entrega Carbon kind={kind}: estado={status}, órdenes aceptadas={}, esperadas={count}",
-                    accepted() - initial
-                ));
-            }
+            Ok(status)
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn CreateEvent(
+        allocator: *const c_void,
+        class: u32,
+        kind: u32,
+        when: f64,
+        flags: u32,
+        out: *mut *mut c_void,
+    ) -> i32;
+    fn GetCurrentEventTime() -> f64;
+    fn SetEventParameter(
+        event: *mut c_void,
+        name: u32,
+        kind: u32,
+        size: u32,
+        data: *const c_void,
+    ) -> i32;
+    fn SendEventToEventTarget(event: *mut c_void, target: *mut c_void) -> i32;
+    fn ReleaseEvent(event: *mut c_void);
+}
+/// Deliver Carbon events only to this diagnostic process. No keyboard events
+/// are posted to macOS and no App is installed to execute the queued command.
+pub(crate) fn check_local_delivery(accepted: impl Fn() -> u64) -> Result<(), String> {
+    let action = Action::SendSpace(0);
+    let system = system_shortcuts();
+    let key = (0..KEYS.len())
+        .rev()
+        .find_map(|n| HotKey::new(n, 10, action, system.as_ref()))
+        .ok_or("No hay una reserva temporal disponible para comprobar Carbon.")?;
+    let initial = accepted();
+    for (kind, count) in [
+        (PRESSED, 1),
+        (PRESSED, 1),
+        (RELEASED, 1),
+        (PRESSED, 2),
+        (RELEASED, 2),
+    ] {
+        let status = key.send_local(kind)?;
+        if status != 0 || accepted() != initial + count {
+            return Err(format!(
+                "Entrega Carbon kind={kind}: estado={status}, órdenes aceptadas={}, esperadas={count}",
+                accepted() - initial
+            ));
         }
     }
     println!(
@@ -503,7 +529,7 @@ mod tests {
     fn a_held_chord_executes_on_press_only_and_old_registrations_do_not_match() {
         let reg = Registration {
             generation: 2,
-            id: 129,
+            id: 257,
             held: false.into(),
         };
         assert_eq!(
@@ -511,8 +537,8 @@ mod tests {
             [true, false, false, true]
         );
         let sig = u32::from_be_bytes(*b"AMSt");
-        assert_eq!(action(sig, 65, reg.id as usize), None);
-        assert_eq!(action(sig, 129, reg.id as usize), Some(Action::Float));
+        assert_eq!(action(sig, 129, reg.id as usize), None);
+        assert_eq!(action(sig, 257, reg.id as usize), Some(Action::Float));
     }
     #[test]
     fn shortcuts_dispatch_only_to_the_matching_handler() {
@@ -527,5 +553,8 @@ mod tests {
         assert_eq!(action(signature, 61, 61), Some(Action::NextTab));
         assert_eq!(action(signature, 62, 62), Some(Action::DetachTab));
         assert_eq!(action(signature, 60, 61), None);
+        assert_eq!(action(signature, 192, 192), Some(Action::Scene(0)));
+        assert_eq!(action(signature, 255, 255), Some(Action::Scene(63)));
+        assert_eq!(action(signature, 192, 320), None);
     }
 }

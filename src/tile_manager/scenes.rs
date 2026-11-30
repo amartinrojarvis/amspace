@@ -9,6 +9,32 @@ pub(crate) struct SceneDisplay {
     pub name: String,
     pub distribution: String,
     pub bundles: Vec<String>,
+    pub geometry: Option<SceneGeometry>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SceneGeometry {
+    pub area: NSRect,
+    pub frames: Vec<NSRect>,
+    pub titles: Vec<String>,
+    pub tiled: usize,
+    pub groups: Vec<Vec<usize>>,
+}
+
+impl SceneDisplay {
+    fn tiled(&self) -> usize {
+        self.geometry
+            .as_ref()
+            .map_or(self.bundles.len(), |g| g.tiled)
+    }
+
+    fn floating(&self, slot: usize) -> bool {
+        slot >= self.tiled()
+            && self
+                .geometry
+                .as_ref()
+                .is_some_and(|g| !g.groups.iter().any(|group| group.contains(&slot)))
+    }
 }
 
 /// A live match for one ordinal slot; never written to preferences.
@@ -34,15 +60,27 @@ pub(crate) struct SceneCapture {
 pub(crate) struct SceneCandidate {
     pub id: u32,
     pub label: String,
+    pub title: String,
     pub app_name: Option<String>,
     pid: i32,
     source: Workspace,
     element: ax::Owned,
 }
+
+impl SceneCandidate {
+    pub(crate) fn live_identity(&self) -> SceneWindow {
+        SceneWindow {
+            id: self.id,
+            pid: self.pid,
+            element: self.element.clone(),
+        }
+    }
+}
 pub(crate) struct SceneRow {
     pub display: String,
     pub slot: usize,
     pub bundle: String,
+    pub title: Option<String>,
     pub available: bool,
     pub local_candidates: usize,
     pub candidates: Vec<Rc<SceneCandidate>>,
@@ -56,6 +94,16 @@ pub(crate) struct SceneReview {
 impl SceneReview {
     pub(crate) fn same_destinations(&self, other: &Self) -> bool {
         self.destinations == other.destinations
+    }
+
+    pub(crate) fn same_choice(&self, other: &Self, row: usize, id: u32) -> bool {
+        let previous = self.rows[row].candidates.iter().find(|c| c.id == id);
+        let current = other.rows[row].candidates.iter().find(|c| c.id == id);
+        previous.zip(current).is_some_and(|(a, b)| {
+            a.pid == b.pid
+                && a.source == b.source
+                && unsafe { ax::CFEqual(a.element.0, b.element.0) }
+        })
     }
 }
 struct Screen {
@@ -102,23 +150,148 @@ fn stale() -> String {
 }
 fn bundle(pid: i32) -> Option<String> {
     unsafe {
-        let app: Option<Retained<AnyObject>> =
-            msg_send![class!(NSRunningApplication),runningApplicationWithProcessIdentifier:pid];
-        let app = app?;
-        if msg_send![&app, isHidden] {
+        let app: Obj =
+            msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier:pid];
+        if app.is_null() || msg_send![app, isHidden] {
             return None;
         }
-        let id: Option<Retained<NSString>> = msg_send![&app, bundleIdentifier];
-        id.map(|v| v.to_string()).filter(|v| !v.is_empty())
     }
+    crate::tile_rules::application_id(pid)
 }
-fn live_frame(w: &Managed, id: u32, areas: &[(Workspace, NSRect)]) -> Option<NSRect> {
-    if ax::window_id(w.element.0) != Some(id) || ws::ordered_in(id) == Some(false) {
+
+pub(crate) fn scene_title(element: ax::Cf) -> String {
+    ax::attr(element, "AXTitle")
+        .and_then(owned_title)
+        .filter(|s| s.len() <= 1024 && !s.chars().any(char::is_control))
+        .unwrap_or_default()
+}
+
+fn scene_live_frame(
+    id: u32,
+    element: ax::Cf,
+    areas: &[(Workspace, NSRect)],
+) -> Option<(Workspace, NSRect)> {
+    if ax::window_id(element) != Some(id) || ws::ordered_in(id) == Some(false) {
         return None;
     }
-    let (p, s) = ax::geometry(w.element.0)?;
+    let (p, s) = ax::geometry(element)?;
     let frame = NSRect::new(p, s);
-    (workspace_at_frame(spaces::window_space(id)?, frame, areas) == Some(w.space)).then_some(frame)
+    let space = workspace_at_frame(spaces::window_space(id)?, frame, areas)?;
+    Some((space, frame))
+}
+fn live_frame(w: &Managed, id: u32, areas: &[(Workspace, NSRect)]) -> Option<NSRect> {
+    scene_live_frame(id, w.element.0, areas)
+        .and_then(|(space, frame)| (space == w.space).then_some(frame))
+}
+
+pub(super) fn configured_grid(defaults: Obj) -> Grid {
+    (pref(defaults, "tile.grid.enabled") != 0).then(|| {
+        (
+            grid_count(defaults, "tile.grid.columns", 120, 240),
+            grid_count(defaults, "tile.grid.rows", 6, 60),
+        )
+    })
+}
+
+pub(super) type Grid = Option<(u32, u32)>;
+
+pub(super) struct SceneLayout {
+    pub configured: Grid,
+    pub grid: Grid,
+    pub area: NSRect,
+    pub model: Desktop,
+    pub frames: HashMap<u32, NSRect>,
+    pub unchanged_focus: Option<u32>,
+}
+
+fn focused_window() -> Option<u32> {
+    unsafe {
+        let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let app: Obj = msg_send![workspace, frontmostApplication];
+        (!app.is_null())
+            .then(|| msg_send![app, processIdentifier])
+            .and_then(ax::focused_id)
+    }
+}
+
+struct InventoryWindow {
+    id: u32,
+    pid: i32,
+    application: String,
+    source: Workspace,
+    frame: NSRect,
+    element: ax::Owned,
+    resizable: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Placement {
+    id: u32,
+    before: NSRect,
+    after: NSRect,
+    destination: Workspace,
+    floating: bool,
+}
+
+fn translated_frame(frame: NSRect, from: NSRect, to: NSRect) -> NSRect {
+    rect(
+        frame.origin.x - from.origin.x + to.origin.x,
+        frame.origin.y - from.origin.y + to.origin.y,
+        frame.size.width,
+        frame.size.height,
+    )
+}
+
+fn planned_groups(g: &SceneGeometry, slots: &mut [Option<u32>]) -> Vec<crate::tiling::Group> {
+    let mut groups = Vec::with_capacity(g.groups.len());
+    for group in &g.groups {
+        let leaf = *group.iter().find(|&&slot| slot < g.tiled).unwrap();
+        let members: Vec<_> = group.iter().filter_map(|&slot| slots[slot]).collect();
+        let Some(active) = slots[leaf].or_else(|| members.first().copied()) else {
+            continue;
+        };
+        slots[leaf] = Some(active);
+        if members.len() > 1 {
+            groups.push(crate::tiling::Group {
+                active: members.iter().position(|&id| id == active).unwrap(),
+                members,
+            });
+        }
+    }
+    groups
+}
+
+fn restore_placements(
+    writes: &[Placement],
+    chosen: &HashMap<u32, (Rc<SceneCandidate>, Workspace)>,
+) {
+    let visible = spaces::visible_desktops();
+    for p in writes.iter().rev() {
+        let window = &chosen[&p.id].0;
+        if visible.contains(&window.source)
+            && visible.contains(&p.destination)
+            && ax::window_id(window.element.0) == Some(p.id)
+            && spaces::window_space(p.id)
+                .is_some_and(|s| s == window.source.1 || s == p.destination.1)
+            && let Some((point, size)) = ax::geometry(window.element.0)
+        {
+            if size == p.before.size {
+                ax::set_frame_step(window.element.0, NSRect::new(point, size), p.before);
+            } else {
+                ax::set_frame(window.element.0, p.before);
+            }
+        }
+    }
+}
+
+fn placement_error(window: &SceneCandidate) -> String {
+    let name = window.app_name.as_deref().unwrap_or(&window.label);
+    format!(
+        "{name}: {}",
+        tr(
+            "macOS no confirmó la colocación. Se intentó recuperar la posición anterior; revisa las ventanas."
+        )
+    )
 }
 impl Manager {
     pub(crate) fn scene_waiting_for_space(&mut self) -> bool {
@@ -134,6 +307,7 @@ impl Manager {
         if !ax::trusted() {
             return Err(tr("Concede Accesibilidad para usar escenas de trabajo.").into());
         }
+        crate::desktop_mode::refresh();
         let now = Instant::now();
         if self.presentation_blocks_input() || self.waiting_for_space(now) {
             return Err(tr("Espera a que termine el cambio de escritorio.").into());
@@ -153,13 +327,114 @@ impl Manager {
         }
         Ok(())
     }
+
+    pub(crate) fn restrict_scene_fixture(&mut self) {
+        self.scene_fixture_only = true;
+    }
+
+    fn scene_inventory(
+        &self,
+        areas: &[(Workspace, NSRect)],
+        needed: Option<&HashSet<&str>>,
+    ) -> Result<Vec<InventoryWindow>, String> {
+        // One compositor snapshot proves identity for retained group members
+        // and discovers ordinary and floating windows not yet in the model.
+        let mut visible: Vec<_> = ws::transition_windows()
+            .ok_or_else(stale)?
+            .into_iter()
+            .filter(|w| {
+                w.pid > 0
+                    && w.pid != std::process::id() as i32
+                    && (self
+                        .windows
+                        .get(&w.id)
+                        .is_some_and(|known| known.pid == w.pid)
+                        || (!self.scene_fixture_only
+                            && w.onscreen
+                            && matches!(w.layer, 0 | 3)
+                            && w.frame.is_some()))
+            })
+            .map(|w| (w.pid, w.id))
+            .collect();
+        visible.sort_unstable();
+        let mut apps = HashMap::new();
+        let mut elements = HashMap::new();
+        let mut windows = Vec::new();
+        for (pid, id) in visible {
+            let Some(app) = apps.entry(pid).or_insert_with(|| bundle(pid)).as_ref() else {
+                continue;
+            };
+            if needed.is_some_and(|needed| !needed.contains(app.as_str()))
+                || self.inactive_tabs.contains(&id)
+            {
+                continue;
+            }
+            let Some(element) = self
+                .windows
+                .get(&id)
+                .filter(|w| w.pid == pid)
+                .map(|w| w.element.clone())
+                .or_else(|| {
+                    elements
+                        .entry(pid)
+                        .or_insert_with(|| ax::application_windows(pid))
+                        .as_ref()?
+                        .get(&id)
+                        .cloned()
+                })
+            else {
+                continue;
+            };
+            let Some((source, frame)) = scene_live_frame(id, element.0, areas) else {
+                continue;
+            };
+            if !ax::movable_standard(element.0) {
+                continue;
+            }
+            windows.push(InventoryWindow {
+                id,
+                pid,
+                application: app.clone(),
+                source,
+                frame,
+                resizable: ax::resizable(element.0),
+                element,
+            });
+        }
+        Ok(windows)
+    }
+
+    pub(crate) fn capture_scene_group_fixture(
+        &mut self,
+        defaults: Obj,
+        ids: &[u32],
+    ) -> Result<SceneCapture, String> {
+        let key = self.windows[&ids[0]].space;
+        let area = area(key.0).ok_or_else(stale)?;
+        let desktop = self.desktops[&key]
+            .proposed_drop(ids[1], DropIntent::Group(ids[0]), area, 10.)
+            .ok_or_else(stale)?;
+        let frames = desktop.window_frames(area, 10.);
+        for (id, frame) in hidden_tab_frames(&desktop, &frames)
+            .into_iter()
+            .chain(frames)
+        {
+            if !ax::set_frame(self.windows[&id].element.0, frame) {
+                return Err(stale());
+            }
+        }
+        self.desktops.insert(key, desktop);
+        self.capture_scene(defaults)
+    }
+
     pub(crate) fn capture_scene(&mut self, defaults: Obj) -> Result<SceneCapture, String> {
         // Saving reads the committed layout; it does not place windows. Verify
         // every member live instead of waiting for the global placement barrier.
         self.scene_guard(defaults)?;
         let screens = screens(defaults)?;
         let areas: Vec<_> = screens.iter().filter_map(|s| s.visible).collect();
-        let identities = ws::all_window_ids().ok_or_else(stale)?;
+        let inventory = self.scene_inventory(&areas, None)?;
+        let by_id: HashMap<_, _> = inventory.iter().map(|w| (w.id, w)).collect();
         let mut capture = SceneCapture {
             displays: Vec::new(),
             windows: Vec::new(),
@@ -168,19 +443,49 @@ impl Manager {
             let Some((key, area)) = s.visible else {
                 continue;
             };
-            let Some(d) = self.desktops.get(&key).filter(|d| !d.order.is_empty()) else {
-                continue;
-            };
-            let mut bundles = Vec::with_capacity(d.order.len());
-            for &id in &d.order {
-                let w = self.windows.get(&id).ok_or_else(stale)?;
-                if w.space != key
-                    || !identities.contains(&(w.pid, id))
-                    || live_frame(w, id, &areas).is_none()
-                {
-                    return Err(stale());
+            let desktop = self.desktops.get(&key);
+            let mut order = desktop.map_or_else(Vec::new, |d| d.order.clone());
+            let tiled = order.len();
+            let mut groups = Vec::new();
+            if let Some(d) = desktop {
+                for group in d.groups().iter().filter(|group| group.members.len() > 1) {
+                    let active = group.leaf().ok_or_else(stale)?;
+                    let leaf = order
+                        .iter()
+                        .position(|id| *id == active)
+                        .ok_or_else(stale)?;
+                    let mut slots = Vec::with_capacity(group.members.len());
+                    for &id in &group.members {
+                        slots.push(if id == active {
+                            leaf
+                        } else {
+                            order.push(id);
+                            order.len() - 1
+                        });
+                    }
+                    groups.push(slots);
                 }
-                bundles.push(bundle(w.pid).ok_or_else(stale)?);
+            }
+            let mut included: HashSet<_> = order.iter().copied().collect();
+            order.extend(
+                inventory
+                    .iter()
+                    .filter_map(|w| (w.source == key && included.insert(w.id)).then_some(w.id)),
+            );
+            if order.is_empty() {
+                continue;
+            }
+            let mut bundles = Vec::with_capacity(order.len());
+            let mut frames = Vec::with_capacity(order.len());
+            let mut titles = Vec::with_capacity(order.len());
+            for id in order {
+                let w = by_id
+                    .get(&id)
+                    .filter(|w| w.source == key)
+                    .ok_or_else(stale)?;
+                bundles.push(w.application.clone());
+                frames.push(w.frame);
+                titles.push(scene_title(w.element.0));
                 capture.windows.push(SceneWindow {
                     id,
                     pid: w.pid,
@@ -190,12 +495,28 @@ impl Manager {
             capture.displays.push(SceneDisplay {
                 uuid: s.uuid,
                 name: s.name,
-                distribution: d.save_scene_distribution(area).ok_or_else(stale)?,
+                distribution: if tiled == 0 {
+                    String::new()
+                } else {
+                    desktop
+                        .and_then(|d| d.save_scene_distribution(area))
+                        .ok_or_else(stale)?
+                },
                 bundles,
+                geometry: Some(SceneGeometry {
+                    area,
+                    frames,
+                    titles,
+                    tiled,
+                    groups,
+                }),
             });
         }
         if capture.displays.is_empty() {
-            return Err(tr("No hay ventanas en mosaico para guardar.").into());
+            return Err(crate::tr_format!(
+                "No hay ventanas compatibles para guardar.",
+                "There are no compatible windows to save."
+            ));
         }
         Ok(capture)
     }
@@ -207,50 +528,38 @@ impl Manager {
         self.scene_guard(defaults)?;
         let screens = screens(defaults)?;
         let areas: Vec<_> = screens.iter().filter_map(|s| s.visible).collect();
-        let identities = ws::all_window_ids().ok_or_else(stale)?;
-        let needed: HashSet<_> = displays.iter().flat_map(|d| d.bundles.iter()).collect();
+        let needed: HashSet<_> = displays
+            .iter()
+            .flat_map(|d| d.bundles.iter().map(String::as_str))
+            .collect();
         let mut candidates: HashMap<String, Vec<(Rc<SceneCandidate>, bool)>> = HashMap::new();
-        for screen in &screens {
-            let Some((key, _)) = screen.visible else {
+        for w in self.scene_inventory(&areas, Some(&needed))? {
+            let Some(screen) = screens
+                .iter()
+                .find(|s| s.visible.is_some_and(|(key, _)| key == w.source))
+            else {
                 continue;
             };
-            let tiled = self.desktops.get(&key).into_iter().flat_map(|d| &d.order);
-            let mut floating: Vec<_> = self
-                .floating
-                .iter()
-                .filter(|id| self.windows.get(id).is_some_and(|w| w.space == key))
-                .collect();
-            floating.sort_unstable();
-            for &id in tiled.chain(floating) {
-                let Some(w) = self.windows.get(&id) else {
-                    continue;
-                };
-                let Some(app) = bundle(w.pid) else { continue };
-                if !needed.contains(&app)
-                    || w.space != key
-                    || !identities.contains(&(w.pid, id))
-                    || live_frame(w, id, &areas).is_none()
-                    || (self.floating.contains(&id) && !ax::tileable(w.element.0))
-                {
-                    continue;
-                }
-                let title = window_label(w.element.0 as Obj, w.pid);
-                let label = format!("{title} · {} · #{id}", screen.name);
-                candidates.entry(app).or_default().push((
-                    Rc::new(SceneCandidate {
-                        app_name: app_name(w.pid),
-                        id,
-                        pid: w.pid,
-                        source: key,
-                        element: w.element.clone(),
-                        label,
-                    }),
-                    self.desktops
-                        .get(&key)
-                        .and_then(|d| d.tab_strip(id))
-                        .is_some_and(|(m, _)| m.len() > 1),
-                ));
-            }
+            let title = scene_title(w.element.0);
+            let app_name = app_name(w.pid);
+            let name = if title.is_empty() {
+                app_name.as_deref().unwrap_or(&w.application)
+            } else {
+                &title
+            };
+            let label = format!("{name} · {} · #{}", screen.name, w.id);
+            candidates.entry(w.application).or_default().push((
+                Rc::new(SceneCandidate {
+                    app_name,
+                    id: w.id,
+                    pid: w.pid,
+                    source: w.source,
+                    element: w.element,
+                    title,
+                    label,
+                }),
+                w.resizable,
+            ));
         }
         let mut rows = Vec::new();
         let mut destinations = Vec::new();
@@ -259,12 +568,12 @@ impl Manager {
             let destination = screen.and_then(|s| s.visible);
             destinations.push(destination);
             for (index, bundle) in display.bundles.iter().enumerate() {
-                let mut choices = destination.map_or_else(Vec::new, |(key, _)| {
+                let mut choices = destination.map_or_else(Vec::new, |_| {
                     candidates
                         .get(bundle)
                         .into_iter()
                         .flatten()
-                        .filter(|(c, group)| !*group || c.source == key)
+                        .filter(|(_, resizable)| *resizable || display.floating(index))
                         .map(|(c, _)| c.clone())
                         .collect()
                 });
@@ -276,6 +585,7 @@ impl Manager {
                     display: screen.map_or(&display.name, |s| &s.name).clone(),
                     slot: index + 1,
                     bundle: bundle.clone(),
+                    title: display.geometry.as_ref().map(|g| g.titles[index].clone()),
                     available: destination.is_some(),
                     local_candidates,
                     candidates: choices,
@@ -330,7 +640,7 @@ impl Manager {
                             && unsafe { ax::CFEqual(c.element.0, before.element.0) }
                     })
                     .ok_or_else(stale)?;
-                if chosen.insert(id, (now.source, key)).is_some() {
+                if chosen.insert(id, (now.clone(), key)).is_some() {
                     return Err(tr("No uses la misma ventana en dos puestos.").into());
                 }
                 proposals
@@ -341,8 +651,9 @@ impl Manager {
         if chosen.is_empty() {
             return Err(tr("Asigna al menos una ventana para aplicar la escena.").into());
         }
-        for (&id, &(from, to)) in &chosen {
-            if from != to {
+        for (&id, (candidate, to)) in &chosen {
+            let from = candidate.source;
+            if from != *to {
                 proposals
                     .entry(from)
                     .or_insert_with(|| self.desktops.get(&from).cloned().unwrap_or_default())
@@ -355,6 +666,8 @@ impl Manager {
             .collect();
         let mut writes = Vec::with_capacity(chosen.len());
         let mut unmatched = Vec::new();
+        let mut layouts = HashMap::new();
+        let base_grid = configured_grid(defaults);
         offset = 0;
         for (d, destination) in review.displays.iter().zip(&review.destinations) {
             let range = offset..offset + d.bundles.len();
@@ -369,113 +682,210 @@ impl Manager {
                 return Err(stale());
             }
             let model = proposals.get_mut(&key).unwrap();
-            let extras: Vec<_> = model
+            for id in model
                 .order
                 .iter()
                 .copied()
+                .chain(
+                    model
+                        .groups()
+                        .iter()
+                        .flat_map(|g| g.members.iter().copied())
+                        .filter(|id| !model.order.contains(id)),
+                )
                 .filter(|id| !chosen.contains_key(id))
-                .collect();
-            for id in extras {
-                if model
-                    .tab_strip(id)
-                    .is_some_and(|(members, _)| members.len() > 1)
-                {
-                    return Err(tr("Hay un grupo de pestañas que no pertenece a la escena. Sepáralo antes de cargar.").into());
-                }
+            {
                 let w = self.windows.get(&id).ok_or_else(stale)?;
                 let frame = live_frame(w, id, &areas).ok_or_else(stale)?;
                 unmatched.push((id, frame, area));
-                model.remove(id);
             }
-            if !model.restore_scene_distribution(&d.distribution, &choices[range]) {
-                return Err(stale());
+            let tiled = d.tiled();
+            let mut exact_frames = HashMap::new();
+            let original = &choices[range];
+            let mut slots = original.to_vec();
+            let groups = d
+                .geometry
+                .as_ref()
+                .map_or_else(Vec::new, |g| planned_groups(g, &mut slots));
+            let mut next = Desktop::configured(model.layout, model.grid);
+            next.max_group_tabs = max_group_tabs(defaults);
+            if slots[..tiled].iter().any(Option::is_some) {
+                if !next.restore_scene_distribution(&d.distribution, &slots[..tiled]) {
+                    return Err(stale());
+                }
+                if d.geometry.is_some() {
+                    next.grid = crate::scene_library::ordinal_desktop(d)
+                        .ok_or_else(stale)?
+                        .grid;
+                }
+                next.install_scene_groups(groups);
             }
-            model.set_minimum_sizes(&self.minimum_sizes);
-            let frames = model.window_frames(area, 10.);
+            next.set_minimum_sizes(&self.minimum_sizes);
+            *model = next;
+            let mut frames = model.window_frames(area, 10.);
             if frames.len() != model.order.len() {
                 return Err(stale());
             }
-            for (id, target) in frames {
-                let w = &self.windows[&id];
-                let old = live_frame(w, id, &areas).ok_or_else(stale)?;
-                if !ax::tileable(w.element.0)
-                    || ![
-                        target.origin.x,
-                        target.origin.y,
-                        target.size.width,
-                        target.size.height,
-                    ]
-                    .iter()
-                    .all(|n| n.is_finite())
-                    || target.size.width < 80.
-                    || target.size.height < 60.
-                    || target.origin.x < area.origin.x - 0.001
-                    || target.origin.y < area.origin.y - 0.001
-                    || target.origin.x + target.size.width > area.origin.x + area.size.width + 0.001
-                    || target.origin.y + target.size.height
-                        > area.origin.y + area.size.height + 0.001
-                    || self.minimum_sizes.get(&id).is_some_and(|min| {
-                        target.size.width + 1. < min.width || target.size.height + 1. < min.height
-                    })
+            let hidden = hidden_tab_frames(model, &frames);
+            frames.extend(hidden);
+            let derived: HashMap<_, _> = frames.into_iter().collect();
+            let exact = d.geometry.as_ref().filter(|g| {
+                g.area.size == area.size
+                    && original[..tiled].iter().all(Option::is_some)
+                    && g.groups
+                        .iter()
+                        .all(|group| group.iter().all(|&i| original[i].is_some()))
+            });
+            for (slot, id) in original
+                .iter()
+                .enumerate()
+                .filter_map(|(i, id)| id.map(|id| (i, id)))
+            {
+                let candidate = &chosen[&id].0;
+                let (source, old) =
+                    scene_live_frame(id, candidate.element.0, &areas).ok_or_else(stale)?;
+                if candidate.source != source {
+                    return Err(stale());
+                }
+                let floating = d.floating(slot);
+                let target = if floating {
+                    let g = d.geometry.as_ref().unwrap();
+                    if g.area.size == area.size {
+                        translated_frame(g.frames[slot], g.area, area)
+                    } else {
+                        restoration_frame(g.frames[slot], g.area, area)
+                    }
+                } else if let Some(g) = exact {
+                    translated_frame(g.frames[slot], g.area, area)
+                } else {
+                    *derived.get(&id).ok_or_else(stale)?
+                };
+                let target = ax::integral_frame(target);
+                if workspace_at_frame(key.1, target, &areas) != Some(key)
+                    || (!floating
+                        && (target.size.width < 80.
+                            || target.size.height < 60.
+                            || self.minimum_sizes.get(&id).is_some_and(|min| {
+                                target.size.width + 1. < min.width
+                                    || target.size.height + 1. < min.height
+                            })))
+                    || (target.size != old.size && !ax::resizable(candidate.element.0))
                 {
                     return Err(tr("Esta distribución no cabe. Elige otra plantilla.").into());
                 }
-                writes.push((id, old, target, key));
+                if !floating && exact.is_some() {
+                    exact_frames.insert(id, target);
+                }
+                writes.push(Placement {
+                    id,
+                    before: old,
+                    after: target,
+                    destination: key,
+                    floating,
+                });
+            }
+            if d.geometry.is_some() {
+                layouts.insert(key, (area, exact_frames));
             }
         }
         let mut touched = Vec::with_capacity(writes.len());
-        for &(id, old, target, key) in &writes {
-            let target = ax::integral_frame(target);
-            let w = &self.windows[&id];
-            let ok = live_frame(w, id, &areas) == Some(old)
-                && spaces::visible_desktops().contains(&key)
-                && (old == target || {
-                    // AX may resize successfully before refusing the position.
-                    touched.push((id, old, key));
-                    ax::set_frame(w.element.0, target)
-                })
-                && ax::geometry(w.element.0).is_some_and(|(p, s)| {
-                    let frame = NSRect::new(p, s);
-                    frame == target
-                        && spaces::window_space(id)
-                            .and_then(|space| workspace_at_frame(space, frame, &areas))
-                            == Some(key)
-                });
-            if !ok {
-                let visible = spaces::visible_desktops();
-                for &(id, frame, dest) in touched.iter().rev() {
-                    let window = &self.windows[&id];
-                    if visible.contains(&window.space)
-                        && visible.contains(&dest)
-                        && ax::window_id(window.element.0) == Some(id)
-                        && spaces::window_space(id)
-                            .is_some_and(|s| s == window.space.1 || s == dest.1)
-                    {
-                        ax::set_frame(window.element.0, frame);
-                    }
-                }
+        for p in &writes {
+            let w = &chosen[&p.id].0;
+            if !spaces::visible_desktops().contains(&p.destination)
+                || area(p.destination.0)
+                    != areas
+                        .iter()
+                        .find(|(k, _)| *k == p.destination)
+                        .map(|(_, r)| *r)
+                || scene_live_frame(p.id, w.element.0, &areas) != Some((w.source, p.before))
+            {
+                restore_placements(&touched, &chosen);
                 self.invalidate();
-                let app = app_name(self.windows[&id].pid).unwrap_or_else(|| format!("#{id}"));
-                return Err(format!(
-                    "{app}: {}",
-                    tr(
-                        "macOS no confirmó la colocación. Se intentó recuperar la posición anterior; revisa las ventanas."
-                    )
-                ));
+                return Err(stale());
+            }
+            if p.before != p.after {
+                touched.push(*p);
+                let accepted = if p.before.size == p.after.size {
+                    ax::set_frame_step(w.element.0, p.before, p.after)
+                } else {
+                    ax::set_frame(w.element.0, p.after)
+                };
+                if !accepted {
+                    restore_placements(&touched, &chosen);
+                    self.invalidate();
+                    return Err(placement_error(w));
+                }
             }
         }
-        for (id, (source, dest)) in chosen {
-            self.floating.remove(&id);
-            if source != dest {
-                let w = self.windows.get_mut(&id).unwrap();
-                let area = areas.iter().find(|(k, _)| *k == dest).unwrap().1;
-                w.original = restoration_frame(w.original, w.original_area, area);
-                w.original_area = area;
-                w.space = dest;
+        for p in &writes {
+            let window = &chosen[&p.id].0;
+            if scene_live_frame(p.id, window.element.0, &areas) != Some((p.destination, p.after))
+                || ws::bounds(p.id) != Some(p.after)
+            {
+                restore_placements(&touched, &chosen);
+                self.invalidate();
+                return Err(placement_error(window));
             }
         }
-        // Keep unrelated windows exactly where they were, outside the restored
-        // tree. Commit only after every AX write has been confirmed.
+        for model in proposals.values() {
+            for group in model.groups() {
+                let Some(id) = group.leaf().filter(|id| chosen.contains_key(id)) else {
+                    continue;
+                };
+                let ordered = || {
+                    group
+                        .members
+                        .iter()
+                        .all(|member| *member == id || ws::window_above(id, *member) == Some(true))
+                };
+                if !ordered() {
+                    crate::desktop_mode::refresh();
+                    let candidate = &chosen[&id].0;
+                    if !self.presentation_blocks_input()
+                        && !crate::focus::secure_input()
+                        && ax::raise(candidate.element.0)
+                        && ordered()
+                    {
+                        continue;
+                    }
+                    restore_placements(&touched, &chosen);
+                    self.invalidate();
+                    return Err(placement_error(&chosen[&id].0));
+                }
+            }
+        }
+        for p in writes {
+            self.cancel_window_placement(p.id);
+            let candidate = &chosen[&p.id].0;
+            let area = areas.iter().find(|(k, _)| *k == p.destination).unwrap().1;
+            if self
+                .windows
+                .get(&p.id)
+                .is_some_and(|w| w.pid != candidate.pid)
+            {
+                self.forget_window(p.id);
+            }
+            let w = self.windows.entry(p.id).or_insert_with(|| Managed {
+                pid: candidate.pid,
+                space: p.destination,
+                original: p.before,
+                original_area: area,
+                element: candidate.element.clone(),
+            });
+            if p.floating {
+                self.floating.insert(p.id);
+                self.minimum_sizes.remove(&p.id);
+                w.original = p.after;
+            } else {
+                self.floating.remove(&p.id);
+                if w.space != p.destination {
+                    w.original = restoration_frame(w.original, w.original_area, area);
+                }
+            }
+            w.space = p.destination;
+            w.original_area = area;
+        }
+        // Windows not in the scene stay where they are, outside the new tree.
         for (id, frame, area) in unmatched {
             self.cancel_window_placement(id);
             self.floating.insert(id);
@@ -484,7 +894,27 @@ impl Manager {
             w.original = frame;
             w.original_area = area;
         }
+        let captured_focus = if proposals.values().any(|model| !model.groups().is_empty()) {
+            focused_window()
+        } else {
+            None
+        };
         for (key, model) in proposals {
+            if let Some((area, frames)) = layouts.remove(&key) {
+                self.scene_layouts.insert(
+                    key,
+                    SceneLayout {
+                        area,
+                        frames,
+                        configured: base_grid,
+                        grid: model.grid,
+                        model: model.clone(),
+                        unchanged_focus: captured_focus.filter(|id| model.is_hidden_tab(*id)),
+                    },
+                );
+            } else {
+                self.scene_layouts.remove(&key);
+            }
             self.cancel_desktop_placements(&model);
             save(defaults, &layout_key(key), model.layout.index());
             self.desktops.insert(key, model);

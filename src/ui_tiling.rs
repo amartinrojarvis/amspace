@@ -242,6 +242,7 @@ impl App {
             && !self.sleeping
             && self.tab_menu.is_none()
             && self.layout_picker.is_none()
+            && !self.preparing_scene_apps()
             && self.transfer.is_none()
             && self.switching.is_none()
             && !geometry_barrier_pending()

@@ -369,23 +369,39 @@ unsafe fn scene_thumbnail(root: Obj, card: NSRect, entry: &crate::scene_library:
                 26.,
             );
             plate(root, monitor, 0.9, false, 4.);
-            if let Some(desktop) = crate::scene_library::ordinal_desktop(display) {
-                let art = rect(0., 0., 1200., 800.);
+            let draw = |art: NSRect, slot: NSRect| {
                 let sx = (monitor_width - 4.) / art.size.width;
                 let sy = 22. / art.size.height;
-                for (_, slot) in desktop.frames(art, 14.) {
+                let x0 = (slot.origin.x - art.origin.x).clamp(0., art.size.width);
+                let y0 = (slot.origin.y - art.origin.y).clamp(0., art.size.height);
+                let x1 = (slot.origin.x + slot.size.width - art.origin.x).clamp(x0, art.size.width);
+                let y1 =
+                    (slot.origin.y + slot.size.height - art.origin.y).clamp(y0, art.size.height);
+                if x1 > x0 && y1 > y0 {
                     plate(
                         root,
                         rect(
-                            monitor.origin.x + 2. + slot.origin.x * sx,
-                            monitor.origin.y + 24. - (slot.origin.y + slot.size.height) * sy,
-                            slot.size.width * sx,
-                            slot.size.height * sy,
+                            monitor.origin.x + 2. + x0 * sx,
+                            monitor.origin.y + 24. - y1 * sy,
+                            (x1 - x0) * sx,
+                            (y1 - y0) * sy,
                         ),
                         0.64,
                         true,
                         1.5,
                     );
+                }
+            };
+            if let Some(g) = &display.geometry {
+                for (i, &frame) in g.frames.iter().enumerate() {
+                    if i < g.tiled || !g.groups.iter().any(|group| group.contains(&i)) {
+                        draw(g.area, frame);
+                    }
+                }
+            } else if let Some(desktop) = crate::scene_library::ordinal_desktop(display) {
+                let art = rect(0., 0., 1200., 800.);
+                for (_, slot) in desktop.frames(art, 14.) {
+                    draw(art, slot);
                 }
             }
         }

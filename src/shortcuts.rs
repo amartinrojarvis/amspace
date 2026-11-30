@@ -16,6 +16,7 @@ use std::{
     thread::JoinHandle,
     time::Duration,
 };
+pub(crate) mod scene;
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
@@ -135,6 +136,7 @@ fn configured(defaults: Obj, tiling: bool, navigation: bool) -> Vec<Binding> {
                 });
             }
         }
+        result.extend(scene::assignments(defaults).map(|shortcut| shortcut.binding));
     }
     result
 }
@@ -215,6 +217,13 @@ impl Service {
         }
         result
     }
+    pub(crate) fn post_local_scene_press(&self) -> Result<(), String> {
+        let [key] = self.hotkeys.as_slice() else {
+            return Err("Se esperaba una única reserva de escena en el fixture.".into());
+        };
+        key.post_local_press()
+    }
+
     pub fn available(&self, action: Action) -> bool {
         self.active.contains(&action) && (!self.priority || self.priority_active())
     }

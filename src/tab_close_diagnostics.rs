@@ -857,9 +857,15 @@ pub fn check(mode: &str) -> Result<(), String> {
     let mut desktop = Desktop::configured(Layout::Spiral, None);
     desktop.reconcile_at(&ids[..3], area, 10., None);
     if scenes_only {
+        manager.restrict_scene_fixture();
         manager.desktops.insert(space, desktop);
         if two_displays {
             check_scene_displays(&mut manager, pid, &ids, space)?;
+            // The two-display phase already exercised the extra fixture windows.
+            // Keep the single-display phase isolated to its original three.
+            for id in &ids[3..] {
+                manager.forget_window(*id);
+            }
         }
         return crate::ui::diagnostics::check_scene_fixture(manager, &ids[..3], pid, area);
     }

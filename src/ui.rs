@@ -2043,6 +2043,13 @@ impl App {
                 }
             }
             Action::Layouts => self.toggle_picker(),
+            Action::Scene(slot) => {
+                let defaults = Retained::as_ptr(&self.defaults) as Obj;
+                if let Some(id) = crate::shortcuts::scene::id(defaults, slot) {
+                    self.dismiss_layout_picker();
+                    self.restore_scene(&id);
+                }
+            }
             Action::PreviousTab | Action::NextTab | Action::DetachTab => {
                 if let Some(reason) = self.tab_block_reason() {
                     crate::interaction_trace::mark(crate::interaction_trace::Stage::Rejected);
@@ -4780,7 +4787,7 @@ impl App {
                 }
                 57 => self.toggle_picker(),
                 49 => self.show_tile_grid(),
-                130..=136 | 138 => self.scene_action(tag),
+                130..=136 | 138 | 139 => self.scene_action(tag),
                 137 => {
                     let state: isize = msg_send![sender, state];
                     crate::tile_manager::save(
@@ -4789,6 +4796,7 @@ impl App {
                         state,
                     );
                     self.scene_restore = None;
+                    self.kick_tiling();
                 }
                 50 => {
                     let state: isize = msg_send![sender, state];

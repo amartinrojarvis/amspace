@@ -60,6 +60,12 @@ Los cambios de preferencias son transaccionales: si hay duplicados se restaura e
 
 La comprobación física del usuario validó las combinaciones; la simulación de teclado usada durante el desarrollo no era una prueba equivalente. Un test del ciclo de vida del tap no sustituye pulsar el atajo en el entorno que presenta el conflicto.
 
+## Escenas de trabajo
+
+- Un atajo resuelve el UUID guardado, no la posición de la tarjeta. Un evento anterior a la edición o eliminación de una asignación no puede seleccionar otra escena.
+- Antes de recolocar, confirmar el plan y volver a validar las pantallas, el Space y las identidades AX. Conservar las coincidencias vivas mientras llegan las apps faltantes. No publicar un reparto provisional; una carga parcial requiere una decisión explícita.
+- Las preferencias no contienen IDs de ventana ni documentos. Una coincidencia ambigua por aplicación y título exige revisión. Confirmar la geometría nativa antes de sustituir el modelo; un error no equivale a una colocación correcta.
+
 ## Mosaico, foco, overlays y ciclo de vida
 
 - Mantener proporciones personalizadas y serialización por escritorio/pantalla. Cambiar una plantilla o cerrar una ventana debe invalidar solo el trabajo que corresponda, sin contaminar otros contextos.

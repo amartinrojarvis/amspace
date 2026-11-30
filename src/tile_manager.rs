@@ -1315,6 +1315,8 @@ pub struct Manager {
     desktops: HashMap<Workspace, Desktop>,
     windows: HashMap<u32, Managed>,
     floating: HashSet<u32>,
+    scene_layouts: HashMap<Workspace, scenes::SceneLayout>,
+    scene_fixture_only: bool,
     tab_groups: HashMap<u32, ax::Owned>,
     inactive_tabs: HashSet<u32>,
     applied: HashMap<u32, NSRect>,
@@ -5823,16 +5825,13 @@ impl Manager {
                 }
             }
         }
+        let grid = scenes::configured_grid(defaults);
+        self.scene_layouts
+            .retain(|_, saved| saved.configured == grid);
         for (space, r) in active {
             let d = self.desktops.entry(space).or_default();
-            d.grid = if pref(defaults, "tile.grid.enabled") != 0 {
-                Some((
-                    grid_count(defaults, "tile.grid.columns", 120, 240),
-                    grid_count(defaults, "tile.grid.rows", 6, 60),
-                ))
-            } else {
-                None
-            };
+            let mut saved = self.scene_layouts.get_mut(&space);
+            d.grid = saved.as_ref().map_or(grid, |saved| saved.grid);
             let layout = layout_pref(defaults, space, r);
             if d.layout != layout {
                 d.layout = layout;
@@ -5848,9 +5847,17 @@ impl Manager {
             // Only keyboard focus identifies a native tab change. The same
             // app's topmost window can belong to an unrelated tile group.
             d.sync_tabs(ids);
+            if let Some(saved) = saved.as_mut()
+                && saved.unchanged_focus != *focused
+            {
+                saved.unchanged_focus = None;
+            }
             if !d.groups().is_empty()
                 && let Some(id) = *focused
                 && ids.contains(&id)
+                && !saved
+                    .as_ref()
+                    .is_some_and(|saved| saved.unchanged_focus == Some(id))
             {
                 d.select_tab(id);
             }
@@ -5859,7 +5866,7 @@ impl Manager {
             } else {
                 None
             };
-            let (frames, overflow) = match reconcile_scan(
+            let (mut frames, overflow) = match reconcile_scan(
                 d,
                 ids,
                 r,
@@ -5878,7 +5885,18 @@ impl Manager {
                     crate::i18n::tr("Algunas ventanas quedan fuera del mosaico porque no caben en esta plantilla.").into(),
                 );
             }
-            let hidden = hidden_tab_frames(d, &frames);
+            let mut hidden = hidden_tab_frames(d, &frames);
+            if let Some(saved) = saved.filter(|saved| !saved.frames.is_empty()) {
+                if saved.area != r || !d.same_scene_topology(&saved.model) {
+                    saved.frames.clear();
+                } else {
+                    for (id, frame) in frames.iter_mut().chain(&mut hidden) {
+                        if let Some(exact) = saved.frames.get(id) {
+                            *frame = *exact;
+                        }
+                    }
+                }
+            }
             if !d.groups().is_empty() {
                 strips_drawn = self.draw_strips(space, &frames, primary, strips_drawn, centered);
             }

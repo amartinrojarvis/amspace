@@ -35,26 +35,41 @@ enum RestorePhase {
 struct SceneLaunch {
     deadline: Instant,
     pending: Vec<(String, Receiver<bool>, bool)>,
+    reserved: Vec<Option<SceneWindow>>,
 }
 
 struct SceneProblem {
     detail: String,
     apps: Vec<(String, Retained<AnyObject>)>,
     can_apply: bool,
+    complete: bool,
 }
 
 fn missing_apps<'a>(
     review: &'a SceneReview,
     choices: &'a [Option<u32>],
 ) -> impl Iterator<Item = &'a str> {
-    let mut seen = HashSet::new();
-    review
-        .rows
-        .iter()
-        .zip(choices)
-        .filter(|(row, choice)| row.available && choice.is_none())
-        .map(|(row, _)| row.bundle.as_str())
-        .filter(move |&id| seen.insert(id))
+    let used: HashSet<_> = choices.iter().flatten().copied().collect();
+    let mut apps = HashMap::<_, (usize, HashSet<u32>)>::new();
+    for (row, choice) in review.rows.iter().zip(choices) {
+        if !row.available || choice.is_some() {
+            continue;
+        }
+        let (wanted, available) = apps.entry(row.bundle.as_str()).or_default();
+        *wanted += 1;
+        available.extend(
+            row.candidates
+                .iter()
+                .map(|c| c.id)
+                .filter(|id| !used.contains(id)),
+        );
+    }
+    let mut missing: Vec<_> = apps
+        .into_iter()
+        .filter_map(|(id, (wanted, available))| (wanted > available.len()).then_some(id))
+        .collect();
+    missing.sort_unstable();
+    missing.into_iter()
 }
 
 fn app_label(id: &str, url: Option<&AnyObject>) -> String {
@@ -84,12 +99,15 @@ fn installed_app(id: &str) -> Option<Retained<AnyObject>> {
     }
 }
 
-fn prepare_app(id: &str, url: &AnyObject, missing: usize) -> Receiver<bool> {
+fn prepare_app(id: &str, url: &AnyObject, titles: &[Option<&str>]) -> Receiver<bool> {
     let mut prepared = false;
     unsafe {
         let apps: Obj = msg_send![class!(NSRunningApplication),
             runningApplicationsWithBundleIdentifier:&*NSString::from_str(id)];
         let count: usize = msg_send![apps, count];
+        if count == 0 {
+            return launch_app(url);
+        }
         if count == 1 {
             let app: Obj = msg_send![apps, firstObject];
             let hidden: bool = msg_send![app, isHidden];
@@ -103,25 +121,33 @@ fn prepare_app(id: &str, url: &AnyObject, missing: usize) -> Receiver<bool> {
                 .into_iter()
                 .collect();
             windows.sort_unstable_by_key(|(id, _)| *id);
-            let restored = windows
-                .into_iter()
-                .filter(|(id, window)| {
-                    crate::spaces::window_space(*id)
-                        .is_some_and(|space| visible.iter().any(|&(_, current)| current == space))
-                        && ax::restore_minimized_window(window.0)
-                })
-                .take(missing)
-                .count();
-            prepared |= restored > 0;
+            let mut remaining = titles.to_vec();
+            for (id, window) in windows {
+                if remaining.is_empty() {
+                    break;
+                }
+                if !crate::spaces::window_space(id)
+                    .is_some_and(|space| visible.iter().any(|&(_, current)| current == space))
+                {
+                    continue;
+                }
+                let title = crate::tile_manager::scenes::scene_title(window.0);
+                let Some(slot) = remaining
+                    .iter()
+                    .position(|saved| saved.is_none_or(|saved| saved.is_empty() || saved == title))
+                else {
+                    continue;
+                };
+                if ax::restore_minimized_window(window.0) {
+                    prepared = true;
+                    remaining.swap_remove(slot);
+                }
+            }
         }
     }
-    if prepared {
-        let (sender, receiver) = mpsc::channel();
-        let _ = sender.send(true);
-        receiver
-    } else {
-        launch_app(url)
-    }
+    let (sender, receiver) = mpsc::channel();
+    let _ = sender.send(prepared);
+    receiver
 }
 
 fn launch_app(url: &AnyObject) -> Receiver<bool> {
@@ -196,37 +222,52 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
         return;
     };
     // The native modal runs its own loop. Do not hold the App borrow while it is up.
+    enum Decision {
+        Apply,
+        Prepare,
+        Review,
+        Cancel,
+    }
     let response = unsafe {
         let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
-        let _: () = msg_send![&alert, setMessageText:&*NSString::from_str(tr("Faltan ventanas para la escena"))];
+        let title = crate::tr_format!("Cargar «{}»", "Load “{}”", entry.name);
+        let _: () = msg_send![&alert, setMessageText:&*NSString::from_str(&title)];
         let _: () = msg_send![&alert, setInformativeText:&*NSString::from_str(&problem.detail)];
-        let first = if problem.can_apply {
-            "Cargar disponibles"
-        } else {
-            "Revisar ventanas"
-        };
-        let _: Obj = msg_send![&alert, addButtonWithTitle:&*NSString::from_str(tr(first))];
-        let second = if !problem.apps.is_empty() {
-            "Preparar apps y cargar"
-        } else if problem.can_apply {
-            "Revisar ventanas"
-        } else {
-            "Cancelar"
-        };
-        let _: Obj = msg_send![&alert, addButtonWithTitle:&*NSString::from_str(tr(second))];
-        if second != "Cancelar" {
-            let _: Obj = msg_send![&alert, addButtonWithTitle:&*NSString::from_str(tr("Cancelar"))];
+        let mut actions = Vec::<(std::borrow::Cow<'_, str>, _)>::with_capacity(4);
+        if !problem.apps.is_empty() {
+            actions.push((
+                crate::tr_format!("Abrir apps y aplicar", "Open apps and apply").into(),
+                Decision::Prepare,
+            ));
         }
-        msg_send![&alert, runModal]
+        if problem.can_apply {
+            let title = if problem.complete {
+                "Aplicar escena"
+            } else {
+                "Cargar disponibles"
+            };
+            actions.push((tr(title).into(), Decision::Apply));
+        }
+        actions.push((tr("Revisar ventanas").into(), Decision::Review));
+        actions.push((tr("Cancelar").into(), Decision::Cancel));
+        for (title, action) in &actions {
+            let button: Obj = msg_send![&alert, addButtonWithTitle:&*NSString::from_str(title)];
+            if matches!(action, Decision::Cancel) {
+                let _: () = msg_send![button, setKeyEquivalent:&*NSString::from_str("\u{1b}")];
+            }
+        }
+        let response: isize = msg_send![&alert, runModal];
+        actions
+            .into_iter()
+            .nth(response.wrapping_sub(1000) as usize)
+            .map(|(_, action)| action)
     };
     with_app(|app| {
         app.scene_prompt_open = false;
         match response {
-            1000 if problem.can_apply => app.resume_scene(entry, &origin, Vec::new()),
-            1001 if !problem.apps.is_empty() => app.resume_scene(entry, &origin, problem.apps),
-            1000 | 1001 if response == 1000 || problem.can_apply => {
-                app.review_scene_problem(&entry, &problem.detail);
-            }
+            Some(Decision::Prepare) => app.resume_scene(entry, &origin, problem.apps, true),
+            Some(Decision::Apply) => app.resume_scene(entry, &origin, Vec::new(), problem.complete),
+            Some(Decision::Review) => app.review_scene_problem(&entry, &problem.detail),
             _ => {}
         }
     });
@@ -247,6 +288,7 @@ pub(super) struct Panel {
     status: Obj,
     apply: Obj,
     load: Obj,
+    shortcut: Obj,
     entries: Vec<scene_library::Entry>,
     captured_windows: HashMap<String, Vec<SceneWindow>>,
     review: Option<SceneReview>,
@@ -276,18 +318,54 @@ pub(crate) fn quick_choices(
     review: &SceneReview,
     remembered: Option<&[SceneWindow]>,
 ) -> Vec<Option<u32>> {
-    let mut choices = remembered_slots(review, remembered);
+    assign_choices(review, remembered_slots(review, remembered))
+}
+
+fn assign_choices(review: &SceneReview, mut choices: Vec<Option<usize>>) -> Vec<Option<u32>> {
     let mut used: HashSet<_> = review
         .rows
         .iter()
         .zip(&choices)
         .filter_map(|(row, choice)| choice.map(|i| row.candidates[i].id))
         .collect();
-    // Reserve windows already on their saved monitor before filling gaps
-    // elsewhere: an early missing slot must not steal a later local match.
+    // A title only identifies a window when unique on both sides. After
+    // reserving live identities and exact titles, do not guess among
+    // multiple documents belonging to the same app.
+    for match_title in [true, false] {
+        let mut claims = HashMap::new();
+        let mut proposals = Vec::new();
+        for (i, row) in review.rows.iter().enumerate() {
+            let Some(title) = row.title.as_deref().filter(|_| choices[i].is_none()) else {
+                continue;
+            };
+            let mut matches = row.candidates.iter().enumerate().filter(|(_, candidate)| {
+                !used.contains(&candidate.id)
+                    && (!match_title || (!title.is_empty() && title == candidate.title))
+            });
+            let Some((index, candidate)) = matches.next() else {
+                continue;
+            };
+            *claims.entry(candidate.id).or_insert(0usize) += 1;
+            let mut unique = true;
+            for (_, alternative) in matches {
+                unique = false;
+                *claims.entry(alternative.id).or_insert(0usize) += 1;
+            }
+            if unique && (match_title || title.is_empty() || candidate.title.is_empty()) {
+                proposals.push((i, index, candidate.id));
+            }
+        }
+        for (row, index, id) in proposals {
+            if claims.get(&id) == Some(&1) && used.insert(id) {
+                choices[row] = Some(index);
+            }
+        }
+    }
+    // Legacy entries only recorded apps: keep their established local-first
+    // behavior rather than pretending they had persistent window identities.
     for local_only in [true, false] {
         for (row, choice) in review.rows.iter().zip(&mut choices) {
-            if choice.is_none() {
+            if choice.is_none() && row.title.is_none() {
                 let candidates = if local_only {
                     &row.candidates[..row.local_candidates]
                 } else {
@@ -311,6 +389,17 @@ fn slot_previews(entry: &scene_library::Entry) -> Vec<NSRect> {
     for display in &entry.displays {
         let base = slots.len();
         slots.resize(base + display.bundles.len(), NSRect::ZERO);
+        if let Some(g) = &display.geometry {
+            for (slot, r) in slots[base..].iter_mut().zip(&g.frames) {
+                *slot = rect(
+                    (r.origin.x - g.area.origin.x) / g.area.size.width,
+                    1. - (r.origin.y - g.area.origin.y + r.size.height) / g.area.size.height,
+                    r.size.width / g.area.size.width,
+                    r.size.height / g.area.size.height,
+                );
+            }
+            continue;
+        }
         if let Some(desktop) = scene_library::ordinal_desktop(display) {
             for (id, r) in desktop.frames(rect(0., 0., 1200., 800.), 0.) {
                 slots[base + id as usize - 1] = rect(
@@ -349,6 +438,7 @@ unsafe fn slot_preview(root: Obj, y: f64, slot: NSRect, available: bool) {
             let cg: *const CgColor = msg_send![c, CGColor];
             let _: () = msg_send![layer, setBackgroundColor:cg];
             let _: () = msg_send![layer, setCornerRadius:r];
+            let _: () = msg_send![layer, setMasksToBounds:true];
         }
         let _: () = msg_send![&view, addSubview:&*pane];
         let _: () = msg_send![root, addSubview:&*view];
@@ -384,8 +474,9 @@ impl Panel {
             label(
                 root,
                 rect(21., 402., 578., 23.),
-                tr(
-                    "Guarda el mosaico visible de cada pantalla y recupéralo desde el selector de plantillas.",
+                &crate::tr_format!(
+                    "Guarda las ventanas visibles y su disposición por pantalla.",
+                    "Save visible windows and their arrangement on each screen."
                 ),
                 13.,
                 0.,
@@ -428,6 +519,13 @@ impl Panel {
             let _: () = msg_send![&scroll, setBorderType:1usize];
             let _: () = msg_send![root, addSubview:&*scroll];
             let status = wrapping_label(root, rect(20., 9., 385., 90.), "", 12.);
+            let shortcut = button(
+                root,
+                rect(438., 65., 163., 30.),
+                &crate::tr_format!("Atajo de escena…", "Scene shortcut…"),
+                target,
+                139,
+            );
             let apply = button(
                 root,
                 rect(438., 27., 163., 32.),
@@ -445,6 +543,7 @@ impl Panel {
                 status,
                 apply,
                 load,
+                shortcut,
                 entries: Vec::new(),
                 captured_windows: HashMap::new(),
                 review: None,
@@ -471,6 +570,27 @@ impl Panel {
             }
             let _: () = msg_send![self.delete, setEnabled:!self.entries.is_empty()];
             let _: () = msg_send![self.load, setEnabled:!self.entries.is_empty()];
+            let _: () = msg_send![self.shortcut, setEnabled:!self.entries.is_empty()];
+        }
+        self.refresh_scene_shortcut(defaults);
+    }
+
+    fn refresh_scene_shortcut(&self, defaults: Obj) {
+        let title = self
+            .selected()
+            .and_then(|entry| crate::shortcuts::scene::binding(defaults, &entry.id))
+            .map_or_else(
+                || crate::tr_format!("Atajo de escena…", "Scene shortcut…"),
+                |b| {
+                    format!(
+                        "{} {}…",
+                        crate::tile_hotkey::MODIFIERS[b.mods].0,
+                        crate::tile_hotkey::KEYS[b.key].0
+                    )
+                },
+            );
+        unsafe {
+            let _: () = msg_send![self.shortcut, setTitle:&*NSString::from_str(&title)];
         }
     }
 
@@ -510,12 +630,27 @@ impl Panel {
             let root = Retained::as_ptr(&doc) as Obj;
             if let Some(review) = &self.review {
                 let slots = self.selected().map(slot_previews).unwrap_or_default();
-                let selected = remembered_slots(
-                    review,
-                    self.selected()
-                        .and_then(|entry| self.captured_windows.get(&entry.id))
-                        .map(Vec::as_slice),
-                );
+                let remembered = self
+                    .selected()
+                    .and_then(|entry| self.captured_windows.get(&entry.id))
+                    .map(Vec::as_slice);
+                let preferred = quick_choices(review, remembered);
+                let remembered = remembered_slots(review, remembered);
+                let selected: Vec<_> = review
+                    .rows
+                    .iter()
+                    .zip(preferred)
+                    .zip(remembered)
+                    .map(|((row, id), live)| {
+                        if row.title.is_none() {
+                            live
+                        } else {
+                            row.candidates
+                                .iter()
+                                .position(|candidate| Some(candidate.id) == id)
+                        }
+                    })
+                    .collect();
                 let reserved: HashSet<_> = review
                     .rows
                     .iter()
@@ -582,6 +717,9 @@ impl Panel {
                         let _: () = msg_send![native_menu,addItem:&*item];
                     }
                     let choice = selected[index].or_else(|| {
+                        if row.title.is_some() {
+                            return None;
+                        }
                         let mut unmatched = row
                             .candidates
                             .iter()
@@ -682,16 +820,25 @@ impl App {
         Ok(())
     }
 
+    pub(super) fn preparing_scene_apps(&self) -> bool {
+        matches!(
+            self.scene_restore.as_ref().map(|restore| &restore.phase),
+            Some(RestorePhase::Waiting(..))
+        )
+    }
+
     pub(super) fn restore_scene(&mut self, id: &str) {
         if self.scene_prompt_open {
             return;
         }
-        self.scene_restore = None;
         let defaults = Retained::as_ptr(&self.defaults) as Obj;
         let result = (|| {
             self.scene_access(defaults)?;
             let entry = scene_library::entry(defaults, id)
                 .ok_or_else(|| tr("Esta escena ya no está guardada. Elige otra.").to_owned())?;
+            if self.scene_restore.take().is_some() {
+                self.kick_tiling();
+            }
             if self.tile_manager.scene_waiting_for_space() {
                 self.queue_scene(
                     entry,
@@ -713,13 +860,7 @@ impl App {
 
     fn begin_scene(&mut self, defaults: Obj, entry: scene_library::Entry) -> Result<(), String> {
         let review = self.tile_manager.review_scene(defaults, &entry.displays)?;
-        if quick_choices(&review, None).iter().all(Option::is_some) {
-            if let Err(message) = self.apply_quick_scene(defaults, &entry.id, &review) {
-                self.review_scene_problem(&entry, &message);
-            }
-        } else {
-            self.offer_scene_choices(entry, review, open_missing(defaults));
-        }
+        self.offer_scene_choices(entry, review, open_missing(defaults));
         Ok(())
     }
 
@@ -729,33 +870,77 @@ impl App {
         review: SceneReview,
         prepare: bool,
     ) {
-        let choices = quick_choices(&review, None);
-        let can_apply = choices.iter().any(Option::is_some);
-        let mut detail = String::new();
+        let choices = self.scene_choices(&entry.id, &review);
+        let used: HashSet<_> = choices.iter().flatten().copied().collect();
+        let missing: Vec<_> = missing_apps(&review, &choices).collect();
+        let ambiguous = review.rows.iter().zip(&choices).any(|(row, slot)| {
+            slot.is_none()
+                && row.title.is_some()
+                && row.candidates.iter().any(|c| !used.contains(&c.id))
+        });
+        if ambiguous && missing.is_empty() && review.rows.iter().all(|row| row.available) {
+            self.review_scene_problem(
+                &entry,
+                &crate::tr_format!(
+                    "No pude identificar todas las ventanas originales. Elige la ventana de cada puesto.",
+                    "Some original windows could not be identified. Choose a window for each slot.",
+                ),
+            );
+            return;
+        }
+        let matched = choices.iter().flatten().count();
+        let complete = matched == choices.len();
+        let displays = review
+            .rows
+            .iter()
+            .filter(|row| row.slot == 1 && row.available)
+            .map(|row| row.display.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let can_apply = matched != 0;
+        let mut detail = crate::tr_format!(
+            "Ventanas abiertas que se recolocarán: {} de {}.",
+            "Open windows to rearrange: {} of {}.",
+            matched,
+            choices.len()
+        );
+        if !displays.is_empty() {
+            detail.push_str(&crate::tr_format!(
+                "\nPantallas: {}.",
+                "\nDisplays: {}.",
+                displays
+            ));
+        }
+        detail.push_str(&crate::tr_format!(
+            "\nLas demás ventanas conservan su posición; las del mosaico afectado quedan flotantes.",
+            "\nOther windows stay in place; those in the affected tiling layout become floating."
+        ));
         let mut apps = Vec::new();
-        for id in missing_apps(&review, &choices) {
+        let mut missing_names = Vec::new();
+        for id in missing {
             let url = installed_app(id);
-            if !detail.is_empty() {
-                detail.push('\n');
-            }
-            detail.push_str(&app_label(id, url.as_deref()));
-            if url.is_none() {
-                detail.push_str(tr(" — no instalada"));
-            }
+            let label = app_label(id, url.as_deref());
             if prepare && let Some(url) = url {
                 apps.push((id.to_owned(), url));
+                missing_names.push(label);
+            } else if url.is_none() {
+                detail.push_str(&format!("\n{label}{}", tr(" — no instalada")));
             }
         }
         if review.rows.iter().any(|row| !row.available) {
             detail.push('\n');
             detail.push_str(tr("Hay pantallas de la escena que no están disponibles."));
         }
-        detail.push_str("\n\n");
-        detail.push_str(tr(if apps.is_empty() {
-            "En Revisar ventanas puedes elegir otras. Si una ventana está en otro escritorio, tráela al actual y vuelve a cargar."
-        } else {
-            "Preparar apps intenta abrirlas o mostrar sus ventanas. No se cambia de escritorio ni se trasladan ventanas ocultas en otro escritorio."
-        }));
+        if !apps.is_empty() {
+            detail.push_str(&crate::tr_format!(
+                "\n\nApps que se abrirán o recuperarán: {}. Si no aparecen todas las ventanas, podrás revisar antes de cambiar el reparto.",
+                "\n\nApps to open or recover: {}. If not all windows appear, you can review before the layout changes.",
+                missing_names.join(", ")
+            ));
+        } else if !complete {
+            detail.push_str("\n\n");
+            detail.push_str(tr("En Revisar ventanas puedes elegir otras. Si una ventana está en otro escritorio, tráela al actual y vuelve a cargar."));
+        }
         self.queue_scene(
             entry,
             RestorePhase::Ask(
@@ -764,6 +949,7 @@ impl App {
                     detail,
                     apps,
                     can_apply,
+                    complete,
                 },
             ),
             0.,
@@ -816,6 +1002,7 @@ impl App {
         entry: scene_library::Entry,
         origin: &SceneReview,
         apps: Vec<(String, Retained<AnyObject>)>,
+        require_complete: bool,
     ) {
         let defaults = Retained::as_ptr(&self.defaults) as Obj;
         let review = match self.scene_after_wait(defaults, &entry, origin) {
@@ -825,24 +1012,51 @@ impl App {
                 return;
             }
         };
-        if !apps.is_empty() && open_missing(defaults) {
-            let choices = quick_choices(&review, None);
-            let mut needed = HashMap::<_, usize>::new();
+        let choices = self.scene_choices(&entry.id, &review);
+        let previous = self.scene_choices(&entry.id, origin);
+        let prepare = !apps.is_empty() && open_missing(defaults);
+        if previous
+            .iter()
+            .zip(&choices)
+            .enumerate()
+            .any(|(row, (old, new))| {
+                (old != new && (old.is_some() || !prepare))
+                    || old.is_some_and(|id| !origin.same_choice(&review, row, id))
+            })
+        {
+            self.offer_scene_choices(entry, review, prepare);
+            return;
+        }
+        if prepare {
+            let mut needed = HashMap::<_, Vec<_>>::new();
             for (row, choice) in review.rows.iter().zip(&choices) {
                 if row.available && choice.is_none() {
-                    *needed.entry(row.bundle.as_str()).or_default() += 1;
+                    needed
+                        .entry(row.bundle.as_str())
+                        .or_default()
+                        .push(row.title.as_deref());
                 }
             }
+            let reserved: Vec<_> = review
+                .rows
+                .iter()
+                .zip(&choices)
+                .map(|(row, id)| {
+                    row.candidates
+                        .iter()
+                        .find(|candidate| Some(candidate.id) == *id)
+                        .map(|candidate| candidate.live_identity())
+                })
+                .collect();
             let pending: Vec<_> = apps
                 .into_iter()
                 .filter_map(|(id, url)| {
-                    let response = prepare_app(&id, &url, *needed.get(id.as_str())?);
+                    let response = prepare_app(&id, &url, needed.get(id.as_str())?);
                     Some((id, response, false))
                 })
                 .collect();
             if !pending.is_empty() {
                 self.tile_manager.invalidate();
-                self.update_tile_timer();
                 self.show_notice(
                     tr("Abriendo aplicaciones y esperando sus ventanas…"),
                     crate::discovery::NoticeKind::Work,
@@ -854,12 +1068,23 @@ impl App {
                         SceneLaunch {
                             deadline: Instant::now() + Duration::from_secs(10),
                             pending,
+                            reserved,
                         },
                     ),
                     0.25,
                 );
+                self.update_tile_timer();
                 return;
             }
+        }
+        if require_complete
+            && self
+                .scene_choices(&entry.id, &review)
+                .iter()
+                .any(Option::is_none)
+        {
+            self.offer_scene_choices(entry, review, false);
+            return;
         }
         if let Err(message) = self.apply_quick_scene(defaults, &entry.id, &review) {
             self.review_scene_problem(&entry, &message);
@@ -876,11 +1101,34 @@ impl App {
         let review = match self.scene_after_wait(defaults, &entry, &origin) {
             Ok(review) => review,
             Err(message) => {
+                self.kick_tiling();
                 self.review_scene_problem(&entry, &message);
                 return;
             }
         };
-        let choices = quick_choices(&review, None);
+        let reserved = review
+            .rows
+            .iter()
+            .zip(&launch.reserved)
+            .map(|(row, window)| {
+                row.candidates.iter().position(|candidate| {
+                    window
+                        .as_ref()
+                        .is_some_and(|window| window.matches(candidate))
+                })
+            })
+            .collect::<Vec<_>>();
+        if launch
+            .reserved
+            .iter()
+            .zip(&reserved)
+            .any(|(before, now)| before.is_some() && now.is_none())
+        {
+            self.kick_tiling();
+            self.offer_scene_choices(entry, review, false);
+            return;
+        }
+        let choices = assign_choices(&review, reserved);
         launch.pending.retain_mut(|(id, response, opened)| {
             if !*opened {
                 match response.try_recv() {
@@ -902,13 +1150,23 @@ impl App {
             self.queue_scene(entry, RestorePhase::Waiting(origin, launch), 0.25);
             return;
         }
+        self.kick_tiling();
         if choices.iter().any(Option::is_none) {
             self.offer_scene_choices(entry, review, false);
             return;
         }
-        if let Err(message) = self.apply_quick_scene(defaults, &entry.id, &review) {
+        if let Err(message) = self.apply_scene_choices(defaults, &review, choices) {
             self.review_scene_problem(&entry, &message);
         }
+    }
+
+    fn scene_choices(&self, id: &str, review: &SceneReview) -> Vec<Option<u32>> {
+        let remembered = self
+            .scenes
+            .as_ref()
+            .and_then(|panel| panel.captured_windows.get(id))
+            .map(Vec::as_slice);
+        quick_choices(review, remembered)
     }
 
     fn apply_quick_scene(
@@ -917,17 +1175,21 @@ impl App {
         id: &str,
         review: &SceneReview,
     ) -> Result<(), String> {
-        let remembered = self
-            .scenes
-            .as_ref()
-            .and_then(|panel| panel.captured_windows.get(id))
-            .map(Vec::as_slice);
-        let choices = quick_choices(review, remembered);
+        self.apply_scene_choices(defaults, review, self.scene_choices(id, review))
+    }
+
+    fn apply_scene_choices(
+        &mut self,
+        defaults: Obj,
+        review: &SceneReview,
+        choices: Vec<Option<u32>>,
+    ) -> Result<(), String> {
         let applied = choices.iter().flatten().count();
         if applied == 0 {
             return Err(tr("No hay ventanas compatibles en los mosaicos visibles.").into());
         }
         self.tile_manager.apply_scene(defaults, review, &choices)?;
+        self.kick_tiling();
         self.refresh_tile_controls();
         let partial;
         let message = if applied == choices.len() {
@@ -961,21 +1223,165 @@ impl App {
         Ok(())
     }
 
+    fn remove_scene_shortcut(&mut self, id: &str) {
+        let defaults = Retained::as_ptr(&self.defaults) as Obj;
+        if crate::shortcuts::scene::remove(defaults, id) {
+            self.configure_shortcuts();
+        }
+    }
+
+    fn edit_scene_shortcut(&self, id: &str) {
+        use crate::tile_hotkey::{KEYS, MODIFIERS};
+        let (Some(panel), Some(entry)) = (
+            self.scenes.as_ref(),
+            scene_library::entry(Retained::as_ptr(&self.defaults) as Obj, id),
+        ) else {
+            return;
+        };
+        unsafe {
+            let attached: Obj = msg_send![&panel.window, attachedSheet];
+            if !attached.is_null() {
+                return;
+            }
+            let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+            let _: () = msg_send![&alert, setMessageText:&*NSString::from_str(
+                &crate::tr_format!("Atajo para «{}»", "Shortcut for “{}”", entry.name)
+            )];
+            let _: () = msg_send![&alert, setInformativeText:&*NSString::from_str(
+                &crate::tr_format!("El atajo abre la confirmación antes de cambiar el escritorio.",
+                    "The shortcut asks for confirmation before changing the desktop.")
+            )];
+            let accessory = alloc_view(class!(NSView), rect(0., 0., 340., 58.));
+            let root = Retained::as_ptr(&accessory) as Obj;
+            let mods_caption = crate::tr_format!("Modificadores", "Modifiers");
+            let key_caption = crate::tr_format!("Tecla", "Key");
+            label(
+                root,
+                rect(2., 33., 197., 20.),
+                &mods_caption,
+                12.,
+                0.,
+                false,
+            );
+            label(
+                root,
+                rect(207., 33., 124., 20.),
+                &key_caption,
+                12.,
+                0.,
+                false,
+            );
+            let mods = popup(
+                root,
+                rect(0., 1., 198., 28.),
+                &MODIFIERS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+                ptr::null_mut(),
+                0,
+            );
+            let key = popup(
+                root,
+                rect(204., 1., 129., 28.),
+                &KEYS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+                ptr::null_mut(),
+                0,
+            );
+            let _: () = msg_send![mods, setAccessibilityLabel:&*NSString::from_str(&mods_caption)];
+            let _: () = msg_send![key, setAccessibilityLabel:&*NSString::from_str(&key_caption)];
+            let defaults = Retained::as_ptr(&self.defaults) as Obj;
+            let current = crate::shortcuts::scene::binding(defaults, id);
+            if let Some(b) = current {
+                let _: () = msg_send![mods, selectItemAtIndex:b.mods as isize];
+                let _: () = msg_send![key, selectItemAtIndex:b.key as isize];
+            }
+            let _: () = msg_send![&alert, setAccessoryView:&*accessory];
+            let _: Obj = msg_send![&alert, addButtonWithTitle:&*NSString::from_str(tr("Guardar"))];
+            let remove: Obj = msg_send![&alert, addButtonWithTitle:&*NSString::from_str(
+                &crate::tr_format!("Quitar atajo", "Remove shortcut")
+            )];
+            let _: () = msg_send![remove, setEnabled:current.is_some()];
+            let cancel: Obj =
+                msg_send![&alert, addButtonWithTitle:&*NSString::from_str(tr("Cancelar"))];
+            let _: () = msg_send![cancel, setKeyEquivalent:&*NSString::from_str("\u{1b}")];
+            let id = id.to_owned();
+            let completion = block2::RcBlock::new(move |response: isize| {
+                let _ = &accessory;
+                if !matches!(response, 1000 | 1001) {
+                    return;
+                }
+                with_app(|app| {
+                    use crate::shortcuts::scene::{self, EditError};
+                    let defaults = Retained::as_ptr(&app.defaults) as Obj;
+                    let status = if response == 1001 {
+                        app.remove_scene_shortcut(&id);
+                        crate::tr_format!("Atajo de escena eliminado.", "Scene shortcut removed.")
+                    } else {
+                        let key: isize = msg_send![key, indexOfSelectedItem];
+                        let mods: isize = msg_send![mods, indexOfSelectedItem];
+                        match scene::set(defaults, &id, key as usize, mods as usize) {
+                            Ok(action) => {
+                                app.configure_shortcuts();
+                                if app.shortcuts.unavailable.contains(&action) {
+                                    scene::restore(defaults, &id, current, action);
+                                    app.configure_shortcuts();
+                                    crate::tr_format!(
+                                        "macOS no pudo reservar esa combinación. Se conserva el atajo anterior.",
+                                        "macOS could not reserve that combination. The previous shortcut was kept."
+                                    )
+                                } else {
+                                    crate::tr_format!(
+                                        "Atajo de escena guardado.",
+                                        "Scene shortcut saved."
+                                    )
+                                }
+                            }
+                            Err(EditError::Conflict) => crate::tr_format!(
+                                "Esa combinación ya pertenece a otro atajo de AMSpace.",
+                                "That combination is already assigned to another AMSpace shortcut."
+                            ),
+                            Err(EditError::Unavailable) => crate::tr_format!(
+                                "La combinación no está disponible. Elige otra.",
+                                "This combination is unavailable. Choose a different one."
+                            ),
+                            Err(EditError::Missing) => crate::tr_format!(
+                                "La escena ya no existe.",
+                                "The scene no longer exists."
+                            ),
+                        }
+                    };
+                    if let Some(panel) = &app.scenes {
+                        panel.refresh_scene_shortcut(defaults);
+                        text(panel.status, &status);
+                    }
+                });
+            });
+            let _: () = msg_send![&alert, beginSheetModalForWindow:&*panel.window, completionHandler:&*completion];
+        }
+    }
+
     pub(super) fn scene_action(&mut self, tag: isize) {
         let target = Retained::as_ptr(&self.target) as Obj;
         let defaults = Retained::as_ptr(&self.defaults) as Obj;
         let mut panel = self.scenes.take().unwrap_or_else(|| Panel::new(target));
-        if matches!(tag, 132 | 138) {
+        if matches!(tag, 132 | 138 | 139) {
             let id = panel.selected().map(|entry| entry.id.clone());
+            panel.refresh_scene_shortcut(defaults);
             panel.populate(None, target);
             self.scenes = Some(panel);
             if let Some(id) = id {
-                self.restore_scene(&id);
+                match tag {
+                    138 => self.restore_scene(&id),
+                    139 => self.edit_scene_shortcut(&id),
+                    _ => {
+                        self.scene_restore = None;
+                        self.kick_tiling();
+                    }
+                }
             }
             return;
         }
         if matches!(tag, 131 | 133..=135) {
             self.scene_restore = None;
+            self.kick_tiling();
         }
         let result = (|| -> Result<(), String> {
             if tag == 130 {
@@ -1002,8 +1408,17 @@ impl App {
                     return Ok(());
                 }
                 if let Some(id) = panel.selected().map(|entry| entry.id.clone()) {
+                    if self
+                        .scene_restore
+                        .as_ref()
+                        .is_some_and(|restore| restore.entry.id == id)
+                    {
+                        self.scene_restore = None;
+                        self.kick_tiling();
+                    }
                     scene_library::remove(defaults, &id);
                     panel.captured_windows.remove(&id);
+                    self.remove_scene_shortcut(&id);
                 }
                 panel.reload(defaults, None);
                 panel.populate(None, target);
@@ -1025,6 +1440,7 @@ impl App {
                 if let (Some(review), Some(choices)) = (&panel.review, panel.choices()) {
                     let partial = choices.iter().any(Option::is_none);
                     self.tile_manager.apply_scene(defaults, review, &choices)?;
+                    self.kick_tiling();
                     panel.populate(None, target);
                     unsafe {
                         text(
@@ -1052,6 +1468,53 @@ impl App {
             }
         }
         self.scenes = Some(panel);
+    }
+}
+
+fn approve_fixture_scene(app: &mut App) -> Result<(), String> {
+    let Some(Restore {
+        entry,
+        phase: RestorePhase::Ask(origin, plan),
+    }) = app.scene_restore.take()
+    else {
+        return Err("No se presentó el plan previo de la escena.".into());
+    };
+    if !plan.complete || !plan.apps.is_empty() {
+        return Err("El plan no identificó las ventanas abiertas del fixture.".into());
+    }
+    app.resume_scene(entry, &origin, Vec::new(), true);
+    Ok(())
+}
+
+fn restore_fixture_scene(app: &mut App, id: &str) -> Result<(), String> {
+    app.restore_scene(id);
+    approve_fixture_scene(app)
+}
+
+fn scene_alert_reply(
+    response: isize,
+    capture: Option<&'static str>,
+) -> std::rc::Rc<std::cell::Cell<bool>> {
+    unsafe {
+        let answered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = answered.clone();
+        let complete =
+            block2::RcBlock::new(move |_: Obj| {
+                let app: Obj = msg_send![class!(NSApplication), sharedApplication];
+                let modal: Option<Retained<AnyObject>> = msg_send![app, modalWindow];
+                if let Some(modal) = modal {
+                    flag.set(capture.is_none_or(|file| {
+                        super::diagnostics::capture_window(&modal, file).is_ok()
+                    }));
+                    let _: () = msg_send![app, stopModalWithCode:response];
+                }
+            });
+        let timer: Retained<AnyObject> = msg_send![class!(NSTimer),
+            timerWithTimeInterval:0.1f64, repeats:false, block:&*complete];
+        let run_loop: Obj = msg_send![class!(NSRunLoop), mainRunLoop];
+        let _: () =
+            msg_send![run_loop, addTimer:&*timer, forMode:ns_string!("NSModalPanelRunLoopMode")];
+        answered
     }
 }
 
@@ -1086,6 +1549,9 @@ pub(crate) fn check_scene_fixture(
             if displays.len() != 1 || displays[0].bundles.len() != ids.len() {
                 return Err("La captura no coincide con las ventanas desechables.".into());
             }
+            // Exercise legacy review/partial loading first. The round trip
+            // below saves fresh native geometry and uses no legacy fallback.
+            displays[0].geometry = None;
             let initial = manager
                 .review_scene(defaults, &displays)
                 .map_err(|e| format!("Revisión inicial: {e}"))?;
@@ -1103,6 +1569,7 @@ pub(crate) fn check_scene_fixture(
                 uuid: "00000000-0000-0000-0000-000000000000".into(),
                 distribution: displays[0].distribution.clone(),
                 bundles: displays[0].bundles.clone(),
+                geometry: displays[0].geometry.clone(),
             };
             scene_library::save(defaults, "Antes", &displays)?;
             let saved = scene_library::save(defaults, "Estudio", &displays)?;
@@ -1165,12 +1632,15 @@ pub(crate) fn check_scene_fixture(
             super::diagnostics::capture_window(&gallery, ".cache/work-scenes-picker.png")?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
             APP.with(|cell| *cell.borrow_mut() = Some(app));
+            let answered = scene_alert_reply(1000, Some(".cache/work-scenes-plan.png"));
             let _: () = msg_send![&card, performClick:ptr::null::<AnyObject>()];
             // The native card queues the command in common run-loop modes.
             // Keep the real App alive until that turn, just as in production.
             let deadline = Instant::now() + Duration::from_millis(350);
-            while APP.with_borrow(|app| app.as_ref().is_some_and(|a| a.layout_picker.is_some()))
-                && Instant::now() < deadline
+            while APP.with_borrow(|app| {
+                app.as_ref()
+                    .is_some_and(|a| a.layout_picker.is_some() || a.scene_restore.is_some())
+            }) && Instant::now() < deadline
             {
                 super::diagnostics::pump(0.005);
             }
@@ -1182,17 +1652,71 @@ pub(crate) fn check_scene_fixture(
             }
             panel = app.scenes.take().unwrap();
             let visible: bool = msg_send![&panel.window, isVisible];
-            if visible || panel.review.is_some() || app.scene_restore.is_some() {
-                return Err("La tarjeta abrió una revisión o dejó una carga pendiente.".into());
+            if visible || panel.review.is_some() || app.scene_restore.is_some() || !answered.get() {
+                return Err(
+                    "La tarjeta no terminó la carga tras confirmar el aviso previo.".into(),
+                );
             }
             for (&id, &frame) in ids.iter().zip(&before) {
                 if geometry(id)? != frame {
-                    return Err("La tarjeta no recuperó por sí sola la geometría guardada.".into());
+                    return Err("La tarjeta no recuperó la geometría tras la confirmación.".into());
                 }
             }
-            println!(
-                "PASS: una tarjeta carga la escena directamente, sin revisión ni confirmación."
-            );
+            println!("PASS: la tarjeta muestra el plan nativo antes de aplicar la escena.");
+            {
+                use crate::shortcuts::scene;
+                let chord = crate::tile_hotkey::suggestions(&[])
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|&(key, mods)| scene::set(defaults, &saved, key, mods).is_ok())
+                    .ok_or("No hay una combinación disponible para la escena de prueba.")?;
+                let duplicate = scene_library::save(defaults, "Escena sin atajo", &displays)?;
+                if !matches!(
+                    scene::set(defaults, &duplicate, chord.0, chord.1),
+                    Err(scene::EditError::Conflict)
+                ) {
+                    return Err("Dos escenas aceptaron la misma combinación.".into());
+                }
+                scene_library::remove(defaults, &duplicate);
+                let binding = scene::binding(defaults, &saved).ok_or("No se conservó el atajo.")?;
+                panel.reload(defaults, Some(&saved));
+                let _: () = msg_send![&panel.window, orderFrontRegardless];
+                let editor = panel.shortcut;
+                app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
+                std::mem::swap(&mut app.tile_manager, &mut manager);
+                app.shortcuts = crate::shortcuts::Service::new(vec![binding], false);
+                APP.with(|cell| *cell.borrow_mut() = Some(app));
+                let _: () = msg_send![editor, performClick:ptr::null::<AnyObject>()];
+                super::diagnostics::pump(0.12);
+                let mut editor_shown = false;
+                with_app(|app| {
+                    let window = &app.scenes.as_ref().unwrap().window;
+                    let sheet: Option<Retained<AnyObject>> = msg_send![window, attachedSheet];
+                    if let Some(sheet) = sheet {
+                        editor_shown = true;
+                        let _: () = msg_send![window, endSheet:&*sheet, returnCode:1002isize];
+                    }
+                });
+                super::diagnostics::pump(0.25);
+                let answered = scene_alert_reply(1002, None);
+                let delivery =
+                    APP.with_borrow(|app| app.as_ref().unwrap().shortcuts.post_local_scene_press());
+                super::diagnostics::pump(0.6);
+                let mut app = APP.with(|cell| cell.borrow_mut().take()).unwrap();
+                std::mem::swap(&mut app.tile_manager, &mut manager);
+                panel = app.scenes.take().unwrap();
+                delivery?;
+                if !editor_shown
+                    || !answered.get()
+                    || !scene::remove(defaults, &saved)
+                    || scene::binding(defaults, &saved).is_some()
+                {
+                    return Err("El atajo no pidió confirmación o no pudo eliminarse.".into());
+                }
+                println!(
+                    "PASS: editor AppKit y atajo Carbon de una escena, conflicto rechazado y cancelación."
+                );
+            }
             panel.captured_windows.remove(&saved);
             displays.push(offline);
             let offline_id = scene_library::save(defaults, "Pantalla ausente", &displays)?;
@@ -1324,7 +1848,7 @@ pub(crate) fn check_scene_fixture(
             if !problem.apps.is_empty() || !problem.can_apply {
                 return Err("La escena ofreció abrir una app no instalada.".into());
             }
-            app.resume_scene(entry, &origin, Vec::new());
+            app.resume_scene(entry, &origin, Vec::new(), false);
             std::mem::swap(&mut app.tile_manager, &mut manager);
             panel = app.scenes.take().unwrap();
             for (ordinal, target) in expected.window_frames(area, 10.) {
@@ -1351,9 +1875,36 @@ pub(crate) fn check_scene_fixture(
                     return Err("El bundle de lanzamiento debe ser un fixture desechable.".into());
                 }
                 let mut launch_scene = displays[0].clone();
-                launch_scene.bundles.fill(bundle.clone());
+                launch_scene.bundles.truncate(1);
+                launch_scene
+                    .bundles
+                    .extend([bundle.clone(), bundle.clone(), bundle.clone()]);
+                launch_scene.distribution = "2 1 4 0 0 h0.49 v0.53 w0 w1 v0.51 w2 w3".into();
+                let mut frames = scene_library::ordinal_desktop(&launch_scene)
+                    .ok_or("Distribución de apertura inválida.")?
+                    .window_frames(area, 10.);
+                frames.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+                let fixture_window_id = ids[0];
+                let window =
+                    ax::window_for_id(fixture_pid, ids[0]).ok_or("Falta la ventana abierta")?;
+                let original = geometry(ids[0])?;
+                launch_scene.geometry = Some(crate::tile_manager::scenes::SceneGeometry {
+                    area,
+                    frames: frames.iter().map(|&(_, r)| ax::integral_frame(r)).collect(),
+                    titles: std::iter::once(crate::tile_manager::scenes::scene_title(window.0))
+                        .chain((1..=3).map(|i| format!("AMSpace fixture {i}")))
+                        .collect(),
+                    tiled: 4,
+                    groups: Vec::new(),
+                });
                 let id = scene_library::save(defaults, "Apertura", &[launch_scene])?;
                 let mut app = App::build(controller.clone(), prefs.clone());
+                app.tile_manager.restrict_scene_fixture();
+                crate::tile_manager::close_diagnostics::admit_launched_fixture(
+                    &mut app.tile_manager,
+                    fixture_pid,
+                    area,
+                );
                 let entry = scene_library::entry(defaults, &id).unwrap();
                 let review = app.tile_manager.review_scene(defaults, &entry.displays)?;
                 let unfilled = quick_choices(&review, None);
@@ -1382,25 +1933,13 @@ pub(crate) fn check_scene_fixture(
                     msg_send![&prefs, removeObjectForKey:&*NSString::from_str(OPEN_MISSING)];
                 APP.with(|cell| *cell.borrow_mut() = Some(app));
                 let answer = |response: isize| {
+                    let answered = scene_alert_reply(response, None);
                     with_app(|app| app.restore_scene(&id));
-                    let answered = std::rc::Rc::new(std::cell::Cell::new(false));
-                    let flag = answered.clone();
-                    let complete = block2::RcBlock::new(move |_: Obj| {
-                        let modal: Obj = msg_send![native_app, modalWindow];
-                        if !modal.is_null() {
-                            flag.set(true);
-                            let _: () = msg_send![native_app, stopModalWithCode:response];
-                        }
-                    });
-                    let timer: Retained<AnyObject> = msg_send![class!(NSTimer),
-                        timerWithTimeInterval:0.1f64, repeats:false, block:&*complete];
-                    let run_loop: Obj = msg_send![class!(NSRunLoop), mainRunLoop];
-                    let _: () = msg_send![run_loop, addTimer:&*timer, forMode:ns_string!("NSModalPanelRunLoopMode")];
                     super::diagnostics::pump(0.15);
                     answered.get()
                 };
-                let declined = answer(1002) && running() == 0;
-                let accepted = answer(1001);
+                let declined = answer(1003) && running() == 0 && geometry(ids[0])? == original;
+                let accepted = answer(1000);
                 let end = Instant::now() + Duration::from_secs(12);
                 let (pid, launched) = loop {
                     let apps: Obj = msg_send![class!(NSRunningApplication),
@@ -1412,6 +1951,7 @@ pub(crate) fn check_scene_fixture(
                         let (ids, done) = APP.with(|cell| {
                             let mut borrowed = cell.borrow_mut();
                             let app = borrowed.as_mut().unwrap();
+                            // Admit only the test PID; the original fixture is already present.
                             let ids =
                                 crate::tile_manager::close_diagnostics::admit_launched_fixture(
                                     &mut app.tile_manager,
@@ -1423,6 +1963,11 @@ pub(crate) fn check_scene_fixture(
                         if done {
                             break (pid, ids);
                         }
+                        if ids.len() < 3 && geometry(fixture_window_id)? != original {
+                            return Err(
+                                "La apertura aplicó un reparto provisional antes de tiempo.".into(),
+                            );
+                        }
                     }
                     if Instant::now() >= end {
                         return Err("La carga de las ventanas escalonadas no terminó.".into());
@@ -1433,7 +1978,7 @@ pub(crate) fn check_scene_fixture(
                 let expected = scene_library::ordinal_desktop(&entry.displays[0])
                     .ok_or("Distribución de apertura inválida.")?;
                 let frames = expected.window_frames(area, 10.);
-                if launched.len() != 3 || frames.len() != 3 {
+                if launched.len() != 3 || frames.len() != 4 {
                     return Err(format!(
                         "La carga terminó con {} ventanas de tres.",
                         launched.len()
@@ -1441,7 +1986,12 @@ pub(crate) fn check_scene_fixture(
                 }
                 for (ordinal, wanted) in frames {
                     let wanted = ax::integral_frame(wanted);
-                    let window = ax::window_for_id(pid, launched[ordinal as usize - 1])
+                    let (pid, id) = if ordinal == 1 {
+                        (fixture_pid, ids[0])
+                    } else {
+                        (pid, launched[ordinal as usize - 2])
+                    };
+                    let window = ax::window_for_id(pid, id)
                         .ok_or("Desapareció la ventana recién abierta.")?;
                     let (p, s) = ax::geometry(window.0).ok_or("Sin marco AX tras la apertura.")?;
                     if NSRect::new(p, s) != wanted {
@@ -1457,7 +2007,7 @@ pub(crate) fn check_scene_fixture(
                     );
                 }
                 println!(
-                    "PASS: la opción desactivada no abre; confirmar abre una app y sus tres ventanas escalonadas recuperan sus marcos por AX."
+                    "PASS: el plan respeta la cancelación; confirmar reutiliza una ventana abierta y espera las tres de la app que falta."
                 );
 
                 let apps: Obj = msg_send![class!(NSRunningApplication),
@@ -1481,7 +2031,7 @@ pub(crate) fn check_scene_fixture(
                     super::diagnostics::pump(0.08);
                 }
                 APP.with(|cell| *cell.borrow_mut() = Some(_app));
-                if !answer(1001) {
+                if !answer(1000) {
                     return Err("No se ofreció recuperar una app abierta y oculta.".into());
                 }
                 let end = Instant::now() + Duration::from_secs(4);
@@ -1505,6 +2055,9 @@ pub(crate) fn check_scene_fixture(
                     return Err("La recuperación reemplazó la instancia ya abierta.".into());
                 }
                 println!("PASS: recuperar una app oculta conserva su instancia y sus ventanas.");
+                if !ax::set_frame(window.0, original) || geometry(ids[0])? != original {
+                    return Err("No se recuperó la posición del fixture abierto.".into());
+                }
             }
 
             let saved_frames = ids
@@ -1539,10 +2092,15 @@ pub(crate) fn check_scene_fixture(
             }
             let saved_id = saved.id.clone();
             let mut subset = saved.displays[0].clone();
+            panel.captured_windows.remove(&saved_id);
             let mut app = App::build(controller.clone(), prefs.clone());
             app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
             std::mem::swap(&mut app.tile_manager, &mut manager);
             app.restore_scene(&saved_id);
+            if geometry(ids[0])? == saved_frames[0] {
+                return Err("La escena movió ventanas antes de confirmar el plan.".into());
+            }
+            approve_fixture_scene(&mut app)?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
             panel = app.scenes.take().unwrap();
             for (&id, &frame) in ids.iter().zip(&saved_frames) {
@@ -1564,7 +2122,7 @@ pub(crate) fn check_scene_fixture(
             }
             app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
             std::mem::swap(&mut app.tile_manager, &mut manager);
-            app.restore_scene(&saved_id);
+            restore_fixture_scene(&mut app, &saved_id)?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
             panel = app.scenes.take().unwrap();
             for (&id, frame) in ids.iter().zip(saved_frames) {
@@ -1579,30 +2137,78 @@ pub(crate) fn check_scene_fixture(
                 "PASS: la escena recupera posición y tamaño exactos, incluso con uno o dos puntos de deriva."
             );
             subset.bundles.pop();
+            subset.geometry = None;
             subset.distribution = "2 1 2 0 0 v0.37 w0 w1".into();
             let subset_id = scene_library::save(defaults, "Dos puestos", &[subset])?;
             let extra_frame = geometry(extra)?;
             app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
             std::mem::swap(&mut app.tile_manager, &mut manager);
-            app.restore_scene(&subset_id);
+            restore_fixture_scene(&mut app, &subset_id)?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
             panel = app.scenes.take().unwrap();
             if geometry(extra)? != extra_frame
-                || manager.capture_scene(defaults)?.windows.len() != 2
+                || manager.capture_scene(defaults)?.displays[0]
+                    .geometry
+                    .as_ref()
+                    .unwrap()
+                    .tiled
+                    != 2
             {
                 return Err(
                     "La escena no dejó la ventana ajena flotante en su posición original.".into(),
                 );
             }
+            let floating = manager.capture_scene(defaults)?;
+            let floating_id = scene_library::save(defaults, "Con flotante", &floating.displays)?;
             app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
             std::mem::swap(&mut app.tile_manager, &mut manager);
-            app.restore_scene(&saved_id);
+            restore_fixture_scene(&mut app, &saved_id)?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
             panel = app.scenes.take().unwrap();
-            if manager.capture_scene(defaults)?.windows.len() != ids.len() {
+            if manager.capture_scene(defaults)?.displays[0]
+                .geometry
+                .as_ref()
+                .unwrap()
+                .tiled
+                != ids.len()
+            {
                 return Err("La escena completa no recuperó la ventana flotante.".into());
             }
-            println!("PASS: la ventana ajena no se mueve y otra escena recupera esa flotante.");
+            app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
+            std::mem::swap(&mut app.tile_manager, &mut manager);
+            restore_fixture_scene(&mut app, &floating_id)?;
+            std::mem::swap(&mut app.tile_manager, &mut manager);
+            let mut roundtrip = manager.capture_scene(defaults)?;
+            let recovered = roundtrip.displays.remove(0).geometry.unwrap();
+            if recovered.tiled != 2
+                || recovered.frames != floating.displays[0].geometry.as_ref().unwrap().frames
+                || geometry(extra)? != extra_frame
+            {
+                return Err(
+                    "La escena persistida no recuperó el marco ni el estado flotante.".into(),
+                );
+            }
+            std::mem::swap(&mut app.tile_manager, &mut manager);
+            restore_fixture_scene(&mut app, &saved_id)?;
+            std::mem::swap(&mut app.tile_manager, &mut manager);
+            panel = app.scenes.take().unwrap();
+            println!(
+                "PASS: restauración persistida de marcos exactos, incluidas ventanas flotantes."
+            );
+            let group = manager.capture_scene_group_fixture(defaults, &ids[..2])?;
+            let group_id = scene_library::save(defaults, "Con pestañas", &group.displays)?;
+            std::mem::swap(&mut app.tile_manager, &mut manager);
+            restore_fixture_scene(&mut app, &saved_id)?;
+            restore_fixture_scene(&mut app, &group_id)?;
+            std::mem::swap(&mut app.tile_manager, &mut manager);
+            let recovered = manager.capture_scene(defaults)?;
+            if recovered.displays[0].geometry.as_ref() != group.displays[0].geometry.as_ref() {
+                return Err("La escena no recuperó el grupo, su orden y pestaña activa.".into());
+            }
+            std::mem::swap(&mut app.tile_manager, &mut manager);
+            restore_fixture_scene(&mut app, &saved_id)?;
+            std::mem::swap(&mut app.tile_manager, &mut manager);
+            println!("PASS: persistencia del grupo, orden, pestaña activa y marcos AX.");
             let settled = ids
                 .iter()
                 .copied()
@@ -1668,6 +2274,7 @@ pub(crate) fn check_scene_fixture(
             crate::tile_manager::save(defaults, "tile.enabled", 1);
             app.restore_scene(&subset_id);
             APP.with(|cell| *cell.borrow_mut() = Some(app));
+            let answered = scene_alert_reply(1000, None);
             let end = Instant::now() + Duration::from_secs(4);
             while Instant::now() < end {
                 with_app(|a| {
@@ -1684,7 +2291,15 @@ pub(crate) fn check_scene_fixture(
             let mut app = APP.with(|cell| cell.borrow_mut().take()).unwrap();
             std::mem::swap(&mut app.tile_manager, &mut manager);
             panel = app.scenes.take().unwrap();
-            if app.scene_restore.is_some() || manager.capture_scene(defaults)?.windows.len() != 2 {
+            if !answered.get()
+                || app.scene_restore.is_some()
+                || manager.capture_scene(defaults)?.displays[0]
+                    .geometry
+                    .as_ref()
+                    .unwrap()
+                    .tiled
+                    != 2
+            {
                 return Err(
                     "La carga pendiente no se aplicó al estabilizarse el escritorio.".into(),
                 );

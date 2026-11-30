@@ -1,7 +1,12 @@
-//! Scene preferences contain display identities, app bundle IDs and ordinal layouts only.
-use crate::{i18n::tr, native::Obj, tile_manager::scenes::SceneDisplay, tiling::Desktop};
+//! Scene preferences use ordinal slots, not process-local window IDs.
+use crate::{
+    i18n::tr,
+    native::{Obj, rect},
+    tile_manager::scenes::{SceneDisplay, SceneGeometry},
+    tiling::Desktop,
+};
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_foundation::{NSString, ns_string};
+use objc2_foundation::{NSRect, NSString, ns_string};
 
 const LIMIT: usize = 64;
 fn key() -> &'static NSString {
@@ -20,10 +25,46 @@ fn valid_text(value: &str, limit: usize) -> bool {
 
 pub(crate) fn ordinal_desktop(display: &SceneDisplay) -> Option<Desktop> {
     let mut desktop = Desktop::configured(Default::default(), None);
-    desktop.order = (1..=display.bundles.len() as u32).collect();
+    let tiled = display
+        .geometry
+        .as_ref()
+        .map_or(display.bundles.len(), |g| g.tiled);
+    desktop.order = (1..=tiled as u32).collect();
+    if tiled == 0 {
+        return display.distribution.is_empty().then_some(desktop);
+    }
     desktop
         .restore_distribution(&display.distribution)
         .then_some(desktop)
+}
+
+fn valid_geometry(g: &SceneGeometry, slots: usize) -> bool {
+    let valid_rect = |r: NSRect| {
+        [r.origin.x, r.origin.y, r.size.width, r.size.height]
+            .into_iter()
+            .all(|n| n.is_finite() && n.abs() <= 1_000_000.)
+            && r.size.width > 0.
+            && r.size.height > 0.
+    };
+    if g.tiled > slots
+        || g.frames.len() != slots
+        || g.titles.len() != slots
+        || !valid_rect(g.area)
+        || !g.frames.iter().copied().all(valid_rect)
+        || g.titles
+            .iter()
+            .any(|t| t.len() > 1024 || t.chars().any(char::is_control))
+    {
+        return false;
+    }
+    let mut seen = [false; 128];
+    g.groups.iter().all(|group| {
+        (2..=slots).contains(&group.len())
+            && group.iter().filter(|&&i| i < g.tiled).count() == 1
+            && group
+                .iter()
+                .all(|&i| i < slots && !std::mem::replace(&mut seen[i], true))
+    })
 }
 
 fn valid(displays: &[SceneDisplay]) -> bool {
@@ -38,7 +79,10 @@ fn valid(displays: &[SceneDisplay]) -> bool {
             {
                 return false;
             }
-            ordinal_desktop(d).is_some()
+            d.geometry
+                .as_ref()
+                .is_none_or(|g| valid_geometry(g, d.bundles.len()))
+                && ordinal_desktop(d).is_some()
         })
 }
 
@@ -52,7 +96,7 @@ fn array<T>(obj: Obj, limit: usize, parse: impl Fn(Obj) -> Option<T>) -> Option<
         return None;
     }
     let count: usize = unsafe { msg_send![obj, count] };
-    if count == 0 || count > limit {
+    if count > limit {
         return None;
     }
     (0..count)
@@ -68,15 +112,99 @@ fn property(dict: Obj, key: &NSString) -> Obj {
     unsafe { msg_send![dict, objectForKey:key] }
 }
 
+fn number(obj: Obj) -> Option<f64> {
+    (!obj.is_null() && unsafe { msg_send![obj, isKindOfClass:class!(NSNumber)] })
+        .then(|| unsafe { msg_send![obj, doubleValue] })
+}
+
+fn slot(obj: Obj) -> Option<usize> {
+    let n = number(obj)?;
+    ((0. ..=128.).contains(&n) && n.fract() == 0.).then_some(n as usize)
+}
+
+fn frame(obj: Obj) -> Option<NSRect> {
+    let [x, y, width, height] = array(obj, 4, number)?.try_into().ok()?;
+    Some(rect(x, y, width, height))
+}
+
+fn parse_geometry(obj: Obj) -> Option<SceneGeometry> {
+    if !is_dict(obj) {
+        return None;
+    }
+    Some(SceneGeometry {
+        area: frame(property(obj, ns_string!("area")))?,
+        frames: array(property(obj, ns_string!("frames")), 128, frame)?,
+        titles: array(property(obj, ns_string!("titles")), 128, string)?,
+        tiled: slot(property(obj, ns_string!("tiled")))?,
+        groups: array(property(obj, ns_string!("groups")), 64, |group| {
+            array(group, 128, slot)
+        })?,
+    })
+}
+
+unsafe fn encode_frame(frame: NSRect) -> Retained<AnyObject> {
+    unsafe {
+        let values: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
+        for n in [
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        ] {
+            let value: Obj = msg_send![class!(NSNumber), numberWithDouble:n];
+            let _: () = msg_send![&values, addObject:value];
+        }
+        values
+    }
+}
+
+unsafe fn encode_geometry(g: &SceneGeometry) -> Retained<AnyObject> {
+    unsafe {
+        let dict: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), new];
+        let frames: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
+        let titles: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
+        let groups: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
+        for (&frame, title) in g.frames.iter().zip(&g.titles) {
+            let _: () = msg_send![&frames, addObject:&*encode_frame(frame)];
+            let _: () = msg_send![&titles, addObject:&*NSString::from_str(title)];
+        }
+        for slots in &g.groups {
+            let group: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
+            for &slot in slots {
+                let value: Obj = msg_send![class!(NSNumber), numberWithUnsignedInteger:slot];
+                let _: () = msg_send![&group, addObject:value];
+            }
+            let _: () = msg_send![&groups, addObject:&*group];
+        }
+        let tiled: Obj = msg_send![class!(NSNumber), numberWithUnsignedInteger:g.tiled];
+        let _: () = msg_send![&dict, setObject:tiled, forKey:ns_string!("tiled")];
+        for (key, value) in [
+            (ns_string!("area"), encode_frame(g.area)),
+            (ns_string!("frames"), frames),
+            (ns_string!("titles"), titles),
+            (ns_string!("groups"), groups),
+        ] {
+            let _: () = msg_send![&dict, setObject:&*value, forKey:key];
+        }
+        dict
+    }
+}
+
 fn parse_display(obj: Obj) -> Option<SceneDisplay> {
     if !is_dict(obj) {
         return None;
     }
+    let geometry = property(obj, ns_string!("geometry"));
     Some(SceneDisplay {
         uuid: string(property(obj, ns_string!("uuid")))?,
         name: string(property(obj, ns_string!("name")))?,
         distribution: string(property(obj, ns_string!("layout")))?,
         bundles: array(property(obj, ns_string!("apps")), 128, string)?,
+        geometry: if geometry.is_null() {
+            None
+        } else {
+            Some(parse_geometry(geometry)?)
+        },
     })
 }
 
@@ -169,6 +297,9 @@ pub(crate) fn save(
                 let _: () = msg_send![&apps, addObject:&*NSString::from_str(bundle)];
             }
             let _: () = msg_send![&record, setObject:&*apps, forKey:ns_string!("apps")];
+            if let Some(g) = &d.geometry {
+                let _: () = msg_send![&record, setObject:&*encode_geometry(g), forKey:ns_string!("geometry")];
+            }
             let _: () = msg_send![&screens, addObject:&*record];
         }
         let entry: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), new];
@@ -214,6 +345,7 @@ mod tests {
                 uuid: "fixture-screen".into(),
                 distribution: desktop.save_distribution(area).unwrap(),
                 bundles: vec!["app.notes".into(), "app.notes".into()],
+                geometry: None,
             }];
             let id = save(prefs, "  Trabajo  ", &displays).unwrap();
             assert!(save(prefs, "trabajo", &displays).is_err());
@@ -225,6 +357,27 @@ mod tests {
             let display = &entry.displays[0];
             assert_eq!(display.uuid, displays[0].uuid);
             assert_eq!(display.bundles, displays[0].bundles);
+            assert!(display.geometry.is_none());
+            let mut mixed = displays[0].clone();
+            mixed.bundles.resize(4, "app.notes".into());
+            let geometry = SceneGeometry {
+                area,
+                frames: vec![rect(111., 120., 350., 443.); 4],
+                titles: ["Uno", "Dos", "Otra pestaña", "Flotante"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                tiled: 2,
+                groups: vec![vec![2, 0]],
+            };
+            mixed.geometry = Some(geometry.clone());
+            let mixed_id = save(prefs, "Mixta", std::slice::from_ref(&mixed)).unwrap();
+            assert_eq!(
+                super::entry(prefs, &mixed_id).unwrap().displays[0].geometry,
+                Some(geometry)
+            );
+            mixed.geometry.as_mut().unwrap().groups.push(vec![2, 1]);
+            assert!(save(prefs, "Inválida", &[mixed]).is_err());
+            remove(prefs, &mixed_id);
             let mut restarted = Desktop::configured(Layout::Spiral, None);
             restarted.reconcile(&[15, 14], area, 10.);
             assert!(restarted.restore_distribution(&display.distribution));

@@ -1827,6 +1827,19 @@ impl Desktop {
         self.order = order;
         true
     }
+
+    /// Install groups from a validated scene without rebuilding the saved tree.
+    pub(crate) fn install_scene_groups(&mut self, groups: Vec<Group>) {
+        self.groups = groups;
+    }
+
+    pub(crate) fn same_scene_topology(&self, saved: &Self) -> bool {
+        self.layout == saved.layout
+            && self.order == saved.order
+            && self.grid == saved.grid
+            && self.resized == saved.resized
+            && self.groups == saved.groups
+    }
     /// Preserve the chosen topology. Only clamp divisions that became too small;
     /// never silently replace a spiral with a grid.
     pub fn fit(&mut self, area: NSRect, gap: f64) {
