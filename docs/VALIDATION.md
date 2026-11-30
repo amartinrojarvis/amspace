@@ -1,3 +1,13 @@
+## 0.10.17/build 125 — Recuperación de la admisión del mosaico
+
+- Referencia: los 13 diagnósticos gráficos de `scripts/e2e.sh` pasaron sobre 0.10.16, con el dominio de preferencias intacto. La pérdida de una admisión se estudió en el código y se sometió a fallos controlados; no se observó el incidente del MacBook Air en esa sesión.
+- Tras una consulta fallida no se repiten geometrías antiguas. El siguiente inventario válido vuelve a reconciliar aunque la lista no haya cambiado; los avisos sin propietario usan un escaneo y reintentos acotados. No se añade un reloj periódico a la ruta cubierta por eventos.
+- `./scripts/check.sh` sobre `9dda359af3`: formato, Clippy y plist correctos; 329 pruebas aprobadas y diez diagnósticos/benchmarks ignorados por defecto. La matriz incluye traslados entre las ocho plantillas, sesiones reproducibles de 500 acciones y permutaciones de topología. Las regresiones de esta versión incluyen filas Quartz incompletas, pérdida de autoridad y avisos sin propietario hasta que vuelve el reposo.
+- [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46449563255) aprobada sobre el commit del bundle. `scripts/e2e.sh` pasó 13 diagnósticos de la 0.10.17, incluidos pestañas, cierre, observadores AX, redimensionado, escenas y atajos; las preferencias de la aplicación instalada permanecieron idénticas.
+- `scripts/check-scene-launch.sh` pasó 24 escenarios en un MacBook Pro M1 Max con dos monitores físicos (horizontal y vertical). Restauró cinco ventanas con marcos y pertenencia nativa exactos tras un traslado, sin tocar la pantalla excluida en una escena de una sola pantalla. También pasó aperturas escalonadas, títulos duplicados, pestañas, ventanas sobrantes y cancelación.
+- Bundle universal arm64/x86_64. Sin prueba física en el MacBook Air afectado, en Intel o en una sesión de varias horas; no se midió energía ni se sustituyó la aplicación instalada.
+- Las cinco descargas de [v0.10.17](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.17) fueron verificadas sin sesión. El ZIP, el catálogo y el DMG conservaron sus firmas Ed25519; el DMG montado en solo lectura contenía el binario universal exacto, el enlace a Aplicaciones, el fondo y la guía.
+
 ## 0.10.16/build 124 — Admisión con un inventario AX parcial
 
 - `./scripts/check.sh`: 327 pruebas aprobadas y diez ignoradas sobre el commit del bundle. La regresión verifica que dos IDs confirmados sobreviven a una fila sin identificar, y que esa muestra parcial no prueba la ausencia de otro ID. Una superficie de escritorio identificada no invalida el inventario.
