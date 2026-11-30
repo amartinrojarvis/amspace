@@ -13,6 +13,7 @@ struct Admission {
 pub(super) struct Work {
     pub(super) reduced: bool,
     pub(super) owners: HashSet<i32>,
+    pub(super) reflow: HashSet<Workspace>,
     pub(super) inventory: bool,
     pub(super) authority_missing: bool,
     pub(super) full: bool,
@@ -84,6 +85,7 @@ impl Work {
     }
     pub(super) fn reset_pending(&mut self) {
         self.owners.clear();
+        self.reflow.clear();
         self.admissions.clear();
         self.inventory = false;
         self.grace_at = None;
@@ -170,7 +172,8 @@ impl Manager {
                 FRAME
             });
         }
-        if self.dirty || self.events.inventory || self.events.full {
+        if self.dirty || self.events.inventory || self.events.full || !self.events.reflow.is_empty()
+        {
             return Some(Duration::ZERO);
         }
         let times = self

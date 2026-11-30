@@ -4115,22 +4115,43 @@ impl Manager {
                             verification.target
                         );
                     }
-                    let minimum = self
-                        .minimum_sizes
-                        .entry(id)
-                        .or_insert(objc2_foundation::NSSize::new(80., 60.));
-                    if actual.size.width > verification.target.size.width + 2. {
-                        minimum.width = minimum.width.max(actual.size.width);
-                    }
-                    if actual.size.height > verification.target.size.height + 2. {
-                        minimum.height = minimum.height.max(actual.size.height);
-                    }
-                    self.constrained.insert(id, (verification.target, actual));
-                    self.verifications.remove(&id);
-                    self.last_error=Some(crate::i18n::tr("Una ventana limita su tamaño o posición; prueba otra plantilla o déjala flotante.").into());
+                    let target = verification.target;
+                    self.record_placement_limit(id, w.space, target, actual);
                 }
             }
         }
+    }
+    fn record_placement_limit(
+        &mut self,
+        id: u32,
+        space: Workspace,
+        target: NSRect,
+        actual: NSRect,
+    ) {
+        let minimum = self
+            .minimum_sizes
+            .entry(id)
+            .or_insert(objc2_foundation::NSSize::new(80., 60.));
+        let previous = *minimum;
+        if actual.size.width > target.size.width + 2. {
+            minimum.width = minimum.width.max(actual.size.width);
+        }
+        if actual.size.height > target.size.height + 2. {
+            minimum.height = minimum.height.max(actual.size.height);
+        }
+        if *minimum != previous {
+            // The compositor has already reported this frame. There may be
+            // no further native event to recompute the neighbours' slots.
+            self.events.reflow.insert(space);
+        }
+        self.constrained.insert(id, (target, actual));
+        self.verifications.remove(&id);
+        self.last_error = Some(
+            crate::i18n::tr(
+                "Una ventana limita su tamaño o posición; prueba otra plantilla o déjala flotante.",
+            )
+            .into(),
+        );
     }
     fn resize_drag(
         &mut self,
@@ -5359,6 +5380,7 @@ impl Manager {
             || self.last_scan.is_none()
             || self.events.full
             || self.events.inventory
+            || !self.events.reflow.is_empty()
             || settling_scan;
         if !scan_due && self.transitions.is_empty() && self.verifications.is_empty() {
             return;
@@ -5417,7 +5439,7 @@ impl Manager {
         self.events.full = false;
         if !full {
             let owners = &self.events.owners;
-            if owners.is_empty() {
+            if owners.is_empty() && self.events.reflow.is_empty() {
                 return;
             }
             let mut touched: HashSet<Workspace> = self
@@ -5438,7 +5460,10 @@ impl Manager {
                     );
                 }
             }
+            touched.extend(self.events.reflow.drain());
             active.retain(|(space, _)| touched.contains(space));
+        } else {
+            self.events.reflow.clear();
         }
         self.events.owners.clear();
         self.last_visible_windows =
@@ -8254,6 +8279,42 @@ mod tests {
         assert!(overflow);
         assert_eq!(frames, [(1, area)]);
         assert_eq!(desktop.order, [1]);
+    }
+
+    #[test]
+    fn confirmed_native_minimum_reflows_without_another_window_event() {
+        let area = rect(0., 0., 1200., 800.);
+        let space = (1, 7);
+        let mut manager = Manager::default();
+        let mut desktop = Desktop::configured(Layout::Spiral, None);
+        desktop.reconcile(&[1, 2], area, 10.);
+        let target = desktop.window_frames(area, 10.)[1].1;
+        let actual = NSRect::new(target.origin, objc2_foundation::NSSize::new(720., 800.));
+        let now = Instant::now();
+
+        manager.record_placement_limit(2, space, target, actual);
+        assert_eq!(manager.next_wake(now, true), Some(Duration::ZERO));
+        assert_eq!(manager.events.reflow.drain().collect::<Vec<_>>(), [space]);
+        let (frames, overflow) = reconcile_scan(
+            &mut desktop,
+            &[1, 2],
+            area,
+            None,
+            &manager.minimum_sizes,
+            &manager.constrained,
+        )
+        .unwrap();
+        assert!(!overflow);
+        assert_eq!(frames.len(), 2);
+        assert!(
+            frames
+                .iter()
+                .any(|(id, frame)| *id == 2 && frame.size.width >= 720.)
+        );
+        assert_eq!(overlap(frames[0].1, frames[1].1), 0.);
+
+        manager.record_placement_limit(2, space, target, actual);
+        assert_eq!(manager.next_wake(now, true), None);
     }
 
     #[test]
