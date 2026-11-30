@@ -171,7 +171,7 @@ fn prepare_app(
                 prepared = context.is_current() && msg_send![app, unhide];
                 return (preparation_result(prepared), prepared);
             }
-            let can_request = complete
+            let can_request = inventory.complete
                 && !hidden
                 && !crate::focus::secure_input()
                 && !ax::focus_is_protected(pid);
