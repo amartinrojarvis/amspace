@@ -1,8 +1,13 @@
 ## 0.10.6/build 114 — Ventanas minimizadas y alcance de escenas
 
 - Reproducido en macOS 27.2.1 arm64 con dos pantallas físicas: una ventana AppKit minimizada tenía `AXWindow`/`AXDialog` aunque no era modal. Una escena con su título guardado y dos ventanas visibles de la misma app volvía a ofrecer su recuperación tras corregir el recuento, pero AX seguía bloqueado por la comprobación de subrol. Después del cambio, el diagnóstico confirmó que volvía a estar visible con el mismo PID e ID.
-- El commit `e644cc2f0b` pasó 324 pruebas (diez ignoradas), formato, Clippy y validación del plist.
+- El commit definitivo `e326976317` pasó 324 pruebas (diez ignoradas), formato, Clippy y validación del plist. Pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46373532941) y se generó el bundle universal arm64/x86_64.
 - El bundle universal repitió la recuperación AppKit y el aislamiento de las pantallas. `--check-floating-transfer` movió únicamente una ventana desechable a otro Space sin seguirla ni cambiar el marco. `--check-window-motion` confirmó la geometría intermedia y final de tres ventanas por AX y WindowServer (9 pasos, mediana de trabajo 5,07 ms en esa ejecución; no mide tiempo al píxel ni consumo).
+- El diagnóstico del borde falló inicialmente al deducir el orden de una lista que incluye ventanas fuera de pantalla. Con la lista en pantalla ordenada por CoreGraphics y niveles separados para los fixtures, pasó sobre el bundle definitivo: borde visible, encajado y sin foco bajo una cubierta que deja pasar clics. No cambió el comportamiento del borde de producción.
+- Los 13 escenarios nativos de `scripts/e2e.sh` pasaron en el bundle definitivo: cierre y reentrada, pestañas, foco y apilado, las ocho plantillas, ajuste en vivo, observadores AX, escenas, atajos y avisos en español e inglés. Las preferencias persistentes quedaron idénticas.
+- Las cinco descargas anónimas de [v0.10.6](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.6) coincidieron con los artefactos locales. El DMG firmado se montó en solo lectura: firma ad hoc válida, ejecutable universal exacto, build 114, enlace a Aplicaciones, fondo y guía.
+- La copia inmutable del ZIP en `updates` (`3a45a5565c`) se descargó sin autenticar; coincidieron bytes, tamaño, versión, build y firma Ed25519 del catálogo.
+- No se midieron el consumo energético, la latencia física ni una sesión de varias horas. La compilación universal no acredita ejecución en Intel. No se sustituyó la instalación en uso.
 
 ## 0.10.5/build 113 — Carga de escenas de trabajo
 
