@@ -7,6 +7,7 @@
 - `scripts/check-scene-launch.sh` pasó 24 escenarios en un MacBook Pro M1 Max con dos monitores físicos (horizontal y vertical). Restauró cinco ventanas con marcos y pertenencia nativa exactos tras un traslado, sin tocar la pantalla excluida en una escena de una sola pantalla. También pasó aperturas escalonadas, títulos duplicados, pestañas, ventanas sobrantes y cancelación.
 - Bundle universal arm64/x86_64. Sin prueba física en el MacBook Air afectado, en Intel o en una sesión de varias horas; no se midió energía ni se sustituyó la aplicación instalada.
 - Las cinco descargas de [v0.10.17](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.17) fueron verificadas sin sesión. El ZIP, el catálogo y el DMG conservaron sus firmas Ed25519; el DMG montado en solo lectura contenía el binario universal exacto, el enlace a Aplicaciones, el fondo y la guía.
+- El ZIP descargado de `updates/0.10.17` coincide byte a byte con el firmado. La URL de `SUFeedURL` devolvió el catálogo firmado idéntico con y sin compresión. Sparkle 2.10.1, usando la configuración de un bundle 0.10.16 y un entorno de prueba, detectó 0.10.17/build 125; no se instaló desde ese proceso.
 
 ## 0.10.16/build 124 — Admisión con un inventario AX parcial
 
