@@ -125,14 +125,14 @@ unsafe fn check_settings_layout(
                         }
                         if section == SettingsPage::Mosaic {
                             let action: Obj = msg_send![document, viewWithTag:130isize];
-                            let setting: Obj = msg_send![document, viewWithTag:137isize];
-                            if [action, setting].into_iter().any(|control| {
-                                if control.is_null() {
-                                    return true;
-                                }
-                                let frame: NSRect = msg_send![control, frame];
-                                frame.origin.y < extent.size.height - visible.size.height
-                            }) {
+                            if action.is_null() || {
+                                let frame: NSRect = msg_send![action, frame];
+                                let hidden: bool = msg_send![action, isHiddenOrHasHiddenAncestor];
+                                hidden
+                                    || frame.origin.y < visible.origin.y - 0.5
+                                    || frame.origin.y + frame.size.height
+                                        > visible.origin.y + visible.size.height + 0.5
+                            } {
                                 return Err(format!(
                                     "{name}: escenas no visibles al abrir Mosaico."
                                 ));
