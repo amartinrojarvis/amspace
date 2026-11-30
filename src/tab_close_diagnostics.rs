@@ -237,6 +237,81 @@ pub(crate) fn observe_scene_reentry(manager: &mut Manager, defaults: Obj) {
     }
 }
 
+pub(crate) fn apply_scene_fixture(
+    manager: &mut Manager,
+    defaults: Obj,
+    review: &scenes::SceneReview,
+    choices: &[Option<u32>],
+) -> Result<(), String> {
+    let mut apply = manager.prepare_scene(defaults, review, choices)?;
+    finish_scene_fixture(manager, defaults, &mut apply)
+}
+
+fn finish_scene_fixture(
+    manager: &mut Manager,
+    defaults: Obj,
+    apply: &mut scenes::SceneApply,
+) -> Result<(), String> {
+    while let Some(after) = manager.step_scene(defaults, apply)? {
+        pump(after.as_secs_f64().max(0.001));
+    }
+    Ok(())
+}
+
+fn check_scene_interruption(
+    manager: &mut Manager,
+    defaults: Obj,
+    review: &scenes::SceneReview,
+    choices: &[Option<u32>],
+) -> Result<(), String> {
+    let original = choices
+        .iter()
+        .flatten()
+        .map(|id| {
+            let w = &manager.windows[id];
+            let frame =
+                ws::owned_visible_frame(w.pid, *id).ok_or("Sin marco inicial del fixture")?;
+            let space = spaces::window_space(*id).ok_or("Sin Space inicial del fixture")?;
+            Ok((*id, w.pid, frame, space))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut apply = manager.prepare_scene(defaults, review, choices)?;
+    if manager.step_scene(defaults, &mut apply)?.is_none() {
+        return Err("La escena terminó antes de la interrupción de prueba".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        if original.iter().any(|&(id, pid, frame, _)| {
+            ws::owned_visible_frame(pid, id).is_some_and(|current| current != frame)
+        }) {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("La interrupción no llegó después de un cambio físico".into());
+        }
+        pump(0.01);
+    }
+    apply.cancel("Interrupción deliberada del fixture.".into());
+    if finish_scene_fixture(manager, defaults, &mut apply).is_ok() {
+        return Err("La escena interrumpida informó éxito".into());
+    }
+    for (id, pid, frame, space) in original {
+        let w = &manager.windows[&id];
+        if ax::geometry(w.element.0).map(|(p, s)| NSRect::new(p, s)) != Some(frame)
+            || ws::owned_visible_frame(pid, id) != Some(frame)
+            || spaces::window_space(id) != Some(space)
+        {
+            return Err(format!(
+                "La recuperación no devolvió el fixture {id} a su posición inicial"
+            ));
+        }
+    }
+    println!(
+        "PASS: interrumpir una escena tras un traslado nativo recupera los marcos y Spaces iniciales."
+    );
+    Ok(())
+}
+
 fn check_scene_displays(
     manager: &mut Manager,
     pid: i32,
@@ -364,7 +439,9 @@ fn check_scene_displays(
                 pump(0.02);
             }
             let review = manager.review_scene(defaults, &scene.displays)?;
-            manager.apply_scene(defaults, &review, &choices)?;
+            check_scene_interruption(manager, defaults, &review, &choices)?;
+            let review = manager.review_scene(defaults, &scene.displays)?;
+            apply_scene_fixture(manager, defaults, &review, &choices)?;
             for (id, key, frame) in expected {
                 let w = &manager.windows[&id];
                 let (p, s) = ax::geometry(w.element.0).ok_or("Sin marco final")?;
@@ -401,7 +478,7 @@ fn check_scene_displays(
                     "La vista previa incluyó ventanas de una pantalla no participante".into(),
                 );
             }
-            manager.apply_scene(defaults, &review, &choices)?;
+            apply_scene_fixture(manager, defaults, &review, &choices)?;
             for id in &ids[3..] {
                 if ax::flag(manager.windows[id].element.0, "AXMinimized") {
                     return Err("Se minimizó una ventana de una pantalla no participante".into());
@@ -441,7 +518,7 @@ fn check_scene_displays(
             }
             let review = manager.review_scene(defaults, &entry.displays)?;
             let choices = crate::ui::diagnostics::quick_choices(&review, None);
-            manager.apply_scene(defaults, &review, &choices)?;
+            apply_scene_fixture(manager, defaults, &review, &choices)?;
             let recovered = manager.capture_scene(defaults)?;
             if recovered
                 .displays

@@ -59,6 +59,9 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "La pantalla o el escritorio han cambiado. Vuelve a cargar la escena." => {
             "The display or desktop changed. Load the scene again."
         }
+        "Hay varios escritorios posibles. Abre el correcto y vuelve a cargar la escena." => {
+            "Several desktops match. Open the correct one and load the scene again."
+        }
         "Abriendo aplicaciones y esperando sus ventanas…" => {
             "Opening apps and waiting for their windows…"
         }

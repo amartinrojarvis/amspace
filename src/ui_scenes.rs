@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     i18n::tr,
     scene_library,
-    tile_manager::scenes::{SceneReview, SceneWindow},
+    tile_manager::scenes::{SceneApply, SceneReview, SceneWindow},
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver};
@@ -31,12 +31,38 @@ enum RestorePhase {
         screens: Vec<crate::native::ScreenGeometry>,
     },
     Waiting(SceneReview, SceneLaunch),
+    Applying {
+        apply: Box<SceneApply>,
+        partial: bool,
+    },
+}
+
+// Only fixed stage labels; no scene names, document titles or window IDs.
+fn scene_log(stage: &str, event: &str) {
+    unsafe {
+        libc::syslog(
+            libc::LOG_NOTICE,
+            c"scene restore: %.*s %.*s".as_ptr(),
+            stage.len() as libc::c_int,
+            stage.as_ptr(),
+            event.len() as libc::c_int,
+            event.as_ptr(),
+        );
+    }
+}
+
+fn scene_extras_changed() -> String {
+    crate::tr_format!(
+        "Han cambiado las ventanas que se minimizarán. Vuelve a revisar la escena.",
+        "The windows to minimize have changed. Review the scene again."
+    )
 }
 
 struct SceneLaunch {
     deadline: Instant,
     pending: Vec<PendingApp>,
     reserved: Vec<Option<SceneWindow>>,
+    approved: Vec<Option<u32>>,
 }
 
 struct PendingApp {
@@ -211,6 +237,10 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
         let Some(restore) = app.scene_restore.take() else {
             return;
         };
+        if app.sleeping {
+            app.scene_restore = Some(restore);
+            return;
+        }
         match restore.phase {
             RestorePhase::Settling {
                 deadline,
@@ -230,6 +260,9 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
                     }
                     if Instant::now() >= deadline {
                         return Err(tr("Espera a que termine el cambio de escritorio.").into());
+                    }
+                    if confirmed {
+                        app.tile_manager.sample_scene_reentry(defaults);
                     }
                     if app.tile_manager.scene_waiting_for_space() {
                         app.queue_scene(
@@ -255,14 +288,18 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
                     }
                 });
                 if let Err(message) = result {
-                    app.show_notice(&message, crate::discovery::NoticeKind::Error);
+                    app.scene_failed(&message);
                 }
             }
             RestorePhase::Ask(origin) => {
-                app.scene_prompt_open = true;
                 let choices = app.scene_choices(&restore.entry.id, &origin);
-                let plan = scene_desktop_plan(&origin, &choices);
-                prompt = Some((restore.entry, origin, plan));
+                match scene_desktop_plan(&origin, &choices) {
+                    Ok(plan) => {
+                        app.scene_prompt_open = true;
+                        prompt = Some((restore.entry, origin, plan));
+                    }
+                    Err(message) => app.scene_failed(message),
+                }
             }
             RestorePhase::Navigating { .. } => {
                 // Only the native switch completion may release this phase.
@@ -270,6 +307,30 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
             }
             RestorePhase::Waiting(origin, launch) => {
                 app.update_scene_launch(restore.entry, origin, launch);
+            }
+            RestorePhase::Applying { mut apply, partial } => {
+                let defaults = Retained::as_ptr(&app.defaults) as Obj;
+                let stage = apply.stage();
+                match app.tile_manager.step_scene(defaults, &mut apply) {
+                    Ok(Some(after)) => {
+                        if apply.stage() != stage {
+                            scene_log(apply.stage(), "entered");
+                        }
+                        app.queue_scene(
+                            restore.entry,
+                            RestorePhase::Applying { apply, partial },
+                            after.as_secs_f64(),
+                        );
+                    }
+                    Ok(None) => {
+                        scene_log("verify", "completed");
+                        app.scene_applied(partial);
+                    }
+                    Err(message) => {
+                        scene_log(stage, "failed");
+                        app.scene_failed(&message);
+                    }
+                }
             }
         }
     });
@@ -328,9 +389,12 @@ type SceneDesktop = (u32, u64, String);
 
 // A hidden window is evidence for navigation only; the fresh AX review after
 // arrival is what authorizes placement. Never infer across display boundaries.
-fn scene_desktop_plan(review: &SceneReview, choices: &[Option<u32>]) -> Vec<SceneDesktop> {
+fn scene_desktop_plan(
+    review: &SceneReview,
+    choices: &[Option<u32>],
+) -> Result<Vec<SceneDesktop>, &'static str> {
     if review.has_unavailable_destinations() {
-        return Vec::new();
+        return Err(tr("Hay pantallas de la escena que no están disponibles."));
     }
     let desktops = crate::spaces::settings_desktops();
     let mut selected = Vec::new();
@@ -355,6 +419,7 @@ fn scene_desktop_plan(review: &SceneReview, choices: &[Option<u32>]) -> Vec<Scen
                 }
                 continue;
             }
+            return Err(tr("Ese escritorio ya no está disponible."));
         }
         if missing.len() >= 2 {
             legacy.insert(display, (current, missing));
@@ -411,16 +476,19 @@ fn scene_desktop_plan(review: &SceneReview, choices: &[Option<u32>]) -> Vec<Scen
             }
         }
         for (display, evidence) in evidence {
-            if let Some(space) = unambiguous_scene_desktop(&evidence) {
+            let target = unambiguous_scene_desktop(&evidence).map_err(|()| {
+                tr("Hay varios escritorios posibles. Abre el correcto y vuelve a cargar la escena.")
+            })?;
+            if let Some(space) = target {
                 selected.push((display, space, hidden[&space].2.title()));
             }
         }
     }
     selected.sort_unstable_by_key(|(display, _, _)| *display);
-    selected
+    Ok(selected)
 }
 
-fn unambiguous_scene_desktop(evidence: &[(u64, &str, Option<usize>)]) -> Option<u64> {
+fn unambiguous_scene_desktop(evidence: &[(u64, &str, Option<usize>)]) -> Result<Option<u64>, ()> {
     // On a legacy scene, require two independent apps or two distinct exact
     // slots. Two windows from one app at arbitrary frames are not sufficient.
     let mut first = HashMap::new();
@@ -430,7 +498,7 @@ fn unambiguous_scene_desktop(evidence: &[(u64, &str, Option<usize>)]) -> Option<
         let distinct_slots = exact.zip(*first_exact).is_some_and(|(a, b)| a != b);
         if app != *first_app || distinct_slots {
             if selected.is_some_and(|id| id != space) {
-                return None;
+                return Err(());
             }
             selected = Some(space);
         }
@@ -438,7 +506,7 @@ fn unambiguous_scene_desktop(evidence: &[(u64, &str, Option<usize>)]) -> Option<
             *first_exact = exact;
         }
     }
-    selected
+    Ok(selected)
 }
 
 #[cfg(test)]
@@ -446,7 +514,7 @@ fn unambiguous_scene_desktop(evidence: &[(u64, &str, Option<usize>)]) -> Option<
 fn legacy_scene_navigation_requires_independent_evidence() {
     assert_eq!(
         unambiguous_scene_desktop(&[(1, "spark", None), (1, "brave", None), (5, "brave", None)]),
-        Some(1)
+        Ok(Some(1))
     );
     assert_eq!(
         unambiguous_scene_desktop(&[
@@ -454,15 +522,15 @@ fn legacy_scene_navigation_requires_independent_evidence() {
             (1, "brave", Some(0)),
             (1, "brave", Some(2))
         ]),
-        Some(1)
+        Ok(Some(1))
     );
     assert_eq!(
         unambiguous_scene_desktop(&[(1, "brave", None), (1, "brave", None)]),
-        None
+        Ok(None)
     );
     assert_eq!(
         unambiguous_scene_desktop(&[(1, "brave", Some(0)), (1, "brave", Some(0))]),
-        None
+        Ok(None)
     );
     assert_eq!(
         unambiguous_scene_desktop(&[
@@ -471,7 +539,7 @@ fn legacy_scene_navigation_requires_independent_evidence() {
             (5, "spark", None),
             (5, "brave", None)
         ]),
-        None
+        Err(())
     );
 }
 
@@ -1070,15 +1138,58 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn preparing_scene_apps(&self) -> bool {
-        matches!(
-            self.scene_restore.as_ref().map(|restore| &restore.phase),
-            Some(RestorePhase::Waiting(..))
-        )
+    pub(super) fn scene_owns_geometry(&self) -> bool {
+        self.scene_restore.as_ref().is_some_and(|restore| {
+            matches!(
+                restore.phase,
+                RestorePhase::Navigating { .. }
+                    | RestorePhase::Settling {
+                        confirmed: true,
+                        ..
+                    }
+                    | RestorePhase::Waiting(..)
+                    | RestorePhase::Applying { .. }
+            )
+        })
+    }
+
+    pub(super) fn wake_scene(&self) {
+        if !self.sleeping
+            && self.scene_restore.as_ref().is_some_and(|r| {
+                matches!(
+                    r.phase,
+                    RestorePhase::Waiting(..) | RestorePhase::Applying { .. }
+                )
+            })
+        {
+            schedule_app_callback(
+                Retained::as_ptr(&self.target) as Obj,
+                sel!(sceneLaunchProgress:),
+                0.,
+            );
+        }
+    }
+
+    pub(super) fn cancel_scene(&mut self, reason: &str) {
+        if let Some(Restore {
+            phase: RestorePhase::Applying { apply, .. },
+            ..
+        }) = &mut self.scene_restore
+        {
+            apply.cancel(reason.to_owned());
+            scene_log("rollback", "requested");
+            self.wake_scene();
+        } else if let Some(restore) = self.scene_restore.take() {
+            if matches!(restore.phase, RestorePhase::Navigating { .. }) {
+                self.switching = None;
+            }
+            scene_log("preparation", "cancelled");
+            self.kick_tiling();
+        }
     }
 
     pub(super) fn restore_scene(&mut self, id: &str) {
-        if self.scene_prompt_open {
+        if self.scene_prompt_open || self.scene_owns_geometry() {
             return;
         }
         let defaults = Retained::as_ptr(&self.defaults) as Obj;
@@ -1125,11 +1236,14 @@ impl App {
         let result = (|| -> Result<(), String> {
             let fresh = self.scene_after_wait(defaults, &entry, origin)?;
             let choices = self.scene_choices(&entry.id, &fresh);
-            if scene_desktop_plan(&fresh, &choices) != plan {
+            if scene_desktop_plan(&fresh, &choices)? != plan {
                 return Err(tr(
                     "La pantalla o el escritorio han cambiado. Vuelve a cargar la escena.",
                 )
                 .into());
+            }
+            if fresh.adds_extras(&choices, origin, &self.scene_choices(&entry.id, origin)) {
+                return Err(scene_extras_changed());
             }
             if plan.is_empty() {
                 self.resume_scene(entry, fresh);
@@ -1171,6 +1285,7 @@ impl App {
             return Err(tr("Hay una entrada segura activa; termina ese cuadro de diálogo.").into());
         }
         let switch = crate::space_switch::Switch::start(target).map_err(str::to_owned)?;
+        scene_log("navigation", "entered");
         self.start_desktop_switch(switch);
         self.scene_restore = Some(Restore {
             entry,
@@ -1232,6 +1347,8 @@ impl App {
     }
 
     fn scene_failed(&mut self, message: &str) {
+        self.kick_tiling();
+        self.update_tile_timer();
         self.show_notice(message, crate::discovery::NoticeKind::Error);
         if let Some(panel) = &self.scenes {
             unsafe { text(panel.status, message) };
@@ -1295,6 +1412,7 @@ impl App {
                         .map(|candidate| candidate.live_identity())
                 })
                 .collect();
+            scene_log("launch", "entered");
             let pending = apps
                 .into_iter()
                 .map(|(id, url, titles)| PendingApp::request(id, url, &titles))
@@ -1312,6 +1430,7 @@ impl App {
                         deadline: Instant::now() + Duration::from_secs(15),
                         pending,
                         reserved,
+                        approved: choices,
                     },
                 ),
                 0.25,
@@ -1319,7 +1438,7 @@ impl App {
             self.update_tile_timer();
             return;
         }
-        if let Err(message) = self.apply_scene_choices(defaults, &review, choices) {
+        if let Err(message) = self.start_scene_apply(defaults, entry, &review, choices) {
             self.scene_failed(&message);
         }
     }
@@ -1401,7 +1520,11 @@ impl App {
             ));
             return;
         }
-        if let Err(message) = self.apply_scene_choices(defaults, &review, choices) {
+        if review.adds_extras(&choices, &origin, &launch.approved) {
+            self.scene_failed(&scene_extras_changed());
+            return;
+        }
+        if let Err(message) = self.start_scene_apply(defaults, entry, &review, choices) {
             self.scene_failed(&message);
         }
     }
@@ -1415,16 +1538,39 @@ impl App {
         quick_choices(review, remembered)
     }
 
-    fn apply_scene_choices(
+    fn start_scene_apply(
         &mut self,
         defaults: Obj,
+        entry: scene_library::Entry,
         review: &SceneReview,
         choices: Vec<Option<u32>>,
     ) -> Result<(), String> {
-        self.tile_manager.apply_scene(defaults, review, &choices)?;
+        let partial = choices.iter().any(Option::is_none);
+        let apply = self
+            .tile_manager
+            .prepare_scene(defaults, review, &choices)
+            .inspect_err(|_| scene_log("preflight", "failed"))?;
+        scene_log(apply.stage(), "entered");
+        self.queue_scene(
+            entry,
+            RestorePhase::Applying {
+                apply: Box::new(apply),
+                partial,
+            },
+            0.,
+        );
+        self.update_tile_timer();
+        Ok(())
+    }
+
+    fn scene_applied(&mut self, partial: bool) {
         self.kick_tiling();
         self.refresh_tile_controls();
-        let message = tr("Escena aplicada.");
+        let message = if partial {
+            tr("Escena aplicada con puestos omitidos.")
+        } else {
+            tr("Escena aplicada.")
+        };
         if !self
             .scenes
             .as_ref()
@@ -1437,7 +1583,6 @@ impl App {
             panel.populate(None, target);
             unsafe { text(panel.status, message) };
         }
-        Ok(())
     }
 
     fn remove_scene_shortcut(&mut self, id: &str) {
@@ -1576,6 +1721,9 @@ impl App {
     }
 
     pub(super) fn scene_action(&mut self, tag: isize) {
+        if self.scene_owns_geometry() && matches!(tag, 131..=135 | 138) {
+            return;
+        }
         let target = Retained::as_ptr(&self.target) as Obj;
         let defaults = Retained::as_ptr(&self.defaults) as Obj;
         let mut panel = self.scenes.take().unwrap_or_else(|| Panel::new(target));
@@ -1654,22 +1802,10 @@ impl App {
                 return panel.save_scene(defaults, &mut self.tile_manager);
             }
             if tag == 135 {
-                if let (Some(review), Some(choices)) = (&panel.review, panel.choices()) {
-                    let partial = choices.iter().any(Option::is_none);
-                    self.tile_manager.apply_scene(defaults, review, &choices)?;
-                    self.kick_tiling();
-                    panel.populate(None, target);
-                    unsafe {
-                        text(
-                            panel.status,
-                            if partial {
-                                tr("Escena aplicada con puestos omitidos.")
-                            } else {
-                                tr("Escena aplicada.")
-                            },
-                        );
-                    }
-                    self.refresh_tile_controls();
+                if let (Some(entry), Some(review), Some(choices)) =
+                    (panel.selected(), &panel.review, panel.choices())
+                {
+                    self.start_scene_apply(defaults, entry.clone(), review, choices)?;
                 }
                 return Ok(());
             }
@@ -1697,7 +1833,7 @@ fn approve_fixture_scene(app: &mut App) -> Result<(), String> {
         return Err("No se presentó el plan previo de la escena.".into());
     };
     let choices = app.scene_choices(&entry.id, &origin);
-    let plan = scene_desktop_plan(&origin, &choices);
+    let plan = scene_desktop_plan(&origin, &choices)?;
     if !plan.is_empty() {
         return Err("El fixture no debe cambiar el escritorio del usuario.".into());
     }
@@ -1797,9 +1933,13 @@ pub(crate) fn check_scene_fixture(
                 .review_scene(defaults, &displays)
                 .map_err(|e| format!("Revisión inicial: {e}"))?;
             let choices: Vec<_> = ids.iter().copied().map(Some).collect();
-            manager
-                .apply_scene(defaults, &initial, &choices)
-                .map_err(|e| format!("Colocación inicial: {e}"))?;
+            crate::tile_manager::close_diagnostics::apply_scene_fixture(
+                &mut manager,
+                defaults,
+                &initial,
+                &choices,
+            )
+            .map_err(|e| format!("Colocación inicial: {e}"))?;
             let before = ids
                 .iter()
                 .copied()
@@ -1861,9 +2001,13 @@ pub(crate) fn check_scene_fixture(
                 .review_scene(defaults, &displays)
                 .map_err(|e| format!("Preparación de la tarjeta: {e}"))?;
             let reordered: Vec<_> = ids.iter().rev().copied().map(Some).collect();
-            manager
-                .apply_scene(defaults, &initial, &reordered)
-                .map_err(|e| format!("Permutación del fixture: {e}"))?;
+            crate::tile_manager::close_diagnostics::apply_scene_fixture(
+                &mut manager,
+                defaults,
+                &initial,
+                &reordered,
+            )
+            .map_err(|e| format!("Permutación del fixture: {e}"))?;
             if geometry(ids[0])? == before[0] {
                 return Err("La preparación no permutó las ventanas del fixture.".into());
             }
@@ -2003,7 +2147,7 @@ pub(crate) fn check_scene_fixture(
             let mut active = duplicate.iter_mut().filter(|choice| choice.is_some());
             let first = *active.next().unwrap();
             *active.next().unwrap() = first;
-            if manager.apply_scene(defaults, review, &duplicate).is_ok() {
+            if manager.prepare_scene(defaults, review, &duplicate).is_ok() {
                 return Err("El motor aceptó una ventana repetida.".into());
             }
             for (&id, frame) in ids.iter().zip(before) {
@@ -2017,7 +2161,12 @@ pub(crate) fn check_scene_fixture(
             super::diagnostics::pump(0.08);
             let _: () = msg_send![&panel.window, displayIfNeeded];
             super::diagnostics::capture_window(&panel.window, ".cache/work-scenes-review.png")?;
-            manager.apply_scene(defaults, review, &choices)?;
+            crate::tile_manager::close_diagnostics::apply_scene_fixture(
+                &mut manager,
+                defaults,
+                review,
+                &choices,
+            )?;
             let mut expected = crate::tiling::Desktop::configured(Default::default(), None);
             expected.order = choices.iter().flatten().copied().collect();
             if !expected.restore_distribution(&displays[0].distribution) {
@@ -2509,7 +2658,12 @@ pub(crate) fn check_scene_fixture(
             );
             let extra = reordered[2].ok_or("Falta el tercer miembro del mosaico inicial.")?;
             reordered.rotate_left(1);
-            manager.apply_scene(defaults, &original, &reordered)?;
+            crate::tile_manager::close_diagnostics::apply_scene_fixture(
+                &mut manager,
+                defaults,
+                &original,
+                &reordered,
+            )?;
             if geometry(ids[0])? == saved_frames[0] {
                 return Err("La distribución intermedia no cambió la posición de prueba.".into());
             }
@@ -2746,7 +2900,7 @@ pub(crate) fn check_scene_fixture(
             )?;
             let selection: Vec<_> = ids.iter().rev().copied().map(Some).collect();
             if manager
-                .apply_scene(defaults, &pending, &selection)
+                .prepare_scene(defaults, &pending, &selection)
                 .err()
                 .as_deref()
                 != Some(tr("Espera a que termine el cambio de escritorio."))

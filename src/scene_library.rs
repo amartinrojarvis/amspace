@@ -13,6 +13,7 @@ fn key() -> &'static NSString {
     ns_string!("tile.scenes.v1")
 }
 
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub id: String,
     pub name: String,

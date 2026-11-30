@@ -1033,6 +1033,9 @@ impl App {
         if self.sleeping {
             return;
         }
+        if self.scene_owns_geometry() {
+            return;
+        }
         if self.transfer.is_some() {
             self.show_notice(
                 crate::i18n::tr(
@@ -2009,6 +2012,10 @@ impl App {
             crate::interaction_trace::mark(crate::interaction_trace::Stage::Rejected);
             return;
         }
+        if self.scene_owns_geometry() {
+            crate::interaction_trace::mark(crate::interaction_trace::Stage::Rejected);
+            return;
+        }
         if matches!(
             action,
             Action::Float
@@ -2086,6 +2093,9 @@ impl App {
         }
     }
     fn start_transfer(&mut self, destination: crate::window_move::Destination) {
+        if self.scene_owns_geometry() {
+            return;
+        }
         if self.tiling_paused {
             self.show_notice(
                 crate::i18n::tr("Reanuda Mosaico antes de trasladar una ventana."),
@@ -3126,7 +3136,7 @@ impl App {
             self.dismiss_layout_picker();
             return;
         }
-        if self.transfer.is_some() || self.tab_menu.is_some() {
+        if self.transfer.is_some() || self.tab_menu.is_some() || self.scene_owns_geometry() {
             self.show_notice(
                 crate::i18n::tr(
                     "Espera a que termine el cambio de escritorio o el traslado anterior.",
@@ -4245,6 +4255,7 @@ impl App {
             || self.switching.is_some()
             || self.transfer.is_some()
             || self.layout_picker.is_some()
+            || self.scene_owns_geometry()
         {
             Some(crate::i18n::tr(
                 "Espera a que termine la transición o cierra el selector de plantillas.",
@@ -4952,7 +4963,10 @@ pub fn window_server_event(
                         a.tile_observers.window_change(owner);
                         a.schedule_tile_observer();
                     }
-                    if !lifecycle && let Some(id) = id {
+                    if !lifecycle
+                        && !a.scene_owns_geometry()
+                        && let Some(id) = id
+                    {
                         motion_delivery::geometry_arrived(a, pid, id);
                     }
                     changed |= a.tile_manager.native_change(pid, id, lifecycle);
@@ -4963,6 +4977,9 @@ pub fn window_server_event(
             }
             if changed {
                 a.kick_tiling();
+            }
+            if changed || lifecycle || accessibility {
+                a.wake_scene();
             }
         }
         if !border_event {
@@ -5331,12 +5348,16 @@ extern "C-unwind" fn desktop_lifecycle(target: Obj, selector: Sel, note: Obj) {
             app.tile_observers.refresh();
             app.schedule_tile_observer();
             app.update_tile_timer();
+            app.wake_scene();
         }
     });
 }
 extern "C-unwind" fn workspace_visibility(target: Obj, selector: Sel, note: Obj) {
     ws::queue_tiling_lifecycle(workspace_owner(note));
-    with_app_deferred(target, selector, App::refresh_workspace);
+    with_app_deferred(target, selector, |app| {
+        app.refresh_workspace();
+        app.wake_scene();
+    });
 }
 extern "C-unwind" fn visual_options(target: Obj, selector: Sel, _: Obj) {
     with_app_deferred(target, selector, |app| {
@@ -5865,7 +5886,10 @@ extern "C-unwind" fn deliver_power(target: Obj, selector: Sel, _: Obj) {
         if change != PowerChange::Wake {
             a.sleeping = true;
             a.switching = None;
-            a.scene_restore = None;
+            a.cancel_scene(&crate::tr_format!(
+                "La escena se interrumpió al suspender el Mac.",
+                "The scene was interrupted when the Mac went to sleep."
+            ));
             a.transfer = None;
             a.desktop_preview.hide();
             a.dismiss_notice();
@@ -5885,6 +5909,7 @@ extern "C-unwind" fn deliver_power(target: Obj, selector: Sel, _: Obj) {
                 a.update_window();
             }
             a.refresh_spaces();
+            a.wake_scene();
             if !a.permission_trusted && a.wants_accessibility() {
                 a.watch_permission();
             }

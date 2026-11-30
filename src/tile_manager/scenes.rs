@@ -2,6 +2,9 @@
 use super::*;
 use crate::i18n::tr;
 use std::rc::Rc;
+use std::time::Duration;
+
+mod transaction;
 
 #[derive(Clone)]
 pub(crate) struct SceneDisplay {
@@ -280,6 +283,7 @@ fn focused_window() -> Option<u32> {
     }
 }
 
+#[derive(Clone)]
 struct InventoryWindow {
     id: u32,
     pid: i32,
@@ -297,6 +301,48 @@ struct Placement {
     after: NSRect,
     destination: Workspace,
     floating: bool,
+}
+
+type SceneFrames = HashMap<Workspace, (NSRect, HashMap<u32, NSRect>)>;
+type SceneWindows = HashMap<u32, (Rc<SceneCandidate>, Workspace)>;
+
+struct SceneGroup {
+    active: u32,
+    members: Vec<u32>,
+    previous: Option<u32>,
+    requested: bool,
+}
+
+enum ApplyPhase {
+    Place(usize),
+    Frames(usize, Instant),
+    Minimize(usize),
+    Minimized(usize, Instant),
+    Order,
+    Verify(Instant),
+    Drain(Instant),
+    Undo,
+    UndoOrder(Instant),
+    VerifyUndo(Instant),
+}
+
+pub(crate) struct SceneApply {
+    phase: ApplyPhase,
+    deadline: Instant,
+    areas: Vec<(Workspace, NSRect)>,
+    screens: Vec<crate::native::ScreenGeometry>,
+    desktops: Vec<Workspace>,
+    destinations: HashSet<Workspace>,
+    chosen: SceneWindows,
+    writes: Vec<Placement>,
+    touched: Vec<(usize, Option<(Workspace, NSRect)>)>,
+    extras: Vec<InventoryWindow>,
+    minimizes: usize,
+    groups: Vec<SceneGroup>,
+    proposals: HashMap<Workspace, Desktop>,
+    layouts: SceneFrames,
+    base_grid: Grid,
+    failure: Option<String>,
 }
 
 fn translated_frame(frame: NSRect, from: NSRect, to: NSRect) -> NSRect {
@@ -327,48 +373,6 @@ fn planned_groups(g: &SceneGeometry, slots: &mut [Option<u32>]) -> Vec<crate::ti
     groups
 }
 
-fn restore_placements(
-    writes: &[Placement],
-    chosen: &HashMap<u32, (Rc<SceneCandidate>, Workspace)>,
-) {
-    let visible = spaces::visible_desktops();
-    for p in writes.iter().rev() {
-        let window = &chosen[&p.id].0;
-        if visible.contains(&window.source)
-            && visible.contains(&p.destination)
-            && ax::window_id(window.element.0) == Some(p.id)
-            && spaces::window_space(p.id)
-                .is_some_and(|s| s == window.source.1 || s == p.destination.1)
-            && let Some((point, size)) = ax::geometry(window.element.0)
-        {
-            if size == p.before.size {
-                ax::set_frame_step(window.element.0, NSRect::new(point, size), p.before);
-            } else {
-                ax::set_frame(window.element.0, p.before);
-            }
-        }
-    }
-}
-
-/// AX can publish the final frame one compositor update before WindowServer.
-/// Wait only on a mismatch, under a shared deadline for the batch.
-fn await_compositor(deadline: Instant, mut confirmed: impl FnMut() -> bool) -> bool {
-    use std::time::Duration;
-    loop {
-        if crate::ui::geometry_barrier_pending() || crate::desktop_mode::active() {
-            return false;
-        }
-        if confirmed() {
-            return true;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return false;
-        }
-        std::thread::sleep(remaining.min(Duration::from_millis(8)));
-    }
-}
-
 fn compositor_frame(id: u32, pid: i32) -> Option<NSRect> {
     ws::bounds(id).or_else(|| {
         ws::transition_windows()?
@@ -378,12 +382,13 @@ fn compositor_frame(id: u32, pid: i32) -> Option<NSRect> {
     })
 }
 
-fn group_on_top(stack: &[(i32, u32)], active: u32, members: &[u32]) -> bool {
+fn group_front(stack: &[(i32, u32)], members: &[u32]) -> Option<u32> {
     let mut group = stack
         .iter()
         .map(|&(_, id)| id)
         .filter(|id| members.contains(id));
-    group.next() == Some(active) && group.count() == members.len() - 1
+    let front = group.next()?;
+    (group.count() == members.len() - 1).then_some(front)
 }
 
 fn extra_error(window: &InventoryWindow) -> String {
@@ -395,12 +400,10 @@ fn extra_error(window: &InventoryWindow) -> String {
 }
 
 fn placement_error(window: &SceneCandidate) -> String {
-    let name = window.app_name.as_deref().unwrap_or(&window.label);
-    format!(
-        "{name}: {}",
-        tr(
-            "macOS no confirmó la colocación. Se intentó recuperar la posición anterior; revisa las ventanas."
-        )
+    crate::tr_format!(
+        "{}: macOS no confirmó el marco o el escritorio de destino.",
+        "{}: macOS did not confirm the frame or destination desktop.",
+        window.app_name.as_deref().unwrap_or(tr("Ventana"))
     )
 }
 impl Manager {
@@ -408,6 +411,27 @@ impl Manager {
         self.waiting_for_space(Instant::now())
             || self.space_reentry.is_some()
             || self.settling_space()
+    }
+
+    pub(crate) fn sample_scene_reentry(&mut self, defaults: Obj) {
+        let now = Instant::now();
+        if self.waiting_for_space(now) || self.space_reentry.is_none() {
+            return;
+        }
+        let Some(inventory) = spaces::desktop_inventory().filter(|inventory| inventory.complete)
+        else {
+            return;
+        };
+        let active: Vec<_> = inventory
+            .normal
+            .into_iter()
+            .filter(|(_, space)| pref(defaults, &format!("tile.off.{space}")) == 0)
+            .filter_map(|key| Some((key, area(key.0)?)))
+            .collect();
+        let sample = self.reentry_sample(defaults, &active);
+        if self.observe_reentry(sample, now) {
+            self.active_areas = active;
+        }
     }
 
     fn scene_guard(&mut self, defaults: Obj) -> Result<(), String> {
@@ -761,12 +785,12 @@ impl Manager {
             inventory,
         })
     }
-    pub(crate) fn apply_scene(
+    pub(crate) fn prepare_scene(
         &mut self,
         defaults: Obj,
         review: &SceneReview,
         choices: &[Option<u32>],
-    ) -> Result<(), String> {
+    ) -> Result<SceneApply, String> {
         if self.space_reentry.is_some() || self.settling_space() {
             return Err(tr("Espera a que termine el cambio de escritorio.").into());
         }
@@ -780,7 +804,7 @@ impl Manager {
                 "The windows to minimize have changed. Review the scene again.",
             ));
         }
-        let extras: Vec<_> = fresh.extras(choices).collect();
+        let extras: Vec<_> = fresh.extras(choices).cloned().collect();
         if let Some(window) = extras
             .iter()
             .find(|w| !ax::can_minimize_window(w.element.0))
@@ -954,164 +978,69 @@ impl Manager {
                 layouts.insert(key, (area, exact_frames));
             }
         }
-        let mut touched = Vec::with_capacity(writes.len());
-        for p in &writes {
-            let w = &chosen[&p.id].0;
-            if !spaces::visible_desktops().contains(&p.destination)
-                || area(p.destination.0)
-                    != areas
-                        .iter()
-                        .find(|(k, _)| *k == p.destination)
-                        .map(|(_, r)| *r)
-                || scene_live_frame(p.id, w.element.0, &areas) != Some((w.source, p.before))
-            {
-                restore_placements(&touched, &chosen);
-                self.invalidate();
-                return Err(stale());
-            }
-            if p.before != p.after {
-                touched.push(*p);
-                let accepted = if p.before.size == p.after.size {
-                    ax::set_frame_step(w.element.0, p.before, p.after)
-                } else {
-                    ax::set_frame(w.element.0, p.after)
-                };
-                if !accepted {
-                    if self.scene_fixture_only {
-                        eprintln!("AX rechazó {}: {:?} → {:?}", p.id, p.before, p.after);
-                    }
-                    restore_placements(&touched, &chosen);
-                    self.invalidate();
-                    return Err(placement_error(w));
-                }
-            }
-        }
-        let deadline = Instant::now() + std::time::Duration::from_millis(60);
-        for p in &writes {
-            let window = &chosen[&p.id].0;
-            if !await_compositor(deadline, || {
-                compositor_frame(p.id, window.pid) == Some(p.after)
-                    && scene_live_frame(p.id, window.element.0, &areas)
-                        == Some((p.destination, p.after))
-            }) {
-                if self.scene_fixture_only {
-                    let native = scene_live_frame(p.id, window.element.0, &areas);
-                    let compositor = compositor_frame(p.id, window.pid);
-                    eprintln!(
-                        "Ventana {}: AX={native:?}, WS={compositor:?}, destino={:?} {:?}",
-                        p.id, p.destination, p.after
-                    );
-                }
-                restore_placements(&touched, &chosen);
-                self.invalidate();
-                return Err(placement_error(window));
-            }
-        }
-        let group_fronts: Vec<_> = proposals
+        let mut groups: Vec<_> = proposals
             .values()
             .flat_map(Desktop::groups)
             .filter_map(|g| {
-                let id = g.leaf().filter(|id| chosen.contains_key(id))?;
-                (g.members.len() > 1).then_some((id, g.members.as_slice()))
+                let active = g.leaf().filter(|id| chosen.contains_key(id))?;
+                (g.members.len() > 1).then_some((active, &g.members))
             })
             .collect();
-        for &(id, members) in &group_fronts {
-            let ordered =
-                || ws::visible_stack().is_some_and(|stack| group_on_top(&stack, id, members));
-            if !ordered() {
-                crate::desktop_mode::refresh();
-                let candidate = &chosen[&id].0;
-                if !self.presentation_blocks_input()
-                    && !crate::focus::secure_input()
-                    && ax::raise(candidate.element.0)
-                    && await_compositor(
-                        Instant::now() + std::time::Duration::from_millis(60),
-                        ordered,
-                    )
-                {
-                    continue;
-                }
-                if self.scene_fixture_only {
-                    eprintln!("No se confirmó el orden de {id} sobre {members:?}");
-                }
-                restore_placements(&touched, &chosen);
-                self.invalidate();
-                return Err(placement_error(candidate));
-            }
-        }
-        let visible = spaces::visible_desktops();
-        if let Some(w) = extras.iter().find(|w| {
-            !visible.contains(&w.source)
-                || scene_live_frame(w.id, w.element.0, &areas)
-                    .is_none_or(|(key, _)| key != w.source)
-        }) {
-            restore_placements(&touched, &chosen);
-            self.invalidate();
-            return Err(extra_error(w));
-        }
-        let mut minimized = Vec::<&InventoryWindow>::with_capacity(extras.len());
-        let mut failure = None;
-        let deadline = Instant::now() + std::time::Duration::from_secs(2);
-        for w in extras {
-            if ws::owner_pid(w.id) != Some(w.pid)
-                || spaces::window_space(w.id) != Some(w.source.1)
-                || Instant::now() >= deadline
-            {
-                failure = Some(w);
-                break;
-            }
-            minimized.push(w);
-            let accepted = ax::request_minimize(w.element.0);
-            // Do not send another miniaturization while AppKit handles this
-            // one. A timed-out write may still be completing in the target.
-            if !(accepted || ax::flag(w.element.0, "AXMinimized"))
-                || !await_compositor(deadline, || {
-                    ax::flag(w.element.0, "AXMinimized")
-                        && ws::owned_visible_frame(w.pid, w.id).is_none()
-                })
-            {
-                failure = Some(w);
-                break;
-            }
-        }
-        let failure = if let Some(failed) = failure {
-            if self.scene_fixture_only {
-                eprintln!(
-                    "Ventana {}: minimización no confirmada por AX y compositor.",
-                    failed.id
-                );
-            }
-            Some(extra_error(failed))
-        } else if !group_fronts.is_empty()
-            && !await_compositor(
-                Instant::now() + std::time::Duration::from_millis(60),
-                || {
-                    ws::visible_stack().is_some_and(|stack| {
-                        group_fronts
-                            .iter()
-                            .all(|&(id, members)| group_on_top(&stack, id, members))
-                    })
-                },
-            )
-        {
-            Some(crate::tr_format!(
-                "macOS no mantuvo al frente las pestañas activas de la escena.",
-                "macOS did not keep the scene’s active tabs in front."
-            ))
+        groups.sort_unstable_by_key(|&(active, _)| active);
+        let groups = if groups.is_empty() {
+            Vec::new()
         } else {
-            None
+            let stack = ws::visible_stack().ok_or_else(stale)?;
+            groups
+                .into_iter()
+                .map(|(active, members)| SceneGroup {
+                    active,
+                    members: members.clone(),
+                    previous: group_front(&stack, members),
+                    requested: false,
+                })
+                .collect()
         };
-        if let Some(message) = failure {
-            let visible = spaces::visible_desktops();
-            for w in minimized.into_iter().rev() {
-                if visible.contains(&w.source) && ax::window_id(w.element.0) == Some(w.id) {
-                    ax::restore_minimized_window(w.element.0, true);
-                }
-            }
-            restore_placements(&touched, &chosen);
-            self.invalidate();
-            return Err(message);
+        let screens = crate::native::screen_configuration();
+        let mut desktops = spaces::visible_desktops();
+        desktops.sort_unstable();
+        if !areas
+            .iter()
+            .all(|&(key, frame)| desktops.contains(&key) && area(key.0) == Some(frame))
+        {
+            return Err(stale());
         }
+        Ok(SceneApply {
+            phase: ApplyPhase::Place(0),
+            deadline: Instant::now() + Duration::from_secs(30),
+            screens,
+            desktops,
+            destinations: fresh.participating(choices).collect(),
+            areas,
+            touched: Vec::with_capacity(writes.len()),
+            chosen,
+            writes,
+            extras,
+            minimizes: 0,
+            groups,
+            proposals,
+            layouts,
+            base_grid,
+            failure: None,
+        })
+    }
+
+    fn commit_scene(&mut self, defaults: Obj, apply: &mut SceneApply, captured_focus: Option<u32>) {
+        let SceneApply {
+            writes,
+            chosen,
+            areas,
+            extras,
+            proposals,
+            layouts,
+            base_grid,
+            ..
+        } = apply;
         for p in writes {
             self.cancel_window_placement(p.id);
             let candidate = &chosen[&p.id].0;
@@ -1143,7 +1072,7 @@ impl Manager {
             w.space = p.destination;
             w.original_area = area;
         }
-        for w in minimized {
+        for w in extras {
             if !self.windows.contains_key(&w.id) {
                 continue;
             }
@@ -1151,19 +1080,14 @@ impl Manager {
             self.floating.insert(w.id);
             self.minimum_sizes.remove(&w.id);
         }
-        let captured_focus = if proposals.values().any(|model| !model.groups().is_empty()) {
-            focused_window()
-        } else {
-            None
-        };
-        for (key, model) in proposals {
+        for (key, model) in std::mem::take(proposals) {
             if let Some((area, frames)) = layouts.remove(&key) {
                 self.scene_layouts.insert(
                     key,
                     SceneLayout {
                         area,
                         frames,
-                        configured: base_grid,
+                        configured: *base_grid,
                         grid: model.grid,
                         model: model.clone(),
                         unchanged_focus: captured_focus.filter(|id| model.is_hidden_tab(*id)),
@@ -1179,6 +1103,5 @@ impl Manager {
             self.desktops.insert(key, model);
         }
         self.invalidate();
-        Ok(())
     }
 }

@@ -200,7 +200,13 @@ impl App {
         {
             self.suspend_tile_sources();
             self.layout_picker = None;
-            self.scene_restore = None;
+            self.cancel_scene(
+                crate::tr_format!(
+                    "Se interrumpió la escena: cambió el control de ventanas.",
+                    "The scene was interrupted: window control changed."
+                )
+                .as_str(),
+            );
             return;
         }
         if self.tile_active {
@@ -242,7 +248,7 @@ impl App {
             && !self.sleeping
             && self.tab_menu.is_none()
             && self.layout_picker.is_none()
-            && !self.preparing_scene_apps()
+            && !self.scene_owns_geometry()
             && self.transfer.is_none()
             && self.switching.is_none()
             && !geometry_barrier_pending()

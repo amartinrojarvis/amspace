@@ -174,6 +174,18 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
                 let event = pending.pop(Instant::now());
                 (event, std::mem::take(&mut pending.cancel))
             });
+            if app.scene_owns_geometry() {
+                if event
+                    .as_ref()
+                    .is_some_and(|event| event.down && event.grab.is_some())
+                {
+                    app.cancel_scene(&crate::tr_format!(
+                        "La escena se interrumpió al iniciar un arrastre.",
+                        "The scene was interrupted when a drag started."
+                    ));
+                }
+                return;
+            }
             if cancel {
                 app.tile_manager.cancel_drag();
                 motion_delivery::end(app);

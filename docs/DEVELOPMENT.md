@@ -154,6 +154,8 @@ Con dos pantallas que muestran escritorios normales, `--check-work-scenes` crea 
 
 El diagnóstico de escenas también comprueba el aviso antes de minimizar, que el nuevo reparto no agrupe ventanas independientes, el orden de tres pestañas de AMSpace con la central activa por AX y WindowServer, la recuperación desde el Dock sin cambiar el marco, una pantalla guardada vacía y el aislamiento entre pantallas.
 
+Para un fallo de carga, usa `log show --last 10m --predicate 'process == "amspace" AND eventMessage BEGINSWITH "scene restore:"'`. El registro separa navegación, apertura, colocación y recuperación sin incluir nombres de escenas, títulos de documentos ni IDs de ventana. La recuperación solo cubre efectos verificables de la colocación: no cierra apps ni documentos abiertos durante la preparación ni vuelve a cambiar de escritorio automáticamente.
+
 `--check-tab-close` también comprueba la continuidad de los controles: doce reconciliaciones de tres ventanas sin cambios deben conservar el botón que recibe el siguiente gesto. Tras cambiar el título de una de las ventanas del fixture, el botón debe mostrar el título nuevo.
 
 El cierre comprueba además un botón deshabilitado, la ruta de menú y un delegado AppKit que retrasa la respuesta después de recibir ×. No se muestra un rechazo por la respuesta incierta; el compositor y AX deben confirmar después la retirada real. La prueba toma todas las áreas visibles para validar el arrastre, pero solo gestiona las ventanas del fixture.

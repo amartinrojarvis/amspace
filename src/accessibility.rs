@@ -494,6 +494,7 @@ pub(crate) fn restore_minimized_window(window: Cf, identified: bool) -> bool {
         && !flag(window, "AXFullScreen")
         && !system_utility_window(window)
         && flag(window, "AXMinimized")
+        && geometry_allowed()
         && matches!(
             unsafe {
                 AXUIElementSetAttributeValue(window, cf(ns_string!("AXMinimized")), kCFBooleanFalse)
