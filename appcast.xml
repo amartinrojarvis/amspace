@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.12</title><pubDate>Mon, 30 Nov 2026 10:22:00 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.12 — Ajustes en el escritorio actual.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.13</title><pubDate>Mon, 30 Nov 2026 10:39:10 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.13 — Escenas en los escritorios visibles.
 
-- Al hacer clic derecho en la barra de menús, Ajustes se abre en la pantalla y el escritorio que estás usando, aunque se hubiese quedado abierto en otro escritorio.
-- Puedes cerrar los avisos con la × o arrastrándolos hacia arriba. Un gesto corto o lateral los deja en su sitio, y el aviso no roba el foco.
+- Guarda las ventanas de los escritorios visibles de cada pantalla, incluidas la distribución y las pestañas de AMSpace.
+- Carga la escena en los escritorios visibles de las pantallas guardadas, sin volver al escritorio de origen ni traer ventanas de otros Spaces. Si cambia el contexto durante la carga, AMSpace la interrumpe.
 
 English
 
-- Right-clicking the menu bar item opens Settings on your current screen and desktop, even if the panel was left open on another desktop.
-- Dismiss notifications with the × or by dragging them up. Short or sideways drags leave them in place, and notifications don't take keyboard focus.
+- Save the visible windows on each display, including the layout and AMSpace tab groups.
+- Restore the scene to the visible desktops on the saved displays, without switching back to the original desktop or pulling windows from other Spaces. AMSpace interrupts the restore if the desktop or display setup changes.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.12/AMSpace-universal.zip" length="3755459" type="application/octet-stream" sparkle:version="120" sparkle:shortVersionString="0.10.12" sparkle:edSignature="eV6gJAzbD0zP7L1osHZYIxS7rr80ia5RJc96eAAGTr6E0ABR5rJ7ENHWJxVE6GL+glYCyAWB9fJIt46wyP5ODA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: Q+0qyhUhoKn9EB2SIu5a/Hi/SS69/+5f8PwKfo52aNhfb+8wposs5I2wWH4z79m4gMDcaSB9B+T6XByugJVhBg==
-length: 2014
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.13/AMSpace-universal.zip" length="3752542" type="application/octet-stream" sparkle:version="121" sparkle:shortVersionString="0.10.13" sparkle:edSignature="85AqN3ZxVgvnT0ljabpqqpZMxG0ZH2DoGgNKnnG98HyfSsKVd+YIkS87Su+oN8qiMMvO9FUAqZTl6WGba417Aw=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 0Bs4BGiJadlWHU4d/cG40mc2qTHb/w7vuaOikwrpSiBsPBxL6D8CKB53tHUkmfsypSMrqvQgIPsOvjzHtT3MCg==
+length: 2062
 -->

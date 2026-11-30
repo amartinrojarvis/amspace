@@ -1,7 +1,7 @@
 ## 0.10.13/build 121 — Escenas en los escritorios visibles
 
-- `./scripts/check.sh`: 325 pruebas aprobadas y diez ignoradas; formato, Clippy y plist correctos. Bundle universal arm64/x86_64; ejecución gráfica en Apple Silicon.
-- `check-scene-launch.sh` verificó cinco ventanas en dos monitores físicos: guardó el escritorio visible de cada pantalla, restauró marcos exactos tras cruzar una ventana de monitor y preservó las ventanas de la pantalla no participante al aplicar una escena de un solo monitor.
+- `./scripts/check.sh` en el commit de publicación: 324 pruebas aprobadas y diez ignoradas; formato, Clippy y plist correctos. Bundle universal arm64/x86_64; ejecución gráfica en Apple Silicon. [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46401737577) aprobada.
+- `check-scene-launch.sh` pasó 23 escenarios. En dos monitores físicos guardó el escritorio visible de cada pantalla con cinco ventanas, restauró marcos exactos tras cruzar una ventana de monitor y preservó la pantalla no participante al aplicar una escena de un solo monitor. También pasó la preparación de ventanas faltantes, el atajo de escena y la restauración de apilamientos.
 - Un fixture movió solo una ventana desechable a un segundo Space real y comprobó que el guardado la excluía. La galería, con confirmación nativa, restauró los marcos exactos de una escena etiquetada con el UUID de ese otro Space sin cambiar el contexto visible. No se usaron ventanas personales ni se simuló el Space oculto.
 - No se probó Intel físico, pantalla completa ni la escena personal «Principal». La validación de contexto solo se ejecuta al guardar o cargar; no añade sondeo en reposo.
 
