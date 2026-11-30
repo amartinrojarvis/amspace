@@ -1,12 +1,10 @@
-AMSpace 0.10.14 — Escenas sin avisos del sistema.
+AMSpace 0.10.15 — Ajuste automático del mosaico.
 
-- Los avisos de permisos de macOS y otros paneles auxiliares no forman parte de una escena.
-- Corrige la carga de escenas en varios monitores cuando se había guardado uno de esos paneles por error. No hace falta volver a guardar las escenas existentes.
+- Si una app impone un tamaño mínimo al redimensionar su ventana, el mosaico reajusta la distribución del escritorio y la pantalla afectados sin esperar otro aviso ni añadir sondeo periódico.
 
 English
 
-- macOS permission alerts and other system panels are left out of work scenes.
-- Fixes multi-display scene restoration when a system panel was mistakenly captured. Existing scenes do not need to be saved again.
+- When an app enforces a minimum window size during resizing, Mosaic recalculates the layout on the affected desktop and display without waiting for another notification or adding periodic polling.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
