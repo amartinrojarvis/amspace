@@ -1358,7 +1358,7 @@ pub(super) fn capture_window(panel: &AnyObject, path: &str) -> Result<(), String
     }
 }
 
-unsafe fn capture_view(view: Obj, path: &NSString) -> Result<(), String> {
+pub(super) unsafe fn capture_view(view: Obj, path: &NSString) -> Result<(), String> {
     unsafe {
         let _: () = msg_send![view, displayIfNeeded];
         let bounds: NSRect = msg_send![view, bounds];

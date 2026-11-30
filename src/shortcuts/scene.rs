@@ -24,17 +24,26 @@ fn entry(dict: Obj, slot: u8) -> Option<Assignment> {
     }
     unsafe {
         let record: Obj = msg_send![dict, objectForKey:&*NSString::from_str(&slot.to_string())];
+        if record.is_null() {
+            return None;
+        }
         let valid: bool = msg_send![record, isKindOfClass:class!(NSDictionary)];
         if !valid {
             return None;
         }
         let uuid: Obj = msg_send![record, objectForKey:ns_string!("id")];
+        if uuid.is_null() {
+            return None;
+        }
         let valid: bool = msg_send![uuid, isKindOfClass:class!(NSString)];
         if !valid {
             return None;
         }
         let number = |name: &NSString| {
             let value: Obj = msg_send![record, objectForKey:name];
+            if value.is_null() {
+                return None;
+            }
             let valid: bool = msg_send![value, isKindOfClass:class!(NSNumber)];
             if !valid {
                 return None;

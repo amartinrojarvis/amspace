@@ -284,6 +284,34 @@ fn restore_placements(
     }
 }
 
+/// AX can publish the final frame one compositor update before WindowServer.
+/// Wait only on a mismatch, under a shared deadline for the batch.
+fn await_compositor(deadline: Instant, mut confirmed: impl FnMut() -> bool) -> bool {
+    use std::time::Duration;
+    loop {
+        if crate::ui::geometry_barrier_pending() || crate::desktop_mode::active() {
+            return false;
+        }
+        if confirmed() {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(8)));
+    }
+}
+
+fn compositor_frame(id: u32, pid: i32) -> Option<NSRect> {
+    ws::bounds(id).or_else(|| {
+        ws::transition_windows()?
+            .into_iter()
+            .find(|w| w.id == id && w.pid == pid && w.onscreen)?
+            .frame
+    })
+}
+
 fn placement_error(window: &SceneCandidate) -> String {
     let name = window.app_name.as_deref().unwrap_or(&window.label);
     format!(
@@ -811,17 +839,31 @@ impl Manager {
                     ax::set_frame(w.element.0, p.after)
                 };
                 if !accepted {
+                    if self.scene_fixture_only {
+                        eprintln!("AX rechazó {}: {:?} → {:?}", p.id, p.before, p.after);
+                    }
                     restore_placements(&touched, &chosen);
                     self.invalidate();
                     return Err(placement_error(w));
                 }
             }
         }
+        let deadline = Instant::now() + std::time::Duration::from_millis(60);
         for p in &writes {
             let window = &chosen[&p.id].0;
-            if scene_live_frame(p.id, window.element.0, &areas) != Some((p.destination, p.after))
-                || ws::bounds(p.id) != Some(p.after)
+            let native = scene_live_frame(p.id, window.element.0, &areas);
+            if native != Some((p.destination, p.after))
+                || !await_compositor(deadline, || {
+                    compositor_frame(p.id, window.pid) == Some(p.after)
+                })
             {
+                if self.scene_fixture_only {
+                    let compositor = compositor_frame(p.id, window.pid);
+                    eprintln!(
+                        "Ventana {}: AX={native:?}, WS={compositor:?}, destino={:?} {:?}",
+                        p.id, p.destination, p.after
+                    );
+                }
                 restore_placements(&touched, &chosen);
                 self.invalidate();
                 return Err(placement_error(window));
@@ -844,9 +886,15 @@ impl Manager {
                     if !self.presentation_blocks_input()
                         && !crate::focus::secure_input()
                         && ax::raise(candidate.element.0)
-                        && ordered()
+                        && await_compositor(
+                            Instant::now() + std::time::Duration::from_millis(60),
+                            ordered,
+                        )
                     {
                         continue;
+                    }
+                    if self.scene_fixture_only {
+                        eprintln!("No se confirmó el orden de {id} sobre {:?}", group.members);
                     }
                     restore_placements(&touched, &chosen);
                     self.invalidate();

@@ -116,10 +116,17 @@ fn prepare_app(id: &str, url: &AnyObject, titles: &[Option<&str>]) -> Receiver<b
             }
             let pid: i32 = msg_send![app, processIdentifier];
             let visible = scene_desktops();
-            let mut windows: Vec<_> = ax::application_windows(pid)
-                .unwrap_or_default()
-                .into_iter()
-                .collect();
+            let windows = ax::application_windows(pid);
+            if !prepared && windows.as_ref().is_some_and(HashMap::is_empty) {
+                let current: Option<Retained<AnyObject>> = msg_send![app, bundleURL];
+                if let Some(url) = current {
+                    // A running app without windows (for instance Finder) can
+                    // respond to the normal reopen request; never spawn a
+                    // second instance or send a guessed document URL.
+                    return launch_app(&url);
+                }
+            }
+            let mut windows: Vec<_> = windows.unwrap_or_default().into_iter().collect();
             windows.sort_unstable_by_key(|(id, _)| *id);
             let mut remaining = titles.to_vec();
             for (id, window) in windows {
@@ -132,10 +139,15 @@ fn prepare_app(id: &str, url: &AnyObject, titles: &[Option<&str>]) -> Receiver<b
                     continue;
                 }
                 let title = crate::tile_manager::scenes::scene_title(window.0);
-                let Some(slot) = remaining
+                let exact = remaining
                     .iter()
-                    .position(|saved| saved.is_none_or(|saved| saved.is_empty() || saved == title))
-                else {
+                    .position(|saved| *saved == Some(title.as_str()));
+                let fallback = || {
+                    remaining
+                        .iter()
+                        .position(|saved| saved.is_none_or(str::is_empty))
+                };
+                let Some(slot) = exact.or_else(fallback) else {
                     continue;
                 };
                 if ax::restore_minimized_window(window.0) {
@@ -156,6 +168,7 @@ fn launch_app(url: &AnyObject) -> Receiver<bool> {
         let config: Retained<AnyObject> =
             msg_send![class!(NSWorkspaceOpenConfiguration), configuration];
         let _: () = msg_send![&config, setActivates:false];
+        let _: () = msg_send![&config, setCreatesNewApplicationInstance:false];
         let (sender, receiver) = mpsc::channel();
         let completion = block2::RcBlock::new(move |app: Obj, error: Obj| {
             let _ = sender.send(!app.is_null() && error.is_null());
@@ -779,29 +792,30 @@ impl Panel {
     fn update_status(&self) {
         let choices = self.choices();
         let ready = choices.is_some();
-        let message = if self.entries.is_empty() {
-            tr("Guarda una escena para empezar.")
+        let message: std::borrow::Cow<'_, str> = if self.entries.is_empty() {
+            tr("Guarda una escena para empezar.").into()
         } else if self.review.is_none() {
-            tr("Selecciona una escena para cargarla o pulsa Revisar para elegir ventanas.")
-        } else if choices
-            .as_ref()
-            .is_some_and(|rows| rows.iter().any(Option::is_none))
-        {
-            tr("Se aplicarán solo los puestos con ventana asignada.")
-        } else if ready {
-            tr("Revisa los destinos antes de aplicar la escena.")
+            tr("Selecciona una escena para cargarla o pulsa Revisar para elegir ventanas.").into()
+        } else if let Some(choices) = choices {
+            let count = choices.iter().flatten().count();
+            crate::tr_format!(
+                "Se recolocarán {} de {} ventanas. No se abrirán apps. Las demás ventanas no se moverán; las del mosaico afectado quedan flotantes.",
+                "{} of {} windows will move. No apps will open. Other windows stay in place; those in the affected tiling layout become floating.",
+                count,
+                choices.len()
+            ).into()
         } else if self
             .review
             .as_ref()
             .is_some_and(|review| review.rows.iter().all(|row| row.candidates.is_empty()))
         {
-            tr("No hay ventanas compatibles en los mosaicos visibles.")
+            tr("No hay ventanas compatibles en los mosaicos visibles.").into()
         } else {
-            tr("Asigna ventanas distintas u omite los puestos que no puedas completar.")
+            tr("Asigna ventanas distintas u omite los puestos que no puedas completar.").into()
         };
         unsafe {
             let _: () = msg_send![self.apply,setEnabled:ready];
-            text(self.status, message);
+            text(self.status, &message);
         }
     }
 }
@@ -1498,17 +1512,17 @@ fn scene_alert_reply(
     unsafe {
         let answered = std::rc::Rc::new(std::cell::Cell::new(false));
         let flag = answered.clone();
-        let complete =
-            block2::RcBlock::new(move |_: Obj| {
-                let app: Obj = msg_send![class!(NSApplication), sharedApplication];
-                let modal: Option<Retained<AnyObject>> = msg_send![app, modalWindow];
-                if let Some(modal) = modal {
-                    flag.set(capture.is_none_or(|file| {
-                        super::diagnostics::capture_window(&modal, file).is_ok()
-                    }));
-                    let _: () = msg_send![app, stopModalWithCode:response];
-                }
-            });
+        let complete = block2::RcBlock::new(move |_: Obj| {
+            let app: Obj = msg_send![class!(NSApplication), sharedApplication];
+            let modal: Option<Retained<AnyObject>> = msg_send![app, modalWindow];
+            if let Some(modal) = modal {
+                flag.set(capture.is_none_or(|file| {
+                    let content: Obj = msg_send![&modal, contentView];
+                    super::diagnostics::capture_view(content, &NSString::from_str(file)).is_ok()
+                }));
+                let _: () = msg_send![app, stopModalWithCode:response];
+            }
+        });
         let timer: Retained<AnyObject> = msg_send![class!(NSTimer),
             timerWithTimeInterval:0.1f64, repeats:false, block:&*complete];
         let run_loop: Obj = msg_send![class!(NSRunLoop), mainRunLoop];
@@ -1836,19 +1850,13 @@ pub(crate) fn check_scene_fixture(
             app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
             std::mem::swap(&mut app.tile_manager, &mut manager);
             APP.with(|cell| *cell.borrow_mut() = Some(app));
+            let accepted = scene_alert_reply(1000, None);
             let _: () = msg_send![load, performClick:ptr::null::<AnyObject>()];
+            super::diagnostics::pump(0.25);
             let mut app = APP.with(|cell| cell.borrow_mut().take()).unwrap();
-            let Some(Restore {
-                entry,
-                phase: RestorePhase::Ask(origin, problem),
-            }) = app.scene_restore.take()
-            else {
-                return Err("La escena incompleta no pidió una decisión.".into());
-            };
-            if !problem.apps.is_empty() || !problem.can_apply {
-                return Err("La escena ofreció abrir una app no instalada.".into());
+            if !accepted.get() || app.scene_restore.is_some() {
+                return Err("La escena incompleta no pidió confirmar la carga disponible.".into());
             }
-            app.resume_scene(entry, &origin, Vec::new(), false);
             std::mem::swap(&mut app.tile_manager, &mut manager);
             panel = app.scenes.take().unwrap();
             for (ordinal, target) in expected.window_frames(area, 10.) {
