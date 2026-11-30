@@ -26,7 +26,7 @@ enum RestorePhase {
     },
     Ask(SceneReview),
     Navigating {
-        target: u64,
+        remaining: Vec<SceneDesktop>,
         desktops: Vec<(u32, u64)>,
         screens: Vec<crate::native::ScreenGeometry>,
     },
@@ -248,7 +248,7 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
                         let review = app
                             .tile_manager
                             .review_scene(defaults, &restore.entry.displays)?;
-                        app.resume_scene(restore.entry, &review);
+                        app.resume_scene(restore.entry, review);
                         Ok(())
                     } else {
                         app.begin_scene(defaults, restore.entry)
@@ -261,8 +261,8 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
             RestorePhase::Ask(origin) => {
                 app.scene_prompt_open = true;
                 let choices = app.scene_choices(&restore.entry.id, &origin);
-                let alternate = scene_desktop_hint(&origin, &choices);
-                prompt = Some((restore.entry, origin, alternate));
+                let plan = scene_desktop_plan(&origin, &choices);
+                prompt = Some((restore.entry, origin, plan));
             }
             RestorePhase::Navigating { .. } => {
                 // Only the native switch completion may release this phase.
@@ -273,7 +273,7 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
             }
         }
     });
-    let Some((entry, origin, alternate)) = prompt else {
+    let Some((entry, origin, plan)) = prompt else {
         return;
     };
     // The native modal runs its own loop. Do not hold the App borrow while it is up.
@@ -284,11 +284,16 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
             "Load “{}” as saved?",
             entry.name
         );
-        let warning = if let Some((_, desktop)) = &alternate {
+        let warning = if !plan.is_empty() {
+            let desktops = plan
+                .iter()
+                .map(|(_, _, name)| name.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
             crate::tr_format!(
-                "Hay ventanas de la escena en {}. Se cambiará a ese escritorio. Las ventanas que sobren allí se minimizarán sin cerrarse.",
-                "Some scene windows are in {}. AMSpace will switch there and minimize extra windows without closing them.",
-                desktop
+                "Se abrirán los escritorios de la escena: {}. Las ventanas que sobren se minimizarán sin cerrarse.",
+                "AMSpace will switch to the scene’s desktops: {}. Extra windows will be minimized, not closed.",
+                desktops
             )
         } else {
             crate::tr_format!(
@@ -308,11 +313,7 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
     with_app(|app| {
         app.scene_prompt_open = false;
         if confirmed {
-            if let Some((id, _)) = alternate {
-                app.navigate_to_scene(entry, &origin, id);
-            } else {
-                app.resume_scene(entry, &origin);
-            }
+            app.confirm_scene(entry, &origin, plan);
         }
     });
 }
@@ -323,67 +324,155 @@ fn scene_desktops() -> Vec<(u32, u64)> {
     desktops
 }
 
-// Only use the compositor to propose a desktop. It cannot authorize writing
-// to an offscreen window; the ordinary AX review runs again after arrival.
-fn scene_desktop_hint(review: &SceneReview, choices: &[Option<u32>]) -> Option<(u64, String)> {
-    let missing: Vec<_> = review
-        .rows
-        .iter()
-        .zip(choices)
-        .filter(|(row, choice)| row.available && choice.is_none())
-        .filter_map(|(row, _)| Some((row.bundle.as_str(), ax::integral_frame(row.frame?))))
-        .collect();
-    if missing.is_empty() || review.has_unavailable_destinations() {
-        return None;
+type SceneDesktop = (u32, u64, String);
+
+// A hidden window is evidence for navigation only; the fresh AX review after
+// arrival is what authorizes placement. Never infer across display boundaries.
+fn scene_desktop_plan(review: &SceneReview, choices: &[Option<u32>]) -> Vec<SceneDesktop> {
+    if review.has_unavailable_destinations() {
+        return Vec::new();
     }
-    let visible = scene_desktops();
     let desktops = crate::spaces::settings_desktops();
-    let mut bundles = HashMap::new();
-    let mut matches = Vec::new();
-    for window in crate::window_server::transition_windows()? {
-        if window.onscreen || window.layer != 0 {
-            continue;
+    let mut selected = Vec::new();
+    let mut legacy = HashMap::new();
+    let mut choices = choices.iter();
+    for ((display, current), uuid, rows) in review.desktop_slots() {
+        let missing: Vec<_> = rows
+            .iter()
+            .zip(choices.by_ref())
+            .filter(|(_, choice)| choice.is_none())
+            .map(|(row, _)| (row.bundle.as_str(), row.frame.map(ax::integral_frame)))
+            .collect();
+        if let Some(uuid) = uuid {
+            let mut matches = desktops
+                .iter()
+                .filter(|d| d.display_id == Some(display) && d.uuid.as_deref() == Some(uuid));
+            if let Some(desktop) = matches.next()
+                && matches.next().is_none()
+            {
+                if desktop.id != current {
+                    selected.push((display, desktop.id, desktop.title()));
+                }
+                continue;
+            }
         }
-        let Some(frame) = window.frame else { continue };
-        let bundle = bundles
-            .entry(window.pid)
-            .or_insert_with(|| crate::tile_rules::application_id(window.pid));
-        let Some(bundle) = bundle.as_deref() else {
-            continue;
-        };
-        let frame = ax::integral_frame(frame);
-        let Some(slot) = missing.iter().position(|hint| *hint == (bundle, frame)) else {
-            continue;
-        };
-        let Some(space) = crate::spaces::window_space(window.id) else {
-            continue;
-        };
-        if visible.iter().any(|&(_, id)| id == space)
-            || !desktops.iter().any(|desktop| desktop.id == space)
-        {
-            continue;
+        if missing.len() >= 2 {
+            legacy.insert(display, (current, missing));
         }
-        matches.push((space, slot));
     }
-    let space = agreed_scene_desktop(&matches)?;
-    let desktop = desktops.iter().find(|desktop| desktop.id == space)?;
-    Some((space, desktop.title()))
+    if !legacy.is_empty()
+        && let Some(windows) = crate::window_server::transition_windows()
+    {
+        let hidden: HashMap<_, _> = desktops
+            .iter()
+            .filter_map(|d| {
+                let display = d.display_id?;
+                let (current, missing) = legacy.get(&display)?;
+                (d.id != *current).then_some((d.id, (display, missing, d)))
+            })
+            .collect();
+        let mut bundles = HashMap::new();
+        let mut evidence = HashMap::<_, Vec<_>>::new();
+        for window in windows {
+            if window.onscreen || window.layer != 0 {
+                continue;
+            }
+            let Some(frame) = window
+                .frame
+                .filter(|r| r.size.width >= 80. && r.size.height >= 60.)
+            else {
+                continue;
+            };
+            let bundle = bundles
+                .entry(window.pid)
+                .or_insert_with(|| crate::tile_rules::application_id(window.pid));
+            let Some(bundle) = bundle.as_deref() else {
+                continue;
+            };
+            if !legacy
+                .values()
+                .any(|(_, slots)| slots.iter().any(|(app, _)| *app == bundle))
+            {
+                continue;
+            }
+            let Some(space) = crate::spaces::window_space(window.id) else {
+                continue;
+            };
+            let Some(&(display, slots, _)) = hidden.get(&space) else {
+                continue;
+            };
+            if let Some(&(app, _)) = slots.iter().find(|(app, _)| *app == bundle) {
+                let frame = ax::integral_frame(frame);
+                let exact = slots.iter().position(|slot| *slot == (app, Some(frame)));
+                evidence
+                    .entry(display)
+                    .or_default()
+                    .push((space, app, exact));
+            }
+        }
+        for (display, evidence) in evidence {
+            if let Some(space) = unambiguous_scene_desktop(&evidence) {
+                selected.push((display, space, hidden[&space].2.title()));
+            }
+        }
+    }
+    selected.sort_unstable_by_key(|(display, _, _)| *display);
+    selected
 }
 
-fn agreed_scene_desktop(matches: &[(u64, usize)]) -> Option<u64> {
-    let &(space, first) = matches.first()?;
-    // One match could be an unrelated window. Require two distinct saved
-    // slots and never choose between matching windows in competing desktops.
-    (matches.iter().all(|&(id, _)| id == space) && matches.iter().any(|&(_, slot)| slot != first))
-        .then_some(space)
+fn unambiguous_scene_desktop(evidence: &[(u64, &str, Option<usize>)]) -> Option<u64> {
+    // On a legacy scene, require two independent apps or two distinct exact
+    // slots. Two windows from one app at arbitrary frames are not sufficient.
+    let mut first = HashMap::new();
+    let mut selected = None;
+    for &(space, app, exact) in evidence {
+        let (first_app, first_exact) = first.entry(space).or_insert((app, exact));
+        let distinct_slots = exact.zip(*first_exact).is_some_and(|(a, b)| a != b);
+        if app != *first_app || distinct_slots {
+            if selected.is_some_and(|id| id != space) {
+                return None;
+            }
+            selected = Some(space);
+        }
+        if first_exact.is_none() {
+            *first_exact = exact;
+        }
+    }
+    selected
 }
 
 #[cfg(test)]
 #[test]
-fn alternate_desktop_requires_two_distinct_slots_on_one_hidden_space() {
-    assert_eq!(agreed_scene_desktop(&[(1, 0), (1, 2)]), Some(1));
-    assert_eq!(agreed_scene_desktop(&[(1, 0), (1, 0)]), None);
-    assert_eq!(agreed_scene_desktop(&[(1, 0), (1, 2), (5, 0)]), None);
+fn legacy_scene_navigation_requires_independent_evidence() {
+    assert_eq!(
+        unambiguous_scene_desktop(&[(1, "spark", None), (1, "brave", None), (5, "brave", None)]),
+        Some(1)
+    );
+    assert_eq!(
+        unambiguous_scene_desktop(&[
+            (1, "brave", None),
+            (1, "brave", Some(0)),
+            (1, "brave", Some(2))
+        ]),
+        Some(1)
+    );
+    assert_eq!(
+        unambiguous_scene_desktop(&[(1, "brave", None), (1, "brave", None)]),
+        None
+    );
+    assert_eq!(
+        unambiguous_scene_desktop(&[(1, "brave", Some(0)), (1, "brave", Some(0))]),
+        None
+    );
+    assert_eq!(
+        unambiguous_scene_desktop(&[
+            (1, "spark", None),
+            (1, "brave", None),
+            (5, "spark", None),
+            (5, "brave", None)
+        ]),
+        None
+    );
 }
 
 pub(super) struct Panel {
@@ -1026,49 +1115,72 @@ impl App {
         Ok(())
     }
 
-    fn navigate_to_scene(&mut self, entry: scene_library::Entry, origin: &SceneReview, id: u64) {
+    fn confirm_scene(
+        &mut self,
+        entry: scene_library::Entry,
+        origin: &SceneReview,
+        mut plan: Vec<SceneDesktop>,
+    ) {
         let defaults = Retained::as_ptr(&self.defaults) as Obj;
         let result = (|| -> Result<(), String> {
             let fresh = self.scene_after_wait(defaults, &entry, origin)?;
             let choices = self.scene_choices(&entry.id, &fresh);
-            if scene_desktop_hint(&fresh, &choices).map(|(space, _)| space) != Some(id) {
+            if scene_desktop_plan(&fresh, &choices) != plan {
                 return Err(tr(
                     "La pantalla o el escritorio han cambiado. Vuelve a cargar la escena.",
                 )
                 .into());
             }
-            let destination = crate::spaces::destination(id)
-                .ok_or_else(|| tr("Ese escritorio ya no está disponible.").to_owned())?;
-            let mut desktops = scene_desktops();
-            if !desktops.contains(&(destination.display, destination.current)) {
-                return Err(tr("Ese escritorio ya no está disponible.").into());
+            if plan.is_empty() {
+                self.resume_scene(entry, fresh);
+                return Ok(());
             }
-            for (_, current) in &mut desktops {
-                if *current == destination.current {
-                    *current = id;
-                }
-            }
-            if crate::focus::secure_input() {
-                return Err(
-                    tr("Hay una entrada segura activa; termina ese cuadro de diálogo.").into(),
-                );
-            }
-            let switch = crate::space_switch::Switch::start(id).map_err(str::to_owned)?;
-            let screens = crate::native::screen_configuration();
-            self.start_desktop_switch(switch);
-            self.scene_restore = Some(Restore {
+            plan.reverse();
+            self.navigate_to_scene(
                 entry,
-                phase: RestorePhase::Navigating {
-                    target: id,
-                    desktops,
-                    screens,
-                },
-            });
-            Ok(())
+                plan,
+                scene_desktops(),
+                crate::native::screen_configuration(),
+            )
         })();
         if let Err(message) = result {
             self.scene_failed(&message);
         }
+    }
+
+    fn navigate_to_scene(
+        &mut self,
+        entry: scene_library::Entry,
+        mut remaining: Vec<SceneDesktop>,
+        mut desktops: Vec<(u32, u64)>,
+        screens: Vec<crate::native::ScreenGeometry>,
+    ) -> Result<(), String> {
+        let (display, target, _) = remaining.pop().expect("confirmed desktop");
+        let destination = crate::spaces::destination(target)
+            .ok_or_else(|| tr("Ese escritorio ya no está disponible.").to_owned())?;
+        if destination.display != display || destination.current == target {
+            return Err(tr("Ese escritorio ya no está disponible.").into());
+        }
+        let current = desktops
+            .iter_mut()
+            .find(|(id, _)| *id == display)
+            .filter(|(_, id)| *id == destination.current)
+            .ok_or_else(|| tr("Ese escritorio ya no está disponible.").to_owned())?;
+        current.1 = target;
+        if crate::focus::secure_input() {
+            return Err(tr("Hay una entrada segura activa; termina ese cuadro de diálogo.").into());
+        }
+        let switch = crate::space_switch::Switch::start(target).map_err(str::to_owned)?;
+        self.start_desktop_switch(switch);
+        self.scene_restore = Some(Restore {
+            entry,
+            phase: RestorePhase::Navigating {
+                remaining,
+                desktops,
+                screens,
+            },
+        });
+        Ok(())
     }
 
     pub(super) fn scene_switch_finished(&mut self, error: Option<&str>) -> bool {
@@ -1082,7 +1194,7 @@ impl App {
             entry,
             phase:
                 RestorePhase::Navigating {
-                    target,
+                    remaining,
                     desktops,
                     screens,
                 },
@@ -1094,10 +1206,16 @@ impl App {
             self.scene_failed(error);
             return true;
         }
-        if crate::spaces::destination(target).is_none_or(|d| d.current != target) {
+        if scene_desktops() != desktops || crate::native::screen_configuration() != screens {
             self.scene_failed(tr(
                 "La pantalla o el escritorio han cambiado. Vuelve a cargar la escena.",
             ));
+            return true;
+        }
+        if !remaining.is_empty() {
+            if let Err(message) = self.navigate_to_scene(entry, remaining, desktops, screens) {
+                self.scene_failed(&message);
+            }
             return true;
         }
         self.queue_scene(
@@ -1145,15 +1263,8 @@ impl App {
         Ok(review)
     }
 
-    fn resume_scene(&mut self, entry: scene_library::Entry, origin: &SceneReview) {
+    fn resume_scene(&mut self, entry: scene_library::Entry, review: SceneReview) {
         let defaults = Retained::as_ptr(&self.defaults) as Obj;
-        let review = match self.scene_after_wait(defaults, &entry, origin) {
-            Ok(review) => review,
-            Err(message) => {
-                self.scene_failed(&message);
-                return;
-            }
-        };
         if review.has_unavailable_destinations() {
             self.scene_failed(tr("Hay pantallas de la escena que no están disponibles."));
             return;
@@ -1585,7 +1696,12 @@ fn approve_fixture_scene(app: &mut App) -> Result<(), String> {
     else {
         return Err("No se presentó el plan previo de la escena.".into());
     };
-    app.resume_scene(entry, &origin);
+    let choices = app.scene_choices(&entry.id, &origin);
+    let plan = scene_desktop_plan(&origin, &choices);
+    if !plan.is_empty() {
+        return Err("El fixture no debe cambiar el escritorio del usuario.".into());
+    }
+    app.confirm_scene(entry, &origin, plan);
     Ok(())
 }
 
@@ -1692,6 +1808,7 @@ pub(crate) fn check_scene_fixture(
             let offline = crate::tile_manager::scenes::SceneDisplay {
                 name: "Monitor desconectado".into(),
                 uuid: "00000000-0000-0000-0000-000000000000".into(),
+                desktop_uuid: None,
                 distribution: displays[0].distribution.clone(),
                 bundles: displays[0].bundles.clone(),
                 geometry: displays[0].geometry.clone(),

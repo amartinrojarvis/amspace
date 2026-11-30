@@ -1,3 +1,7 @@
+## 0.10.10/build 118 — Escritorios por pantalla en escenas
+
+- Diagnóstico de solo lectura de «Principal»: Spark y Brave seguían en el mismo escritorio oculto de la pantalla principal, con marcos distintos de los guardados y sin ventanas AX disponibles en el escritorio visible. La pantalla secundaria conservaba otras aplicaciones visibles. El requisito global de dos marcos exactos impedía proponer el cambio aun con dos aplicaciones de la escena en el mismo escritorio.
+
 ## 0.10.9/build 117 — Carga desde otro escritorio
 
 - En el caso reportado con 0.10.8, WindowServer confirmó dos puestos de la escena por aplicación y marco exacto en un Space oculto, mientras Accesibilidad devolvía listas vacías para ambas aplicaciones en el escritorio actual. El diagnóstico fue de solo lectura.

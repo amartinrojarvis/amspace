@@ -311,6 +311,19 @@ fn check_scene_displays(
             let id = crate::scene_library::save(defaults, "Dos pantallas", &capture.displays)?;
             let scene =
                 crate::scene_library::entry(defaults, &id).ok_or("Falta la escena persistida")?;
+            let desktop_metadata = spaces::settings_desktops();
+            for key in [first, second] {
+                let uuid = spaces::display_uuid(key.0).ok_or("Sin UUID de pantalla")?;
+                let desktop = desktop_metadata
+                    .iter()
+                    .find(|d| d.display_id == Some(key.0) && d.id == key.1)
+                    .and_then(|d| d.uuid.as_deref())
+                    .ok_or("El escritorio físico no publicó su identidad")?;
+                let screen = scene.displays.iter().find(|d| d.uuid == uuid);
+                if screen.and_then(|d| d.desktop_uuid.as_deref()) != Some(desktop) {
+                    return Err("La escena persistida perdió el escritorio de una pantalla".into());
+                }
+            }
             let review = manager.review_scene(defaults, &scene.displays)?;
             let choices = crate::ui::diagnostics::quick_choices(&review, None);
             let absent = choices[0].ok_or("Falta la primera ventana del fixture")?;
@@ -326,14 +339,29 @@ fn check_scene_displays(
                 return Err("Un puesto vacío tomó la ventana del otro monitor".into());
             }
             manager.windows.insert(absent, held);
-            for &(id, _, frame) in &expected {
+            for (index, &(id, _, frame)) in expected.iter().enumerate() {
                 let w = &manager.windows[&id];
                 let p = frame.origin;
                 let s = frame.size;
-                let drifted = rect(p.x + 2., p.y + 1., s.width - 3., s.height - 2.);
+                let drifted = if index == 0 {
+                    // Reuse a window that currently belongs to the other
+                    // monitor, with both a different size and a different origin.
+                    let (_, _, other) = expected[3];
+                    rect(other.origin.x + 10., other.origin.y + 10., 300., 220.)
+                } else {
+                    rect(p.x + 2., p.y + 1., s.width - 3., s.height - 2.)
+                };
                 if !ax::set_frame(w.element.0, drifted) {
                     return Err("No se pudo desplazar la ventana de prueba".into());
                 }
+            }
+            let moved = expected[0].0;
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while spaces::window_space(moved) != Some(second.1) {
+                if Instant::now() >= deadline {
+                    return Err("WindowServer no confirmó el cruce previo del fixture".into());
+                }
+                pump(0.02);
             }
             let review = manager.review_scene(defaults, &scene.displays)?;
             manager.apply_scene(defaults, &review, &choices)?;
@@ -357,7 +385,7 @@ fn check_scene_displays(
                 }
             }
             println!(
-                "PASS: guardado y carga de cinco ventanas en dos monitores físicos ({first:?}, {second:?}); posición, tamaño y pertenencia exactos."
+                "PASS: guardado y carga de cinco ventanas en dos monitores físicos ({first:?}, {second:?}); identidad de los escritorios y restauración exacta tras cruzar una ventana de monitor."
             );
             let second_uuid =
                 spaces::display_uuid(second.0).ok_or("Sin UUID de segunda pantalla")?;

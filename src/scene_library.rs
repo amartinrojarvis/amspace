@@ -199,6 +199,8 @@ fn parse_display(obj: Obj) -> Option<SceneDisplay> {
     Some(SceneDisplay {
         uuid: string(property(obj, ns_string!("uuid")))?,
         name: string(property(obj, ns_string!("name")))?,
+        desktop_uuid: string(property(obj, ns_string!("desktopUUID")))
+            .filter(|uuid| uuid.len() <= 64),
         distribution: string(property(obj, ns_string!("layout")))?,
         bundles: array(property(obj, ns_string!("apps")), 128, string)?,
         geometry: if geometry.is_null() {
@@ -293,6 +295,9 @@ pub(crate) fn save(
             ] {
                 let _: () = msg_send![&record, setObject:&*NSString::from_str(value), forKey:key];
             }
+            if let Some(uuid) = &d.desktop_uuid {
+                let _: () = msg_send![&record, setObject:&*NSString::from_str(uuid), forKey:ns_string!("desktopUUID")];
+            }
             let apps: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
             for bundle in &d.bundles {
                 let _: () = msg_send![&apps, addObject:&*NSString::from_str(bundle)];
@@ -344,6 +349,7 @@ mod tests {
             let displays = [SceneDisplay {
                 name: "Principal".into(),
                 uuid: "fixture-screen".into(),
+                desktop_uuid: None,
                 distribution: desktop.save_distribution(area).unwrap(),
                 bundles: vec!["app.notes".into(), "app.notes".into()],
                 geometry: None,
@@ -359,6 +365,7 @@ mod tests {
             assert_eq!(display.uuid, displays[0].uuid);
             assert_eq!(display.bundles, displays[0].bundles);
             assert!(display.geometry.is_none());
+            assert!(display.desktop_uuid.is_none());
             let mut mixed = displays[0].clone();
             mixed.bundles.resize(4, "app.notes".into());
             let geometry = SceneGeometry {
@@ -371,11 +378,11 @@ mod tests {
                 groups: vec![vec![2, 0]],
             };
             mixed.geometry = Some(geometry.clone());
+            mixed.desktop_uuid = Some("6D281A76-C0D5-3F92-3EC6-C3A7C31545E0".into());
             let mixed_id = save(prefs, "Mixta", std::slice::from_ref(&mixed)).unwrap();
-            assert_eq!(
-                super::entry(prefs, &mixed_id).unwrap().displays[0].geometry,
-                Some(geometry)
-            );
+            let decoded = super::entry(prefs, &mixed_id).unwrap();
+            assert_eq!(decoded.displays[0].geometry, Some(geometry));
+            assert_eq!(decoded.displays[0].desktop_uuid, mixed.desktop_uuid);
             mixed.geometry.as_mut().unwrap().groups.push(vec![2, 1]);
             assert!(save(prefs, "Inválida", &[mixed]).is_err());
             remove(prefs, &mixed_id);

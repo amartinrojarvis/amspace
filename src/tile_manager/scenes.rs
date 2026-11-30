@@ -7,6 +7,7 @@ use std::rc::Rc;
 pub(crate) struct SceneDisplay {
     pub uuid: String,
     pub name: String,
+    pub desktop_uuid: Option<String>,
     pub distribution: String,
     pub bundles: Vec<String>,
     pub geometry: Option<SceneGeometry>,
@@ -95,6 +96,20 @@ pub(crate) struct SceneReview {
 }
 
 impl SceneReview {
+    pub(crate) fn desktop_slots(
+        &self,
+    ) -> impl Iterator<Item = (Workspace, Option<&str>, &[SceneRow])> {
+        let mut offset = 0;
+        self.displays
+            .iter()
+            .zip(&self.destinations)
+            .filter_map(move |(display, destination)| {
+                let rows = &self.rows[offset..offset + display.bundles.len()];
+                offset += rows.len();
+                destination.map(|(key, _)| (key, display.desktop_uuid.as_deref(), rows))
+            })
+    }
+
     pub(crate) fn same_destinations(&self, other: &Self) -> bool {
         self.destinations == other.destinations
     }
@@ -538,6 +553,7 @@ impl Manager {
         let screens = screens(defaults)?;
         let areas: Vec<_> = screens.iter().filter_map(|s| s.visible).collect();
         let inventory = self.scene_inventory(&areas)?;
+        let desktops = spaces::settings_desktops();
         let by_id: HashMap<_, _> = inventory.iter().map(|w| (w.id, w)).collect();
         let mut capture = SceneCapture {
             displays: Vec::new(),
@@ -625,6 +641,10 @@ impl Manager {
             capture.displays.push(SceneDisplay {
                 uuid: s.uuid,
                 name: s.name,
+                desktop_uuid: desktops
+                    .iter()
+                    .find(|d| d.display_id == Some(key.0) && d.id == key.1)
+                    .and_then(|d| d.uuid.clone()),
                 distribution: if tiled == 0 {
                     String::new()
                 } else {
@@ -969,13 +989,13 @@ impl Manager {
         let deadline = Instant::now() + std::time::Duration::from_millis(60);
         for p in &writes {
             let window = &chosen[&p.id].0;
-            let native = scene_live_frame(p.id, window.element.0, &areas);
-            if native != Some((p.destination, p.after))
-                || !await_compositor(deadline, || {
-                    compositor_frame(p.id, window.pid) == Some(p.after)
-                })
-            {
+            if !await_compositor(deadline, || {
+                compositor_frame(p.id, window.pid) == Some(p.after)
+                    && scene_live_frame(p.id, window.element.0, &areas)
+                        == Some((p.destination, p.after))
+            }) {
                 if self.scene_fixture_only {
+                    let native = scene_live_frame(p.id, window.element.0, &areas);
                     let compositor = compositor_frame(p.id, window.pid);
                     eprintln!(
                         "Ventana {}: AX={native:?}, WS={compositor:?}, destino={:?} {:?}",

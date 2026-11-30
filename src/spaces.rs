@@ -550,6 +550,8 @@ pub fn visible_desktops() -> Vec<(u32, u64)> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct SettingsDesktop {
     pub id: u64,
+    pub(crate) display_id: Option<u32>,
+    pub(crate) uuid: Option<String>,
     number: usize,
     display: Option<usize>,
 }
@@ -584,14 +586,20 @@ fn settings_rows(displays: Cf) -> Vec<SettingsDesktop> {
     let mut rows = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (display, entry) in displays.enumerate() {
-        let ids = array(get(entry, ns_string!("Spaces")))
+        let display_id = display_number(get(entry, ns_string!("Display Identifier")));
+        let normal = array(get(entry, ns_string!("Spaces")))
             .filter(|s| number(get(*s, ns_string!("type"))) == Some(0))
-            .filter_map(|s| number(get(s, ns_string!("ManagedSpaceID"))));
-        for (index, id) in ids.enumerate() {
-            let id = id as u64;
+            .filter_map(|s| Some((number(get(s, ns_string!("ManagedSpaceID")))? as u64, s)));
+        for (index, (id, space)) in normal.enumerate() {
             if seen.insert(id) {
                 rows.push(SettingsDesktop {
                     id,
+                    display_id,
+                    uuid: unsafe {
+                        let value = get(space, ns_string!("uuid"));
+                        let string: bool = msg_send![value as Obj, isKindOfClass:class!(NSString)];
+                        string.then(|| (&*value.cast::<NSString>()).to_string())
+                    },
                     number: index + 1,
                     display: multiple.then_some(display + 1),
                 });
