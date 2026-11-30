@@ -1,4 +1,4 @@
-## Sin publicar — Confirmación única de escenas
+## 0.10.7/build 115 — Confirmación única de escenas
 
 - En macOS arm64 con dos monitores físicos, `./scripts/check-scene-launch.sh` sobre el bundle universal verificó cancelación sin abrir apps, carga con una sola confirmación, dos ventanas de igual título en puestos distintos y reapertura de una cuarta ventana en el mismo PID. Una app no instalada dejó intacta la distribución. También pasaron minimización sin cierre, ventanas flotantes, pestañas, marcos exactos y atajo Carbon local.
 - `./scripts/check.sh`: 324 pruebas aprobadas, diez ignoradas, formato, Clippy y plist correctos. Se compiló el bundle arm64/x86_64; no se ejecutó en un Mac Intel.
