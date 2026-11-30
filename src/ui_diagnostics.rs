@@ -1380,6 +1380,22 @@ pub(super) unsafe fn capture_view(view: Obj, path: &NSString) -> Result<(), Stri
     }
 }
 
+pub(super) fn send_picker_key(
+    panel: Obj,
+    code: u16,
+    shift: bool,
+    repeated: bool,
+) -> Result<(), String> {
+    unsafe {
+        let number: isize = msg_send![panel, windowNumber];
+        let time = crate::interaction_trace::uptime_ns() as f64 / 1e9;
+        let event: Option<Retained<AnyObject>> = msg_send![class!(NSEvent),keyEventWithType:10usize,location:NSPoint::ZERO,modifierFlags:if shift{1usize<<17}else{0usize},timestamp:time,windowNumber:number,context:ptr::null::<AnyObject>(),characters:ns_string!(""),charactersIgnoringModifiers:ns_string!(""),isARepeat:repeated,keyCode:code];
+        let event = event.ok_or("AppKit no creó el evento local.")?;
+        let _: () = msg_send![panel,sendEvent:&*event];
+        Ok(())
+    }
+}
+
 unsafe fn check_full_picker(defaults: Obj) -> Result<(), String> {
     use crate::tiling::{Desktop, DropIntent, Layout};
     unsafe {
@@ -1404,9 +1420,17 @@ unsafe fn check_full_picker(defaults: Obj) -> Result<(), String> {
             area,
             desktop,
         };
-        let mut picker = crate::tile_picker::Picker::new(context, ptr::null_mut(), defaults)
-            .ok_or("No se pudo abrir la biblioteca completa.")?;
-        picker.select(71);
+        let mut picker = crate::tile_picker::Picker::with_pages(
+            context.clone(),
+            ptr::null_mut(),
+            defaults,
+            crate::tile_picker::Pages {
+                templates: 7,
+                scenes: 0,
+            },
+        )
+        .ok_or("No se pudo abrir la última página de la biblioteca.")?;
+        picker.select(1);
         if !matches!(
             picker.selection(),
             Some(crate::tile_picker::Selection::Custom(_))
@@ -1431,9 +1455,13 @@ unsafe fn check_full_picker(defaults: Obj) -> Result<(), String> {
             })
             .ok_or("La biblioteca no permite desplazarse.")?;
         let document: Obj = msg_send![scroll, documentView];
-        let selected: Obj = msg_send![document, viewWithTag:71isize];
+        let selected: Obj = msg_send![document, viewWithTag:1isize];
         if selected.is_null() {
             return Err("Falta la última tarjeta de la biblioteca.".into());
+        }
+        let title: Retained<NSString> = msg_send![selected, accessibilityLabel];
+        if !title.to_string().starts_with("2 · Plantilla 63") {
+            return Err("La última tarjeta no conserva su propia tecla y título.".into());
         }
         let bounds: NSRect = msg_send![selected, bounds];
         let frame: NSRect = msg_send![document, convertRect:bounds, fromView:selected];
@@ -1448,26 +1476,28 @@ unsafe fn check_full_picker(defaults: Obj) -> Result<(), String> {
         }
         capture_view(view, ns_string!(".cache/picker-full-library.png"))?;
         println!(
-            "Picker: 64 saved templates + 8 built-ins, portrait viewport, last card fully visible at {:.0} × {:.0} pt",
+            "Picker: 64 saved templates + 8 built-ins, portrait viewport, final page card fully visible at {:.0} × {:.0} pt",
             bounds.size.width, bounds.size.height
         );
-        // Use this real window's responder, not the action executor, and never
-        // post to another process. Esc cannot apply the fixture's synthetic layout.
-        let native: Retained<AnyObject> = Retained::retain(panel).ok_or("Sin panel de prueba.")?;
-        with_app(|a| a.layout_picker = Some(picker));
+        // Keep all input local to the currently displayed panel.
+        drop(picker);
+        let target = APP.with_borrow(|a| Retained::as_ptr(&a.as_ref().unwrap().target) as Obj);
+        let picker = crate::tile_picker::Picker::new(context, target, defaults)
+            .ok_or("No se pudo abrir la primera página de la biblioteca.")?;
+        with_app(|a| {
+            a.layout_picker = Some(picker);
+            a.layout_picker.as_ref().unwrap().show();
+        });
+        pump(0.03);
         let key = |code: u16, shift: bool, repeated: bool| -> Result<(), String> {
-            let number: isize = msg_send![&native, windowNumber];
-            let time = crate::interaction_trace::uptime_ns() as f64 / 1e9;
-            let event: Obj = msg_send![class!(NSEvent),keyEventWithType:10usize,location:NSPoint::ZERO,modifierFlags:if shift{1usize<<17}else{0usize},timestamp:time,windowNumber:number,context:ptr::null::<AnyObject>(),characters:ns_string!(""),charactersIgnoringModifiers:ns_string!(""),isARepeat:repeated,keyCode:code];
-            if event.is_null() {
-                return Err("AppKit no creó el evento local.".into());
-            }
-            let _: () = msg_send![&native,sendEvent:event];
+            let native: Option<Retained<AnyObject>> = msg_send![app, keyWindow];
+            let native = native.ok_or("Sin panel de prueba.")?;
+            send_picker_key(Retained::as_ptr(&native) as Obj, code, shift, repeated)?;
             pump(0.025);
             Ok(())
         };
         for (code, shift, repeated, expected) in [
-            (18, false, false, Layout::Spiral),
+            (18, false, true, Layout::Spiral),
             (48, false, false, Layout::Grid),
             (48, true, false, Layout::Spiral),
             (36, false, true, Layout::Spiral),
@@ -1492,7 +1522,10 @@ unsafe fn check_full_picker(defaults: Obj) -> Result<(), String> {
             }
             // AppKit can send this as the document scrolls underneath a
             // stationary pointer. Keyboard focus must keep the visible choice.
-            let _: () = msg_send![selected,mouseEntered:ptr::null::<AnyObject>()];
+            let current: Obj = msg_send![app, keyWindow];
+            let root: Obj = msg_send![current, contentView];
+            let other: Obj = msg_send![root, viewWithTag:3isize];
+            let _: () = msg_send![other,mouseEntered:ptr::null::<AnyObject>()];
             if !APP.with_borrow(|a| {
                 a.as_ref()
                     .and_then(|a| a.layout_picker.as_ref())
@@ -1501,12 +1534,60 @@ unsafe fn check_full_picker(defaults: Obj) -> Result<(), String> {
                 return Err("Un hover inmóvil sustituyó la selección de teclado.".into());
             }
         }
+        let first: Obj = msg_send![app, keyWindow];
+        let first_number: isize = msg_send![first, windowNumber];
+        key(121, false, false)?;
+        let second: Obj = msg_send![app, keyWindow];
+        if second.is_null() {
+            return Err("Av Pág perdió el selector.".into());
+        }
+        let second_number: isize = msg_send![second, windowNumber];
+        let root: Obj = msg_send![second, contentView];
+        let card: Option<Retained<AnyObject>> = msg_send![root, viewWithTag:1isize];
+        let card = card.ok_or("La segunda página no muestra su segunda tarjeta.")?;
+        let label: Retained<NSString> = msg_send![&card, accessibilityLabel];
+        if second_number == first_number || !label.to_string().starts_with("2 · Plantilla 03") {
+            return Err(
+                "Av Pág no cambió las acciones visibles del selector de plantillas.".into(),
+            );
+        }
+        key(19, false, false)?;
+        if APP.with_borrow(|a| a.as_ref().is_some_and(|a| a.layout_picker.is_some())) {
+            return Err("La tecla 2 no eligió directamente la plantilla paginada.".into());
+        }
+        // Choosing from the synthetic workspace closes the picker safely;
+        // the fixture is not a real placement destination.
+        let context = crate::tile_manager::PickerContext {
+            workspace: (0, 0),
+            area,
+            desktop: Desktop::configured(Layout::Spiral, None),
+        };
+        let picker = crate::tile_picker::Picker::with_pages(
+            context,
+            target,
+            defaults,
+            crate::tile_picker::Pages {
+                templates: 7,
+                scenes: 0,
+            },
+        )
+        .ok_or("No se pudo reabrir el selector de prueba.")?;
+        with_app(|a| {
+            a.layout_picker = Some(picker);
+            a.layout_picker.as_ref().unwrap().show();
+        });
+        key(19, false, false)?;
+        if !APP.with_borrow(|a| a.as_ref().is_some_and(|a| a.layout_picker.is_some())) {
+            return Err(
+                "Una tecla de una tarjeta deshabilitada comprometió otra distribución.".into(),
+            );
+        }
         key(53, false, false)?;
         if APP.with_borrow(|a| a.as_ref().is_some_and(|a| a.layout_picker.is_some())) {
             return Err("Escape no cerró el selector.".into());
         }
         println!(
-            "PASS: número, Tab/Mayús-Tab, Intro repetido y Escape por el responder NSPanel sin publicar teclas globales."
+            "PASS: paginación, tecla directa, tarjeta deshabilitada, repetición, Tab/Mayús-Tab y Escape por NSPanel sin publicar eventos globales."
         );
         Ok(())
     }

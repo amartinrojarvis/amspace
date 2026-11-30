@@ -14,11 +14,19 @@ use objc2_foundation::{NSPoint, NSRect, NSString};
 use std::{ptr, sync::OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Input {
-    Select(usize),
+pub(crate) enum Section {
+    Templates,
+    Scenes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Input {
+    Template(usize),
+    Scene(usize),
+    Page(Section, isize),
+    Library,
     Move(isize),
     Confirm,
-    FirstScene,
     Cancel,
 }
 
@@ -62,19 +70,42 @@ fn custom_proposal(
     desktop.grid = context.desktop.grid;
     fits_area(&desktop, context.area).then_some(desktop)
 }
-pub fn key_input(key: u16, columns: usize, shift: bool) -> Option<Input> {
+// macOS virtual key codes paired with the glyph on each card.
+const TEMPLATE_KEYS: [(u16, &str); 10] = [
+    (18, "1"),
+    (19, "2"),
+    (20, "3"),
+    (21, "4"),
+    (23, "5"),
+    (22, "6"),
+    (26, "7"),
+    (28, "8"),
+    (25, "9"),
+    (29, "0"),
+];
+const SCENE_KEYS: [(u16, &str); 6] = [(0, "A"), (1, "S"), (2, "D"), (3, "F"), (5, "G"), (4, "H")];
+
+pub(crate) fn key_input(key: u16, columns: usize, shift: bool) -> Option<Input> {
+    if !shift {
+        if let Some(index) = TEMPLATE_KEYS.iter().position(|&(code, _)| code == key) {
+            return Some(Input::Template(index));
+        }
+        if let Some(index) = SCENE_KEYS.iter().position(|&(code, _)| code == key) {
+            return Some(Input::Scene(index));
+        }
+        if key == 37 {
+            return Some(Input::Library);
+        }
+    }
     Some(match key {
-        18 => Input::Select(0),
-        19 => Input::Select(1),
-        20 => Input::Select(2),
-        21 => Input::Select(3),
-        23 => Input::Select(4),
-        22 => Input::Select(5),
-        26 => Input::Select(6),
-        28 => Input::Select(7),
-        25 => Input::Select(8),
-        29 => Input::Select(9),
-        1 => Input::FirstScene,
+        116 | 121 => Input::Page(
+            if shift {
+                Section::Scenes
+            } else {
+                Section::Templates
+            },
+            if key == 116 { -1 } else { 1 },
+        ),
         123 => Input::Move(-1),
         124 => Input::Move(1),
         125 => Input::Move(columns as isize),
@@ -93,34 +124,65 @@ struct Gallery {
     columns: usize,
 }
 
-const SCENE_HEIGHT: f64 = 96.;
-const SCENE_WIDTH: f64 = 160.;
-const SCENE_GAP: f64 = 10.;
+const SCENE_HEIGHT: f64 = 122.;
+const SCENE_WIDTH: f64 = 150.;
+const SCENE_GAP: f64 = 12.;
+const PAGE_TEMPLATE_PREVIOUS: isize = -3;
+const PAGE_TEMPLATE_NEXT: isize = -4;
+const PAGE_SCENE_PREVIOUS: isize = -5;
+const PAGE_SCENE_NEXT: isize = -6;
 
 fn scene_capacity(width: f64) -> usize {
-    ((width + SCENE_GAP) / (SCENE_WIDTH + SCENE_GAP)) as usize
+    (((width - 16. + SCENE_GAP) / (SCENE_WIDTH + SCENE_GAP)) as usize).clamp(1, SCENE_KEYS.len())
 }
 
-#[cfg(test)]
-fn gallery_geometry(area: NSRect, count: usize) -> Gallery {
-    gallery_with_scenes(area, count, false)
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Pages {
+    pub(crate) templates: usize,
+    pub(crate) scenes: usize,
 }
 
-fn gallery_with_scenes(area: NSRect, count: usize, scenes: bool) -> Gallery {
+#[derive(Clone, Copy)]
+struct Page {
+    index: usize,
+    count: usize,
+    start: usize,
+    end: usize,
+}
+
+impl Page {
+    fn new(index: usize, total: usize, capacity: usize) -> Self {
+        let count = total.div_ceil(capacity).max(1);
+        let index = index.min(count - 1);
+        let start = index * capacity;
+        Self {
+            index,
+            count,
+            start,
+            end: (start + capacity).min(total),
+        }
+    }
+
+    fn step(self, direction: isize) -> Option<usize> {
+        self.index
+            .checked_add_signed(direction)
+            .filter(|&i| i < self.count)
+    }
+}
+
+fn gallery_geometry(area: NSRect, count: usize, page_size: usize) -> Gallery {
     let portrait = area.size.height > area.size.width;
     let columns = if portrait { 2 } else { 4 };
     let rows = count.div_ceil(columns);
     let (cw, ch) = if portrait { (180., 244.) } else { (210., 158.) };
-    let natural_width = columns as f64 * (cw + 12.) + 36.;
-    // A large library scrolls instead of shrinking cards until their thumbnails
-    // have negative dimensions. Width still adapts to the physical screen.
-    let scale = ((area.size.width - 48.) / natural_width).clamp(0.1, 1.);
-    let (cw, ch, gap, margin) = (cw * scale, ch * scale, 12. * scale, 24. * scale);
-    // Keep a gutter even when macOS uses non-overlay scrollbars.
-    let width = natural_width * scale + 16.;
-    let content_height = rows as f64 * ch + rows.saturating_sub(1) as f64 * gap;
-    let scene_height = if scenes { SCENE_HEIGHT } else { 0. };
-    let height = (content_height + 130. + scene_height).min(area.size.height - 32.);
+    let grid_width = columns as f64 * (cw + 12.) - 12.;
+    let width = (grid_width + 80.).min(area.size.width - 48.);
+    let scale = ((width - 80.) / grid_width).clamp(0.1, 1.);
+    let (cw, ch, gap) = (cw * scale, ch * scale, 12. * scale);
+    let content_height = 16. + rows as f64 * ch + rows.saturating_sub(1) as f64 * gap;
+    let page_rows = page_size.div_ceil(columns);
+    let page_height = 16. + page_rows as f64 * ch + page_rows.saturating_sub(1) as f64 * gap;
+    let height = (page_height + 132. + SCENE_HEIGHT).min(area.size.height - 32.);
     let frame = rect(
         (area.size.width - width) / 2.,
         (area.size.height - height) / 2.,
@@ -128,17 +190,17 @@ fn gallery_with_scenes(area: NSRect, count: usize, scenes: bool) -> Gallery {
         height,
     );
     let viewport = rect(
-        frame.origin.x + margin,
-        frame.origin.y + 48.,
-        width - 2. * margin,
-        height - 130. - scene_height,
+        frame.origin.x + 24.,
+        frame.origin.y + 52. + SCENE_HEIGHT,
+        width - 48.,
+        height - 132. - SCENE_HEIGHT,
     );
     let document = rect(0., 0., viewport.size.width, content_height);
     let cards = (0..count)
         .map(|index| {
             rect(
-                (index % columns) as f64 * (cw + gap),
-                content_height - ch - (index / columns) as f64 * (ch + gap),
+                8. + (index % columns) as f64 * (cw + gap),
+                content_height - 8. - ch - (index / columns) as f64 * (ch + gap),
                 cw,
                 ch,
             )
@@ -202,7 +264,7 @@ unsafe fn light_label(parent: Obj, frame: NSRect, value: &str, size: f64, bold: 
     }
 }
 
-unsafe fn card_caption(root: Obj, card: NSRect, index: usize, title: &str, fits: bool) {
+unsafe fn card_caption(root: Obj, card: NSRect, key: &str, title: &str, fits: bool) {
     unsafe {
         if !fits {
             let badge = rect(
@@ -215,26 +277,23 @@ unsafe fn card_caption(root: Obj, card: NSRect, index: usize, title: &str, fits:
             let reason = light_label(root, badge, crate::i18n::tr("No cabe"), 11., true);
             let _: () = msg_send![reason, setAlignment:1isize];
         }
-        let keyed = index < 10;
-        if keyed {
-            let chip = rect(card.origin.x + 10., card.origin.y + 8., 28., 22.);
-            plate(root, chip, 0.95, false, 7.);
-            let key = light_label(root, chip, &((index + 1) % 10).to_string(), 12., true);
-            let _: () = msg_send![key, setAlignment:1isize];
-        }
-        let inset = if keyed { 46. } else { 12. };
-        light_label(
+        let chip = rect(card.origin.x + 12., card.origin.y + 10., 25., 22.);
+        plate(root, chip, 0.94, false, 6.);
+        let key = light_label(root, chip, key, 12., true);
+        let _: () = msg_send![key, setAlignment:1isize];
+        let caption = light_label(
             root,
             rect(
-                card.origin.x + inset,
-                card.origin.y + 8.,
-                (card.size.width - inset - 8.).max(1.),
+                card.origin.x + 45.,
+                card.origin.y + 10.,
+                (card.size.width - 57.).max(1.),
                 22.,
             ),
             title,
-            13.,
+            12.,
             true,
         );
+        let _: () = msg_send![caption, setLineBreakMode:4usize];
     }
 }
 fn transparent_view_class() -> &'static AnyClass {
@@ -414,25 +473,68 @@ unsafe fn scene_thumbnail(root: Obj, card: NSRect, entry: &crate::scene_library:
                 true,
             );
         }
-        let caption = light_label(
+    }
+}
+
+unsafe fn pager(root: Obj, target: Obj, x: f64, y: f64, page: Page, section: Section) {
+    if page.count == 1 {
+        return;
+    }
+    let (previous, next) = match section {
+        Section::Templates => (PAGE_TEMPLATE_PREVIOUS, PAGE_TEMPLATE_NEXT),
+        Section::Scenes => (PAGE_SCENE_PREVIOUS, PAGE_SCENE_NEXT),
+    };
+    unsafe {
+        let position = light_label(
             root,
-            rect(
-                card.origin.x + 8.,
-                card.origin.y + 5.,
-                card.size.width - 16.,
-                22.,
-            ),
-            &entry.name,
-            12.,
-            true,
+            rect(x + 28., y, 56., 24.),
+            &format!("{} / {}", page.index + 1, page.count),
+            11.,
+            false,
         );
-        let _: () = msg_send![caption, setLineBreakMode:4usize];
+        let _: () = msg_send![position, setAlignment:1isize];
+        for (side, tag, glyph, name, direction) in [
+            (
+                0.,
+                previous,
+                "‹",
+                crate::tr_format!("Página anterior", "Previous page"),
+                -1,
+            ),
+            (
+                84.,
+                next,
+                "›",
+                crate::tr_format!("Página siguiente", "Next page"),
+                1,
+            ),
+        ] {
+            let frame = rect(x + side, y, 28., 24.);
+            let enabled = page.step(direction).is_some();
+            plate(root, frame, if enabled { 0.24 } else { 0.09 }, true, 6.);
+            let label = light_label(root, frame, glyph, 14., true);
+            let _: () = msg_send![label, setAlignment:1isize];
+            let _: () = msg_send![label, setAlphaValue:if enabled {1.0f64} else {0.32f64}];
+            let button = choice(root, frame, target, tag, &name, enabled);
+            let hint = match (section, direction) {
+                (Section::Templates, -1) => "⇞",
+                (Section::Templates, _) => "⇟",
+                (Section::Scenes, -1) => "⇧⇞",
+                (Section::Scenes, _) => "⇧⇟",
+            };
+            let _: () =
+                msg_send![button, setToolTip:&*NSString::from_str(&format!("{name} · {hint}"))];
+        }
     }
 }
 
 pub struct Picker {
     panel: Retained<AnyObject>,
     scenes: Vec<String>,
+    template_page: Page,
+    scene_page: Page,
+    template_count: usize,
+    builtins: usize,
     pub context: PickerContext,
     pub selected: usize,
     pub columns: usize,
@@ -453,6 +555,15 @@ impl Picker {
         number == id
     }
     pub fn new(context: PickerContext, target: Obj, defaults: Obj) -> Option<Self> {
+        Self::with_pages(context, target, defaults, Pages::default())
+    }
+
+    pub(crate) fn with_pages(
+        context: PickerContext,
+        target: Obj,
+        defaults: Obj,
+        pages: Pages,
+    ) -> Option<Self> {
         unsafe {
             let screens: Obj = msg_send![class!(NSScreen), screens];
             let primary: Obj = msg_send![screens, firstObject];
@@ -494,27 +605,48 @@ impl Picker {
                 rect(0., 0., area.size.width, area.size.height),
             );
             let _: () = msg_send![root,addSubview:&*ghost];
-            let custom = crate::custom_templates::entries(defaults);
+            let all_custom = crate::custom_templates::entries(defaults);
             let scene_entries = crate::scene_library::entries(defaults);
-            let total = Layout::ALL.len() + custom.len();
+            let library_size = Layout::ALL.len() + all_custom.len();
+            let template_page = Page::new(pages.templates, library_size, TEMPLATE_KEYS.len());
+            let total = template_page.end - template_page.start;
+            let builtins = if template_page.index == 0 {
+                Layout::ALL.len()
+            } else {
+                0
+            };
+            let custom: Vec<_> = all_custom
+                .into_iter()
+                .skip(template_page.start.saturating_sub(Layout::ALL.len()))
+                .take(total - builtins)
+                .collect();
             let Gallery {
                 frame: gallery,
                 viewport,
                 document,
                 cards,
                 columns,
-            } = gallery_with_scenes(area, total, !scene_entries.is_empty());
+            } = gallery_geometry(area, total, library_size.min(TEMPLATE_KEYS.len()));
             let backdrop = plate(root, gallery, 0.96, false, 22.);
             crate::native::hud_surface(backdrop, false, 0.95);
-            let scene_count = scene_capacity(viewport.size.width).min(scene_entries.len());
+            let scene_page = Page::new(
+                pages.scenes,
+                scene_entries.len(),
+                scene_capacity(viewport.size.width),
+            );
+            let right = gallery.origin.x + gallery.size.width - 24.;
+            let head = gallery.origin.y + gallery.size.height - 43.;
+            pager(
+                root,
+                target,
+                right - 112.,
+                head,
+                template_page,
+                Section::Templates,
+            );
             light_label(
                 root,
-                rect(
-                    gallery.origin.x + 24.,
-                    gallery.origin.y + gallery.size.height - 40.,
-                    gallery.size.width - 48.,
-                    26.,
-                ),
+                rect(gallery.origin.x + 24., head, gallery.size.width - 176., 26.),
                 crate::i18n::tr("Plantillas"),
                 21.,
                 true,
@@ -550,14 +682,15 @@ impl Picker {
             let root = Retained::as_ptr(&document) as Obj;
             let mut card_views = vec![];
             let mut buttons = vec![];
-            let mut valid: Vec<bool> = Layout::ALL
-                .map(|layout| context.proposal(layout).is_some())
-                .to_vec();
-            let mut titles: Vec<String> = Layout::ALL
+            let mut valid: Vec<bool> = Layout::ALL[..builtins]
+                .iter()
+                .map(|&layout| context.proposal(layout).is_some())
+                .collect();
+            let mut titles: Vec<String> = Layout::ALL[..builtins]
                 .iter()
                 .map(|layout| layout.screen_name(area).to_string())
                 .collect();
-            for (index, card) in cards.iter().take(Layout::ALL.len()).enumerate() {
+            for (index, card) in cards.iter().take(builtins).enumerate() {
                 let layout = Layout::ALL[index];
                 card_views.push(plate(root, *card, 0.10, true, 12.));
                 let thumb = thumbnail_area(*card, area);
@@ -589,27 +722,21 @@ impl Picker {
                         2.,
                     );
                 }
-                card_caption(root, *card, index, layout.short_name(area), valid[index]);
+                let key = TEMPLATE_KEYS[index].1;
+                card_caption(root, *card, key, layout.short_name(area), valid[index]);
                 buttons.push(choice(
                     root,
                     *card,
                     target,
                     index as isize,
-                    &format!(
-                        "{} · {}{}",
-                        index + 1,
-                        layout.screen_name(area),
-                        if valid[index] { "" } else { " · no cabe" }
-                    ),
+                    layout.screen_name(area),
                     valid[index],
                 ));
             }
             // Guarded library: same slot count, then the same hard 80×60 minimum.
             for (offset, template) in custom.iter().enumerate() {
-                let index = Layout::ALL.len() + offset;
-                let Some(card) = cards.get(index) else {
-                    continue;
-                };
+                let index = builtins + offset;
+                let card = &cards[index];
                 let proposed = custom_proposal(&context, template);
                 let fits = proposed.is_some();
                 valid.push(fits);
@@ -635,75 +762,85 @@ impl Picker {
                         );
                     }
                 }
-                card_caption(root, *card, index, &template.name, fits);
+                card_caption(root, *card, TEMPLATE_KEYS[index].1, &template.name, fits);
                 buttons.push(choice(
                     root,
                     *card,
                     target,
                     index as isize,
-                    &format!(
-                        "{} · {}{}",
-                        index + 1,
-                        template.name,
-                        if fits { "" } else { " · no cabe" }
-                    ),
+                    &template.name,
                     fits,
                 ));
             }
-            let mut scenes = Vec::with_capacity(scene_count);
-            if !scene_entries.is_empty() {
-                let root: Obj = msg_send![&panel, contentView];
-                let y = viewport.origin.y + viewport.size.height;
-                let title = crate::i18n::tr("Escenas de trabajo");
+            let mut scenes = Vec::with_capacity(scene_page.end - scene_page.start);
+            let root: Obj = msg_send![&panel, contentView];
+            let y = gallery.origin.y + 52.;
+            let scene_header = y + 88.;
+            let left = viewport.origin.x;
+            plate(
+                root,
+                rect(left, y + 120., viewport.size.width, 1.),
+                0.18,
+                true,
+                0.,
+            );
+            light_label(
+                root,
+                rect(left, scene_header, viewport.size.width - 230., 25.),
+                crate::i18n::tr("Escenas de trabajo"),
+                16.,
+                true,
+            );
+            let link = rect(right - 99., scene_header, 99., 24.);
+            plate(root, link, 0.18, true, 6.);
+            let library = crate::tr_format!("L · Ver todas", "L · View all");
+            let label = light_label(root, link, &library, 11., true);
+            let _: () = msg_send![label, setAlignment:1isize];
+            choice(root, link, target, -2, &library, true);
+            pager(
+                root,
+                target,
+                link.origin.x - 123.,
+                scene_header,
+                scene_page,
+                Section::Scenes,
+            );
+            if scene_entries.is_empty() {
                 light_label(
                     root,
-                    rect(viewport.origin.x, y + 67., viewport.size.width - 112., 23.),
-                    title,
-                    14.,
-                    true,
+                    rect(left + 8., y + 26., viewport.size.width - 16., 24.),
+                    &crate::tr_format!("No hay escenas guardadas", "No saved scenes"),
+                    12.,
+                    false,
                 );
-                let library = crate::i18n::tr("Ver todas…");
-                let link = rect(
-                    viewport.origin.x + viewport.size.width - 104.,
-                    y + 67.,
-                    96.,
-                    23.,
-                );
-                plate(root, link, 0.2, true, 6.);
-                let label = light_label(root, link, library, 11., true);
-                let _: () = msg_send![label, setAlignment:1isize];
-                choice(
-                    root,
-                    link,
-                    target,
-                    -2,
-                    crate::i18n::tr("Escenas de trabajo…"),
-                    true,
-                );
-                for (offset, entry) in scene_entries.into_iter().take(scene_count).enumerate() {
-                    let card = rect(
-                        viewport.origin.x + offset as f64 * (SCENE_WIDTH + SCENE_GAP),
-                        y + 4.,
-                        SCENE_WIDTH,
-                        61.,
-                    );
-                    card_views.push(plate(root, card, 0.10, true, 9.));
-                    scene_thumbnail(root, card, &entry);
-                    let name = format!("{title} · {}", entry.name);
-                    buttons.push(choice(
-                        root,
-                        card,
-                        target,
-                        (total + offset) as isize,
-                        &name,
-                        true,
-                    ));
-                    titles.push(name);
-                    valid.push(true);
-                    scenes.push(entry.id);
-                }
             }
-            let root: Obj = msg_send![&panel, contentView];
+            for (offset, entry) in scene_entries
+                .into_iter()
+                .skip(scene_page.start)
+                .take(scene_page.end - scene_page.start)
+                .enumerate()
+            {
+                let card = rect(
+                    left + 8. + offset as f64 * (SCENE_WIDTH + SCENE_GAP),
+                    y + 5.,
+                    SCENE_WIDTH,
+                    72.,
+                );
+                card_views.push(plate(root, card, 0.10, true, 12.));
+                scene_thumbnail(root, card, &entry);
+                card_caption(root, card, SCENE_KEYS[offset].1, &entry.name, true);
+                buttons.push(choice(
+                    root,
+                    card,
+                    target,
+                    (total + offset) as isize,
+                    &entry.name,
+                    true,
+                ));
+                titles.push(entry.name);
+                valid.push(true);
+                scenes.push(entry.id);
+            }
             let status = light_label(
                 root,
                 rect(
@@ -716,10 +853,18 @@ impl Picker {
                 11.,
                 false,
             );
-            let selected = context.desktop.layout.selection_index() as usize;
+            let selected = if builtins == 0 {
+                0
+            } else {
+                context.desktop.layout.selection_index() as usize
+            };
             let mut picker = Self {
                 panel,
                 scenes,
+                template_page,
+                scene_page,
+                template_count: total,
+                builtins,
                 context,
                 selected,
                 columns,
@@ -757,25 +902,54 @@ impl Picker {
         }
         self.select(index);
     }
-    pub(crate) fn select_number(&mut self, index: usize) {
-        if index < self.template_count() {
-            self.select(index);
+    pub(crate) fn direct(&mut self, section: Section, key: usize) -> bool {
+        match section {
+            Section::Templates if key < self.template_count => self.choose(key),
+            Section::Scenes if key < self.scenes.len() => self.choose(self.template_count + key),
+            _ => false,
         }
     }
 
-    pub(crate) fn select_first_scene(&mut self) {
-        self.select(self.template_count());
+    pub(crate) fn pages_after(&self, section: Section, direction: isize) -> Option<Pages> {
+        Some(match section {
+            Section::Templates => Pages {
+                templates: self.template_page.step(direction)?,
+                scenes: self.scene_page.index,
+            },
+            Section::Scenes => Pages {
+                templates: self.template_page.index,
+                scenes: self.scene_page.step(direction)?,
+            },
+        })
     }
 
-    fn template_count(&self) -> usize {
-        Layout::ALL.len() + self.custom.len()
+    pub(crate) fn mouse_page(tag: isize) -> Option<(Section, isize)> {
+        Some(match tag {
+            PAGE_TEMPLATE_PREVIOUS => (Section::Templates, -1),
+            PAGE_TEMPLATE_NEXT => (Section::Templates, 1),
+            PAGE_SCENE_PREVIOUS => (Section::Scenes, -1),
+            PAGE_SCENE_NEXT => (Section::Scenes, 1),
+            _ => return None,
+        })
     }
-    pub fn select(&mut self, index: usize) {
-        if index < self.valid.len() && self.valid[index] && index != self.selected {
+    pub(crate) fn choose(&mut self, index: usize) -> bool {
+        if !self.valid.get(index).copied().unwrap_or(false) {
+            return false;
+        }
+        self.selected = index;
+        true
+    }
+
+    pub fn select(&mut self, index: usize) -> bool {
+        if !self.valid.get(index).copied().unwrap_or(false) {
+            return false;
+        }
+        if index != self.selected {
             let previous = std::mem::replace(&mut self.selected, index);
             self.render(Some(previous));
             crate::interaction_trace::mark(crate::interaction_trace::Stage::Preview);
         }
+        true
     }
     pub fn move_selection(&mut self, offset: isize) {
         let total = self.valid.len() as isize;
@@ -792,14 +966,14 @@ impl Picker {
         if !self.valid[self.selected] {
             return None;
         }
-        if let Some(layout) = Layout::ALL.get(self.selected) {
-            return Some(Selection::Layout(*layout));
+        if self.selected < self.builtins {
+            return Some(Selection::Layout(Layout::ALL[self.selected]));
         }
-        if let Some(index) = self.selected.checked_sub(self.template_count()) {
+        if let Some(index) = self.selected.checked_sub(self.template_count) {
             return self.scenes.get(index).cloned().map(Selection::Scene);
         }
         self.custom
-            .get(self.selected - Layout::ALL.len())
+            .get(self.selected - self.builtins)
             .map(|template| Selection::Custom(template.distribution.clone()))
     }
     fn render(&mut self, previous: Option<usize>) {
@@ -815,11 +989,12 @@ impl Picker {
                 } else {
                     ""
                 };
-                let title = if index < self.template_count() {
-                    format!("{} · {}{suffix}", index + 1, self.titles[index])
+                let key = if index < self.template_count {
+                    TEMPLATE_KEYS[index].1
                 } else {
-                    format!("{}{suffix}", self.titles[index])
+                    SCENE_KEYS[index - self.template_count].1
                 };
+                let title = format!("{key} · {}{suffix}", self.titles[index]);
                 let _: () = msg_send![self.buttons[index],setAccessibilityLabel:&*NSString::from_str(&title)];
                 crate::native::hud_surface(
                     *view,
@@ -835,11 +1010,11 @@ impl Picker {
             let _: () = msg_send![self.ghost,setSubviews:&*empty];
             let proposed = if !self.valid[self.selected] {
                 None
-            } else if let Some(layout) = Layout::ALL.get(self.selected) {
-                self.context.proposal(*layout)
+            } else if self.selected < self.builtins {
+                self.context.proposal(Layout::ALL[self.selected])
             } else {
                 self.custom
-                    .get(self.selected - Layout::ALL.len())
+                    .get(self.selected - self.builtins)
                     .and_then(|template| custom_proposal(&self.context, template))
             };
             if let Some(desktop) = proposed {
@@ -861,16 +1036,15 @@ impl Picker {
                     );
                 }
             }
-            crate::native::text(
-                self.status,
-                if self.selected >= self.template_count() {
-                    crate::i18n::tr("Intro: cargar escena · Esc: cancelar")
-                } else if self.valid[self.selected] {
-                    crate::i18n::tr("Ratón o teclas · Flechas · Intro: aplicar · Esc: cancelar")
-                } else {
-                    crate::i18n::tr("Esta distribución no cabe. Elige otra plantilla.")
-                },
-            );
+            let hint = if self.valid[self.selected] {
+                crate::tr_format!(
+                    "Tecla de tarjeta: elegir · Flechas: explorar · Intro: aceptar · Esc: cerrar",
+                    "Card key: choose · Arrows: browse · Return: accept · Esc: close",
+                )
+            } else {
+                crate::i18n::tr("Esta distribución no cabe. Elige otra plantilla.").to_owned()
+            };
+            crate::native::text(self.status, &hint);
         }
     }
 }
@@ -892,7 +1066,7 @@ mod tests {
             rect(-900., -400., 900., 1600.),
             rect(0., 0., 640., 480.),
         ] {
-            let geometry = gallery_geometry(area, Layout::ALL.len());
+            let geometry = gallery_geometry(area, Layout::ALL.len(), TEMPLATE_KEYS.len());
             let gallery = geometry.frame;
             assert_eq!(
                 geometry.columns,
@@ -926,36 +1100,57 @@ mod tests {
         assert_eq!(key_input(48, 2, true), Some(Input::Move(-1)));
         assert_eq!(key_input(53, 2, false), Some(Input::Cancel));
         assert_eq!(key_input(36, 2, false), Some(Input::Confirm));
-        for (index, key) in [18, 19, 20, 21, 23, 22, 26, 28].into_iter().enumerate() {
-            assert_eq!(key_input(key, 3, false), Some(Input::Select(index)));
+        for (index, &(code, _)) in TEMPLATE_KEYS.iter().enumerate() {
+            assert_eq!(key_input(code, 3, false), Some(Input::Template(index)));
         }
-        // The two first saved templates answer to 9 and 0.
-        assert_eq!(key_input(25, 3, false), Some(Input::Select(8)));
-        assert_eq!(key_input(29, 3, false), Some(Input::Select(9)));
+        for (index, &(code, _)) in SCENE_KEYS.iter().enumerate() {
+            assert_eq!(key_input(code, 3, false), Some(Input::Scene(index)));
+        }
+        assert_eq!(
+            key_input(121, 3, false),
+            Some(Input::Page(Section::Templates, 1))
+        );
+        assert_eq!(
+            key_input(116, 3, true),
+            Some(Input::Page(Section::Scenes, -1))
+        );
     }
     #[test]
-    fn full_template_library_scrolls_without_shrinking_or_losing_cards() {
+    fn paged_libraries_reach_every_card_with_stable_geometry_and_gutters() {
         for area in [
             rect(0., 0., 1600., 900.),
             rect(-1080., -200., 1080., 1889.),
             rect(0., 0., 640., 480.),
         ] {
-            let short = gallery_geometry(area, Layout::ALL.len());
-            let full = gallery_geometry(area, Layout::ALL.len() + 64);
-            assert_eq!(short.cards[0].size, full.cards[0].size);
-            assert!(full.document.size.height > full.viewport.size.height);
-            assert!(full.frame.origin.y >= 0.);
-            assert!(full.frame.origin.y + full.frame.size.height <= area.size.height);
-            for card in &full.cards {
-                assert!(card.origin.x >= 0. && card.origin.y >= -0.001);
-                assert!(card.origin.x + card.size.width <= full.document.size.width + 0.001);
-                assert!(card.origin.y + card.size.height <= full.document.size.height + 0.001);
+            let first = gallery_geometry(area, 10, 10);
+            let last = gallery_geometry(area, 2, 10);
+            assert_eq!(first.frame, last.frame);
+            assert_eq!(first.viewport, last.viewport);
+            assert_eq!(first.cards[0].size, last.cards[0].size);
+            let viewport = first.viewport;
+            assert!(viewport.size.height > 0.);
+            assert!(first.frame.origin.y + first.frame.size.height <= area.size.height);
+            for card in &first.cards {
+                assert!(card.origin.x >= 8. && card.origin.y >= 7.99);
+                assert!(card.origin.x + card.size.width <= first.document.size.width - 23.99);
                 let thumb = thumbnail_area(*card, area);
                 assert!(thumb.size.width > 0. && thumb.size.height > 0.);
                 assert!(thumb.origin.y >= card.origin.y);
                 assert!(thumb.origin.y + thumb.size.height <= card.origin.y + card.size.height);
             }
-            assert!(full.cards.last().unwrap().origin.y.abs() < 0.001);
+            for (total, capacity) in [(72, 10), (64, scene_capacity(viewport.size.width))] {
+                let mut page = Page::new(0, total, capacity);
+                assert_eq!(page.step(-1), None);
+                let mut next = 0;
+                loop {
+                    assert_eq!(page.start, next);
+                    assert!((1..=capacity).contains(&(page.end - page.start)));
+                    next = page.end;
+                    let Some(index) = page.step(1) else { break };
+                    page = Page::new(index, total, capacity);
+                }
+                assert_eq!(next, total);
+            }
         }
     }
     #[test]

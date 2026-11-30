@@ -2,7 +2,10 @@
 //! Only accepted semantic commands reach this file. The tap never calls AppKit.
 use super::*;
 use crate::interaction_trace::{self as trace, Source, Stage, Token};
-use crate::{tile_hotkey::Action, tile_picker::Input};
+use crate::{
+    tile_hotkey::Action,
+    tile_picker::{Input, Picker, Section},
+};
 use std::{ffi::c_void, sync::Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,32 +357,64 @@ fn execute(
                 trace::mark(Stage::Rejected);
                 return None;
             };
-            if matches!(
-                operation,
-                PanelAction::Key(Input::Select(_) | Input::Move(_) | Input::FirstScene, _)
-            ) {
+            if matches!(operation, PanelAction::Key(Input::Move(_), _)) {
                 picker.keyboard_navigation();
             }
             match operation {
-                PanelAction::Key(Input::Select(n), _) => picker.select_number(n),
+                PanelAction::Key(Input::Template(index), _) => {
+                    if picker.direct(Section::Templates, index) {
+                        app.commit_picker();
+                    }
+                }
+                PanelAction::Key(Input::Scene(index), _) => {
+                    if picker.direct(Section::Scenes, index) {
+                        app.commit_picker();
+                    }
+                }
+                PanelAction::Key(Input::Page(section, direction), _) => {
+                    page(app, section, direction);
+                }
                 PanelAction::Key(Input::Move(offset), row) => {
                     picker.move_selection(offset * if row { picker.columns as isize } else { 1 })
                 }
-                PanelAction::Key(Input::FirstScene, _) => picker.select_first_scene(),
-                PanelAction::Key(Input::Confirm, _) => app.commit_picker(),
-                PanelAction::Key(Input::Cancel, _) => app.dismiss_layout_picker(),
-                PanelAction::Choice(-2) => {
+                PanelAction::Key(Input::Library, _) | PanelAction::Choice(-2) => {
                     app.dismiss_layout_picker();
                     app.scene_action(130);
                 }
-                PanelAction::Choice(i) if i < 0 => app.dismiss_layout_picker(),
-                PanelAction::Choice(i) => {
-                    picker.select(i as usize);
-                    app.commit_picker();
+                PanelAction::Key(Input::Confirm, _) => app.commit_picker(),
+                PanelAction::Key(Input::Cancel, _) => app.dismiss_layout_picker(),
+                PanelAction::Choice(-1) => app.dismiss_layout_picker(),
+                PanelAction::Choice(tag) if tag < 0 => {
+                    if let Some((section, direction)) = Picker::mouse_page(tag) {
+                        page(app, section, direction);
+                    }
+                }
+                PanelAction::Choice(index) => {
+                    if picker.choose(index as usize) {
+                        app.commit_picker();
+                    }
                 }
             }
             None
         }
+    }
+}
+
+fn page(app: &mut App, section: Section, direction: isize) {
+    let Some(current) = app.layout_picker.as_ref() else {
+        return;
+    };
+    let Some(pages) = current.pages_after(section, direction) else {
+        return;
+    };
+    let target = Retained::as_ptr(&app.target) as Obj;
+    let defaults = Retained::as_ptr(&app.defaults) as Obj;
+    if let Some(mut picker) = Picker::with_pages(current.context.clone(), target, defaults, pages) {
+        picker.keyboard_navigation();
+        // A fresh panel number invalidates key and mouse commands queued
+        // against cards on the previous page.
+        app.layout_picker = Some(picker);
+        app.layout_picker.as_ref().unwrap().show();
     }
 }
 

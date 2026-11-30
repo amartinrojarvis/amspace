@@ -1854,7 +1854,7 @@ pub(crate) fn check_scene_fixture(
             let card: Option<Retained<AnyObject>> = msg_send![root, viewWithTag:tag];
             let card = card.ok_or("Falta la tarjeta gráfica «Estudio».")?;
             let caption: Retained<NSString> = msg_send![&card, accessibilityLabel];
-            if !caption.to_string().contains("Estudio") {
+            if !caption.to_string().starts_with("S · Estudio") {
                 return Err("La tarjeta de la escena no tiene su nombre accesible.".into());
             }
             let initial = manager
@@ -1875,7 +1875,12 @@ pub(crate) fn check_scene_fixture(
             std::mem::swap(&mut app.tile_manager, &mut manager);
             APP.with(|cell| *cell.borrow_mut() = Some(app));
             let answered = scene_alert_reply(1000, Some(".cache/work-scenes-plan.png"));
-            let _: () = msg_send![&card, performClick:ptr::null::<AnyObject>()];
+            super::diagnostics::send_picker_key(
+                Retained::as_ptr(&gallery) as Obj,
+                1,
+                false,
+                false,
+            )?;
             // The native card queues the command in common run-loop modes.
             // Keep the real App alive until that turn, just as in production.
             let deadline = Instant::now() + Duration::from_millis(350);
@@ -1904,7 +1909,7 @@ pub(crate) fn check_scene_fixture(
                     return Err("La tarjeta no recuperó la geometría tras la confirmación.".into());
                 }
             }
-            println!("PASS: la tarjeta muestra el plan nativo antes de aplicar la escena.");
+            println!("PASS: S abre el plan nativo sin Intro y aplica la escena tras confirmar.");
             {
                 use crate::shortcuts::scene;
                 let chord = crate::tile_hotkey::suggestions(&[])
