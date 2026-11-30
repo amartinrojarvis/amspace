@@ -2,6 +2,9 @@
 
 - En macOS arm64 con dos monitores físicos, `./scripts/check-scene-launch.sh` sobre el bundle universal verificó cancelación sin abrir apps, carga con una sola confirmación, dos ventanas de igual título en puestos distintos y reapertura de una cuarta ventana en el mismo PID. Una app no instalada dejó intacta la distribución. También pasaron minimización sin cierre, ventanas flotantes, pestañas, marcos exactos y atajo Carbon local.
 - `./scripts/check.sh`: 324 pruebas aprobadas, diez ignoradas, formato, Clippy y plist correctos. Se compiló el bundle arm64/x86_64; no se ejecutó en un Mac Intel.
+- El commit de la versión `af58bb398e` pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46375946997) y el diagnóstico nativo de escenas sobre el bundle 0.10.7 firmado.
+- Las cinco descargas anónimas de [v0.10.7](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.7) coincidieron con los originales. El DMG público se montó en solo lectura y conservó el ejecutable universal exacto, la firma, la disposición, la guía y el enlace a Aplicaciones. El ZIP inmutable de `updates` (`e9b5a6c86c`) pasó Ed25519.
+- El catálogo de `ff8328925f` coincidió con el firmado tanto sin compresión como con las cabeceras de Sparkle. Una comprobación informativa con el framework de AMSpace 0.10.6 detectó 0.10.7, build 115, en el canal estable. No se sustituyó la instalación en uso ni se probó una primera instalación en otra cuenta.
 
 ## 0.10.6/build 114 — Ventanas minimizadas y alcance de escenas
 
