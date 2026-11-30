@@ -1697,6 +1697,10 @@ pub(crate) fn run_border_fixture() -> Result<(), String> {
         let _: () = msg_send![&backing, setReleasedWhenClosed:false];
         let cover = window(frame, 128);
         let _: () = msg_send![&cover, setOpaque:false];
+        // Both fixture windows must stay above regular windows, and only the
+        // transparent cover should be above the target in the clipping pass.
+        let _: () = msg_send![&backing, setLevel:2isize];
+        let _: () = msg_send![&cover, setLevel:3isize];
         let _: () = msg_send![&cover, setBackgroundColor:color(0.1, 0.1, 0.1, 0.02)];
         for panel in [&backing, &cover] {
             let _: () = msg_send![panel, setIgnoresMouseEvents:true];
@@ -1748,20 +1752,17 @@ pub(crate) fn check_border() -> Result<(), String> {
         let defaults: Retained<AnyObject> = msg_send![allocated, initWithSuiteName:&*suite];
         let mut app = App::build(controller(), defaults);
         let border: isize = msg_send![&app.border, windowNumber];
+        if ws::window_above(cover, target) != Some(true) {
+            return Err("WindowServer no muestra ambas ventanas con la cubierta encima.".into());
+        }
         let ordered = ws::transition_windows().ok_or("Sin inventario del compositor.")?;
-        let mut on_screen = ordered.iter().filter(|w| w.onscreen);
-        let cover = on_screen
-            .find(|w| w.id == cover)
-            .ok_or("Cubierta no visible.")?;
-        let target_window = on_screen
-            .find(|w| w.id == target)
-            .ok_or("La cubierta no está delante.")?;
-        if cover.frame.is_none() || cover.frame != target_window.frame {
+        let frame_of = |id| ordered.iter().find(|w| w.id == id).and_then(|w| w.frame);
+        let cover_frame = frame_of(cover);
+        let target_frame = frame_of(target);
+        if cover_frame.is_none() || cover_frame != target_frame {
             return Err("La cubierta no ocupa toda la ventana de prueba.".into());
         }
-        let frame = target_window
-            .frame
-            .ok_or("La ventana de prueba no tiene geometría.")?;
+        let frame = target_frame.ok_or("La ventana de prueba no tiene geometría.")?;
         app.tracked = Some(ws::Window {
             id: target,
             frame,

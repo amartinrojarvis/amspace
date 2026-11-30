@@ -1,3 +1,9 @@
+## 0.10.6/build 114 — Ventanas minimizadas y alcance de escenas
+
+- Reproducido en macOS 27.2.1 arm64 con dos pantallas físicas: una ventana AppKit minimizada tenía `AXWindow`/`AXDialog` aunque no era modal. Una escena con su título guardado y dos ventanas visibles de la misma app volvía a ofrecer su recuperación tras corregir el recuento, pero AX seguía bloqueado por la comprobación de subrol. Después del cambio, el diagnóstico confirmó que volvía a estar visible con el mismo PID e ID.
+- El commit `e644cc2f0b` pasó 324 pruebas (diez ignoradas), formato, Clippy y validación del plist.
+- El bundle universal repitió la recuperación AppKit y el aislamiento de las pantallas. `--check-floating-transfer` movió únicamente una ventana desechable a otro Space sin seguirla ni cambiar el marco. `--check-window-motion` confirmó la geometría intermedia y final de tres ventanas por AX y WindowServer (9 pasos, mediana de trabajo 5,07 ms en esa ejecución; no mide tiempo al píxel ni consumo).
+
 ## 0.10.5/build 113 — Carga de escenas de trabajo
 
 - En macOS 27.2.1 arm64, `./scripts/check-scene-launch.sh` guardó y restauró cinco ventanas desechables en dos pantallas físicas. Pasaron el aviso previo de AppKit, el editor y un evento Carbon local, el rechazo de combinaciones duplicadas, la cancelación, la pantalla ausente y la carga parcial explícita.
