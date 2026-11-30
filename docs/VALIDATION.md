@@ -2,6 +2,9 @@
 
 - En el caso reportado con 0.10.8, WindowServer confirmó dos puestos de la escena por aplicación y marco exacto en un Space oculto, mientras Accesibilidad devolvía listas vacías para ambas aplicaciones en el escritorio actual. El diagnóstico fue de solo lectura.
 - `./scripts/check.sh`: 325 pruebas aprobadas, diez ignoradas. La regresión no selecciona un destino por un solo puesto repetido ni si hay coincidencias en más de un escritorio. El bundle universal pasó los veinte casos físicos de `check-scene-launch.sh` en dos pantallas; ese diagnóstico comprueba activación del flujo, guardado, restauración y reentrada con ventanas desechables, pero no cambia de escritorio. No se aplicó la escena personal ni se sustituyó la app instalada.
+- `f16ed8dc4b` pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46383569642) y repitió los veinte casos nativos de escenas con el bundle universal 0.10.9, build 117.
+- Las cinco descargas públicas de [v0.10.9](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.9) coincidieron con los originales. El DMG firmado se montó en solo lectura y conservó el ejecutable universal exacto, la disposición, el fondo, la guía y el enlace a Aplicaciones. El ZIP de `updates` (`6dadec9e86`) coincidió en bytes y tamaño y pasó Ed25519.
+- El catálogo de `770683504a` pasó Ed25519 y coincidió en la URL exacta, con y sin compresión. La comprobación informativa con Sparkle de AMSpace 0.10.8 detectó el build 117. No se hizo una primera instalación en otra cuenta ni se reemplazó la app en uso.
 
 ## 0.10.8/build 116 — Escenas por aplicación y puestos
 
