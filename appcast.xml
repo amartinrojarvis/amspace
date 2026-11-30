@@ -1,20 +1,24 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.4</title><pubDate>Mon, 30 Nov 2026 05:56:00 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.4 — Entrega de gestos durante llamadas de Accesibilidad.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.5</title><pubDate>Mon, 30 Nov 2026 07:10:19 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.5 — Escenas de trabajo con restauración exacta y atajos.
 
-- Los eventos de ratón y pestañas esperan a que termine la operación en curso en lugar de reintentarse cada 10 ms. Se conserva el orden y no se reproduce un gesto caducado.
-- Las trazas opcionales registran los descartes por caducidad, desbordamiento o cancelación.
+- Las escenas nuevas guardan marcos, rejilla, flotantes y grupos de pestañas por pantalla. Al cargar, AMSpace reutiliza las ventanas abiertas e identifica por aplicación y título las que siguen disponibles tras reiniciar.
+- Antes de mover ventanas, muestra el plan de carga y qué apps necesita abrir o recuperar. Una confirmación prepara las apps y restaura la escena; si no puede completarla, puedes revisar o cargar solo lo disponible.
+- Solo se apilan los grupos guardados. Las ventanas sobrantes de las pantallas afectadas se minimizan, nunca se cierran, y el aviso lo indica antes de aplicar el reparto.
+- Cada escena admite un atajo global desde **Gestionar escenas… → Atajo de escena…**.
 
 English
 
-- Mouse and tab events wait for the current operation to finish instead of retrying every 10 ms. Delivery remains ordered and expired gestures are not replayed.
-- Optional traces record events dropped on expiry, overflow, or cancellation.
+- New work scenes save window frames, grid, floating windows, and tab groups per display. AMSpace reuses open windows and identifies them by app and title across restarts.
+- A preview explains what will move and which apps need to open or be recovered. Confirm once to prepare the apps and restore the scene, or review and apply only available windows if it cannot be completed.
+- Only saved tab groups are stacked. Extra windows on affected displays are minimized, never closed, after the plan is confirmed.
+- Assign a global shortcut to each scene in **Manage scenes… → Scene shortcut…**.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 La validación física de latencia y consumo sigue pendiente / Physical latency and energy validation is still pending.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.4/AMSpace-universal.zip" length="3573845" type="application/octet-stream" sparkle:version="112" sparkle:shortVersionString="0.10.4" sparkle:edSignature="HLWphyImFhzwy7ZIp2Zhlf5EVNhJMhWAI3w/ENSq36b2+1CvbLfuBrVbBK+XkpaLDBCTsVAuKvIuOX+Mp13yAg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: WF+NhLv7RUtBS+GvWHHJbCoHvOI10aPRMmGtUtWq/OkOuPIoHcrujYuBwwxgWYpPaWrrjXJY+3/9ltEIC5YODw==
-length: 2060
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.5/AMSpace-universal.zip" length="3665290" type="application/octet-stream" sparkle:version="113" sparkle:shortVersionString="0.10.5" sparkle:edSignature="TPZD6c51C5zM1QpADqlkINnUcQVudvjGaY43c4ZEUSOqzWZW/krLMfrgRDgYggtmxxLpB4ZSUYPbECxpyCLlAA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: i7Wc/bWJAYtNmiymeLBI9Y3od7krB33ovvtqM9z9WeEsSgqDey24vtUROKQ9gY/LFETbDFwglbl8Wj8tCw9DBQ==
+length: 2855
 -->
