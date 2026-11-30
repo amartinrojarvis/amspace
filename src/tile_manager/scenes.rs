@@ -89,6 +89,7 @@ pub(crate) struct SceneReview {
     pub rows: Vec<SceneRow>,
     displays: Vec<SceneDisplay>,
     destinations: Vec<Option<(Workspace, NSRect)>>,
+    inventory: Vec<InventoryWindow>,
 }
 
 impl SceneReview {
@@ -103,6 +104,72 @@ impl SceneReview {
             a.pid == b.pid
                 && a.source == b.source
                 && unsafe { ax::CFEqual(a.element.0, b.element.0) }
+        })
+    }
+
+    fn participating<'a>(
+        &'a self,
+        choices: &'a [Option<u32>],
+    ) -> impl Iterator<Item = Workspace> + 'a {
+        let mut offset = 0;
+        self.displays
+            .iter()
+            .zip(&self.destinations)
+            .filter_map(move |(display, destination)| {
+                let slots = &choices[offset..offset + display.bundles.len()];
+                offset += slots.len();
+                destination
+                    .filter(|_| slots.is_empty() || slots.iter().any(Option::is_some))
+                    .map(|(key, _)| key)
+            })
+    }
+
+    pub(crate) fn has_empty_destination(&self) -> bool {
+        self.displays
+            .iter()
+            .zip(&self.destinations)
+            .any(|(d, dest)| d.bundles.is_empty() && dest.is_some())
+    }
+
+    pub(crate) fn has_unavailable_destinations(&self) -> bool {
+        self.destinations.contains(&None)
+    }
+
+    pub(crate) fn display_names(&self) -> impl Iterator<Item = &str> {
+        self.displays
+            .iter()
+            .zip(&self.destinations)
+            .filter_map(|(d, dest)| dest.is_some().then_some(d.name.as_str()))
+    }
+
+    fn extras<'a>(
+        &'a self,
+        choices: &'a [Option<u32>],
+    ) -> impl Iterator<Item = &'a InventoryWindow> {
+        let destinations: HashSet<_> = self.participating(choices).collect();
+        let selected: HashSet<_> = choices.iter().flatten().copied().collect();
+        self.inventory
+            .iter()
+            .filter(move |w| destinations.contains(&w.source) && !selected.contains(&w.id))
+    }
+
+    pub(crate) fn extra_count(&self, choices: &[Option<u32>]) -> usize {
+        self.extras(choices).count()
+    }
+
+    pub(crate) fn adds_extras(
+        &self,
+        choices: &[Option<u32>],
+        confirmed: &Self,
+        previous: &[Option<u32>],
+    ) -> bool {
+        let allowed: HashMap<_, _> = confirmed.extras(previous).map(|w| (w.id, w)).collect();
+        self.extras(choices).any(|now| {
+            !allowed.get(&now.id).is_some_and(|old| {
+                old.pid == now.pid
+                    && old.source == now.source
+                    && unsafe { ax::CFEqual(old.element.0, now.element.0) }
+            })
         })
     }
 }
@@ -179,11 +246,6 @@ fn scene_live_frame(
     let space = workspace_at_frame(spaces::window_space(id)?, frame, areas)?;
     Some((space, frame))
 }
-fn live_frame(w: &Managed, id: u32, areas: &[(Workspace, NSRect)]) -> Option<NSRect> {
-    scene_live_frame(id, w.element.0, areas)
-        .and_then(|(space, frame)| (space == w.space).then_some(frame))
-}
-
 pub(super) fn configured_grid(defaults: Obj) -> Grid {
     (pref(defaults, "tile.grid.enabled") != 0).then(|| {
         (
@@ -312,6 +374,14 @@ fn compositor_frame(id: u32, pid: i32) -> Option<NSRect> {
     })
 }
 
+fn extra_error(window: &InventoryWindow) -> String {
+    crate::tr_format!(
+        "{}: macOS no permitió minimizar una ventana que sobra. Revisa la escena.",
+        "{}: macOS would not minimize an extra window. Review the scene.",
+        window.application
+    )
+}
+
 fn placement_error(window: &SceneCandidate) -> String {
     let name = window.app_name.as_deref().unwrap_or(&window.label);
     format!(
@@ -363,7 +433,6 @@ impl Manager {
     fn scene_inventory(
         &self,
         areas: &[(Workspace, NSRect)],
-        needed: Option<&HashSet<&str>>,
     ) -> Result<Vec<InventoryWindow>, String> {
         // One compositor snapshot proves identity for retained group members
         // and discovers ordinary and floating windows not yet in the model.
@@ -392,9 +461,7 @@ impl Manager {
             let Some(app) = apps.entry(pid).or_insert_with(|| bundle(pid)).as_ref() else {
                 continue;
             };
-            if needed.is_some_and(|needed| !needed.contains(app.as_str()))
-                || self.inactive_tabs.contains(&id)
-            {
+            if self.inactive_tabs.contains(&id) {
                 continue;
             }
             let Some(element) = self
@@ -461,7 +528,7 @@ impl Manager {
         self.scene_guard(defaults)?;
         let screens = screens(defaults)?;
         let areas: Vec<_> = screens.iter().filter_map(|s| s.visible).collect();
-        let inventory = self.scene_inventory(&areas, None)?;
+        let inventory = self.scene_inventory(&areas)?;
         let by_id: HashMap<_, _> = inventory.iter().map(|w| (w.id, w)).collect();
         let mut capture = SceneCapture {
             displays: Vec::new(),
@@ -500,7 +567,7 @@ impl Manager {
                     .iter()
                     .filter_map(|w| (w.source == key && included.insert(w.id)).then_some(w.id)),
             );
-            if order.is_empty() {
+            if order.is_empty() && self.scene_fixture_only {
                 continue;
             }
             let mut bundles = Vec::with_capacity(order.len());
@@ -561,7 +628,11 @@ impl Manager {
             .flat_map(|d| d.bundles.iter().map(String::as_str))
             .collect();
         let mut candidates: HashMap<String, Vec<(Rc<SceneCandidate>, bool)>> = HashMap::new();
-        for w in self.scene_inventory(&areas, Some(&needed))? {
+        let inventory = self.scene_inventory(&areas)?;
+        for w in inventory
+            .iter()
+            .filter(|w| needed.contains(w.application.as_str()))
+        {
             let Some(screen) = screens
                 .iter()
                 .find(|s| s.visible.is_some_and(|(key, _)| key == w.source))
@@ -576,13 +647,13 @@ impl Manager {
                 &title
             };
             let label = format!("{name} · {} · #{}", screen.name, w.id);
-            candidates.entry(w.application).or_default().push((
+            candidates.entry(w.application.clone()).or_default().push((
                 Rc::new(SceneCandidate {
                     app_name,
                     id: w.id,
                     pid: w.pid,
                     source: w.source,
-                    element: w.element,
+                    element: w.element.clone(),
                     title,
                     label,
                 }),
@@ -624,6 +695,7 @@ impl Manager {
             rows,
             displays: displays.to_vec(),
             destinations,
+            inventory,
         })
     }
     pub(crate) fn apply_scene(
@@ -639,6 +711,22 @@ impl Manager {
         if review.destinations != fresh.destinations || choices.len() != review.rows.len() {
             return Err(stale());
         }
+        if fresh.adds_extras(choices, review, choices) {
+            return Err(crate::tr_format!(
+                "Han cambiado las ventanas que se minimizarán. Vuelve a revisar la escena.",
+                "The windows to minimize have changed. Review the scene again.",
+            ));
+        }
+        let extras: Vec<_> = fresh.extras(choices).collect();
+        if let Some(window) = extras
+            .iter()
+            .find(|w| !ax::can_minimize_window(w.element.0))
+        {
+            if self.scene_fixture_only {
+                eprintln!("Ventana {}: AXMinimized no admite escritura.", window.id);
+            }
+            return Err(extra_error(window));
+        }
         let mut chosen = HashMap::new();
         let mut proposals: HashMap<Workspace, Desktop> = HashMap::new();
         let mut offset = 0;
@@ -651,6 +739,11 @@ impl Manager {
                 }
                 continue;
             };
+            if range.is_empty() {
+                proposals
+                    .entry(key)
+                    .or_insert_with(|| self.desktops.get(&key).cloned().unwrap_or_default());
+            }
             for i in range {
                 let Some(id) = choices[i] else { continue };
                 let before = review.rows[i]
@@ -676,7 +769,7 @@ impl Manager {
                     .or_insert_with(|| self.desktops.get(&key).cloned().unwrap_or_default());
             }
         }
-        if chosen.is_empty() {
+        if proposals.is_empty() {
             return Err(tr("Asigna al menos una ventana para aplicar la escena.").into());
         }
         for (&id, (candidate, to)) in &chosen {
@@ -693,7 +786,6 @@ impl Manager {
             .filter_map(|s| s.visible)
             .collect();
         let mut writes = Vec::with_capacity(chosen.len());
-        let mut unmatched = Vec::new();
         let mut layouts = HashMap::new();
         let base_grid = configured_grid(defaults);
         offset = 0;
@@ -703,30 +795,13 @@ impl Manager {
             let Some((key, area)) = *destination else {
                 continue;
             };
-            if choices[range.clone()].iter().all(Option::is_none) {
+            if !range.is_empty() && choices[range.clone()].iter().all(Option::is_none) {
                 continue;
             }
             if !areas.contains(&(key, area)) {
                 return Err(stale());
             }
             let model = proposals.get_mut(&key).unwrap();
-            for id in model
-                .order
-                .iter()
-                .copied()
-                .chain(
-                    model
-                        .groups()
-                        .iter()
-                        .flat_map(|g| g.members.iter().copied())
-                        .filter(|id| !model.order.contains(id)),
-                )
-                .filter(|id| !chosen.contains_key(id))
-            {
-                let w = self.windows.get(&id).ok_or_else(stale)?;
-                let frame = live_frame(w, id, &areas).ok_or_else(stale)?;
-                unmatched.push((id, frame, area));
-            }
             let tiled = d.tiled();
             let mut exact_frames = HashMap::new();
             let original = &choices[range];
@@ -902,6 +977,58 @@ impl Manager {
                 }
             }
         }
+        let visible = spaces::visible_desktops();
+        if let Some(w) = extras.iter().find(|w| {
+            !visible.contains(&w.source)
+                || scene_live_frame(w.id, w.element.0, &areas)
+                    .is_none_or(|(key, _)| key != w.source)
+        }) {
+            restore_placements(&touched, &chosen);
+            self.invalidate();
+            return Err(extra_error(w));
+        }
+        let mut minimized = Vec::<&InventoryWindow>::with_capacity(extras.len());
+        let mut failure = None;
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        for w in extras {
+            if ws::owner_pid(w.id) != Some(w.pid)
+                || spaces::window_space(w.id) != Some(w.source.1)
+                || Instant::now() >= deadline
+            {
+                failure = Some(w);
+                break;
+            }
+            minimized.push(w);
+            let accepted = ax::request_minimize(w.element.0);
+            // Do not send another miniaturization while AppKit handles this
+            // one. A timed-out write may still be completing in the target.
+            if !(accepted || ax::flag(w.element.0, "AXMinimized"))
+                || !await_compositor(deadline, || {
+                    ax::flag(w.element.0, "AXMinimized")
+                        && ws::owned_visible_frame(w.pid, w.id).is_none()
+                })
+            {
+                failure = Some(w);
+                break;
+            }
+        }
+        if let Some(failed) = failure {
+            if self.scene_fixture_only {
+                eprintln!(
+                    "Ventana {}: minimización no confirmada por AX y compositor.",
+                    failed.id
+                );
+            }
+            let visible = spaces::visible_desktops();
+            for w in minimized.into_iter().rev() {
+                if visible.contains(&w.source) && ax::window_id(w.element.0) == Some(w.id) {
+                    ax::restore_minimized_window(w.element.0);
+                }
+            }
+            restore_placements(&touched, &chosen);
+            self.invalidate();
+            return Err(extra_error(failed));
+        }
         for p in writes {
             self.cancel_window_placement(p.id);
             let candidate = &chosen[&p.id].0;
@@ -933,14 +1060,13 @@ impl Manager {
             w.space = p.destination;
             w.original_area = area;
         }
-        // Windows not in the scene stay where they are, outside the new tree.
-        for (id, frame, area) in unmatched {
-            self.cancel_window_placement(id);
-            self.floating.insert(id);
-            self.minimum_sizes.remove(&id);
-            let w = self.windows.get_mut(&id).unwrap();
-            w.original = frame;
-            w.original_area = area;
+        for w in minimized {
+            if !self.windows.contains_key(&w.id) {
+                continue;
+            }
+            self.cancel_window_placement(w.id);
+            self.floating.insert(w.id);
+            self.minimum_sizes.remove(&w.id);
         }
         let captured_focus = if proposals.values().any(|model| !model.groups().is_empty()) {
             focused_window()

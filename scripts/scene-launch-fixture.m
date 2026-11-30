@@ -26,7 +26,8 @@ int main(void) {
                            dispatch_get_main_queue(), ^{
                 NSRect content = NSMakeRect(NSMinX(area) + 100 + 30 * i, NSMinY(area) + 100, 360, 250);
                 NSWindow *window = [[NSWindow alloc] initWithContentRect:content
-                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable | NSWindowStyleMaskClosable
+                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable |
+                              NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
                     backing:NSBackingStoreBuffered defer:NO];
                 window.releasedWhenClosed = NO;
                 window.tabbingMode = NSWindowTabbingModeDisallowed;

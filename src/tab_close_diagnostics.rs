@@ -78,7 +78,20 @@ extern "C-unwind" fn command(_: Obj, _: Sel, value: Obj) {
                     let _: () = msg_send![&**window, orderFrontRegardless];
                 }
             }
-            _ => return,
+            _ => {
+                let Some(id) = command.strip_prefix("restore-scene:").and_then(|s| s.parse::<isize>().ok()) else {
+                    return;
+                };
+                let Some(window) = windows.iter().find(|w| {
+                    let number: isize = msg_send![&***w, windowNumber];
+                    number == id
+                }) else {
+                    println!("No existe la ventana {id}");
+                    let _ = std::io::stdout().flush();
+                    return;
+                };
+                let _: () = msg_send![&**window, deminiaturize:ptr::null::<AnyObject>()];
+            }
         }
         println!("OK");
         let _ = std::io::stdout().flush();
@@ -95,8 +108,9 @@ pub fn run_fixture() {
         let mixed = std::env::args().any(|arg| arg == "--mixed-app-tabs");
         let fixed = std::env::args().any(|arg| arg == "--float-overlap-fixture");
         let manual = std::env::args().any(|arg| arg == "--resizable-float");
+        let scene = std::env::args().any(|arg| arg == "--scene-fixture");
         let app: Obj = msg_send![class!(NSApplication), sharedApplication];
-        let _: bool = msg_send![app, setActivationPolicy:if four_windows || mixed || fixed { 0isize } else { 1isize }];
+        let _: bool = msg_send![app, setActivationPolicy:if four_windows || mixed || fixed || scene { 0isize } else { 1isize }];
         let _: () = msg_send![app, finishLaunching];
         let mut builder = ClassBuilder::new(c"AMSpaceCloseFixture", class!(NSObject)).unwrap();
         builder.add_method(
@@ -345,6 +359,27 @@ fn check_scene_displays(
             println!(
                 "PASS: guardado y carga de cinco ventanas en dos monitores físicos ({first:?}, {second:?}); posición, tamaño y pertenencia exactos."
             );
+            let second_uuid =
+                spaces::display_uuid(second.0).ok_or("Sin UUID de segunda pantalla")?;
+            let first_only = scene
+                .displays
+                .iter()
+                .find(|d| d.uuid != second_uuid)
+                .ok_or("Falta la primera pantalla guardada")?;
+            let review = manager.review_scene(defaults, std::slice::from_ref(first_only))?;
+            let choices = crate::ui::diagnostics::quick_choices(&review, None);
+            if review.extra_count(&choices) != 0 {
+                return Err(
+                    "La vista previa incluyó ventanas de una pantalla no participante".into(),
+                );
+            }
+            manager.apply_scene(defaults, &review, &choices)?;
+            for id in &ids[3..] {
+                if ax::flag(manager.windows[id].element.0, "AXMinimized") {
+                    return Err("Se minimizó una ventana de una pantalla no participante".into());
+                }
+            }
+            println!("PASS: aplicar una sola pantalla no retira ventanas de la otra.");
             Ok(())
         })();
         let _: () = msg_send![&prefs, removePersistentDomainForName:&*suite];
@@ -614,6 +649,7 @@ pub fn check(mode: &str) -> Result<(), String> {
     let mut fixture = Fixture(
         Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .arg("--tab-close-fixture")
+            .args(scenes_only.then_some("--scene-fixture"))
             .args(two_displays.then_some("--second-scene-display"))
             .args(focus_only.then_some("--shared-app-tabs"))
             .args(
@@ -867,7 +903,9 @@ pub fn check(mode: &str) -> Result<(), String> {
                 manager.forget_window(*id);
             }
         }
-        return crate::ui::diagnostics::check_scene_fixture(manager, &ids[..3], pid, area);
+        return crate::ui::diagnostics::check_scene_fixture(manager, &ids[..3], pid, area, |id| {
+            send(&format!("restore-scene:{id}"), &mut input, &mut output)
+        });
     }
     for (target, id) in ids.iter().zip(&ids[1..]) {
         desktop = desktop

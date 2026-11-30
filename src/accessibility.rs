@@ -372,6 +372,18 @@ pub fn flag(element: Cf, name: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn can_minimize_window(window: Cf) -> bool {
+    !flag(window, "AXMinimized") && settable(window, ns_string!("AXMinimized"))
+}
+
+/// CannotComplete means the request may already have reached the application.
+pub(crate) fn request_minimize(window: Cf) -> bool {
+    matches!(
+        write_geometry(window, ns_string!("AXMinimized"), unsafe { kCFBooleanTrue }),
+        0 | -25204
+    )
+}
+
 pub(crate) fn restore_minimized_window(window: Cf) -> bool {
     !window.is_null()
         && attr(window, "AXSubrole").is_some_and(|v| equals_text(v.0, "AXStandardWindow"))
@@ -379,10 +391,12 @@ pub(crate) fn restore_minimized_window(window: Cf) -> bool {
         && !flag(window, "AXFullScreen")
         && !system_utility_window(window)
         && flag(window, "AXMinimized")
-        && unsafe {
-            AXUIElementSetAttributeValue(window, cf(ns_string!("AXMinimized")), kCFBooleanFalse)
-                == 0
-        }
+        && matches!(
+            unsafe {
+                AXUIElementSetAttributeValue(window, cf(ns_string!("AXMinimized")), kCFBooleanFalse)
+            },
+            0 | -25204
+        )
 }
 pub fn boolean(value: Cf) -> Option<bool> {
     (!value.is_null() && unsafe { CFGetTypeID(value) == CFBooleanGetTypeID() })

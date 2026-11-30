@@ -152,6 +152,8 @@ Con dos pantallas que muestran escritorios normales, `--check-work-scenes` crea 
 
 `./scripts/check-scene-launch.sh [ruta/al/binario]` amplía el diagnóstico con apertura real. Registra una app de prueba única en `~/Applications` y la retira al terminar. Comprueba que cancelar o desactivar la opción no abra nada, reutiliza una ventana ya abierta y espera las tres ventanas escalonadas de la otra app antes de colocar el conjunto. También comprueba recuperar esa app oculta sin reemplazar su instancia. No requiere cerrar la app habitual.
 
+El diagnóstico de escenas también comprueba el aviso antes de minimizar, que el nuevo reparto no agrupe ventanas independientes, la recuperación desde el Dock sin cambiar el marco, una pantalla guardada vacía y el aislamiento de las pantallas no incluidas.
+
 `--check-tab-close` también comprueba la continuidad de los controles: doce reconciliaciones de tres ventanas sin cambios deben conservar el botón que recibe el siguiente gesto. Tras cambiar el título de una de las ventanas del fixture, el botón debe mostrar el título nuevo.
 
 El cierre comprueba además un botón deshabilitado, la ruta de menú y un delegado AppKit que retrasa la respuesta después de recibir ×. No se muestra un rechazo por la respuesta incierta; el compositor y AX deben confirmar después la retirada real. La prueba toma todas las áreas visibles para validar el arrastre, pero solo gestiona las ventanas del fixture.

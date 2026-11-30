@@ -162,7 +162,7 @@ Preferencias: `tile.enabled`, `tile.off.<SpaceID>`, `tile.layout.<SpaceID>.<Disp
 
 La carga muestra un plan AppKit y vuelve a validar las identidades antes de actuar. Para las apps faltantes autorizadas recurre a Launch Services sin activar, recupera apps ocultas y restaura ventanas minimizadas de escritorios visibles. Conserva las coincidencias previas y no ejecuta el reloj de mosaico durante los diez segundos máximos de preparación. Un reparto parcial requiere decisión explícita. No cambia de escritorio ni abre documentos por su cuenta.
 
-Si se está estabilizando un escritorio, la solicitud dura como máximo tres segundos y se cancela si cambia el destino. La colocación reconstruye el árbol y contrae puestos omitidos; las entradas nuevas recuperan marcos exactos en áreas equivalentes. AX y WindowServer confirman posición, tamaño y Space antes del commit del modelo. Si falla, se intenta restaurar la geometría anterior. Las ventanas ajenas conservan su marco y, si pertenecían a un mosaico reemplazado, quedan flotantes.
+Si se está estabilizando un escritorio, la solicitud dura como máximo tres segundos y se cancela si cambia el destino. La colocación reconstruye exclusivamente los grupos guardados, contrae puestos omitidos y recupera marcos exactos en áreas equivalentes. Se minimizan las ventanas compatibles sobrantes de los destinos participantes, incluidas las pantallas guardadas vacías; nunca se cierran. Si aparece una nueva sobrante no autorizada, se presenta un plan nuevo. AX y WindowServer confirman los marcos y los Spaces antes de cambiar el modelo; ante un fallo se intenta recuperar los marcos anteriores y deshacer las minimizaciones.
 
 
 ### Proporciones, transiciones y reglas por aplicación

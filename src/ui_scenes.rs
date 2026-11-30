@@ -789,7 +789,7 @@ impl Panel {
             }
             choices.push(Some(candidate.id));
         }
-        (!seen.is_empty()).then_some(choices)
+        (!seen.is_empty() || review.has_empty_destination()).then_some(choices)
     }
     fn update_status(&self) {
         let choices = self.choices();
@@ -801,10 +801,11 @@ impl Panel {
         } else if let Some(choices) = choices {
             let count = choices.iter().flatten().count();
             crate::tr_format!(
-                "Se recolocarán {} de {} ventanas. No se abrirán apps. Las demás ventanas no se moverán; las del mosaico afectado quedan flotantes.",
-                "{} of {} windows will move. No apps will open. Other windows stay in place; those in the affected tiling layout become floating.",
+                "Se recolocarán {} de {} ventanas y se minimizarán {} sobrantes, sin cerrarlas. No se abrirán apps.",
+                "{} of {} windows will move and {} extra windows will be minimized, not closed. No apps will open.",
                 count,
-                choices.len()
+                choices.len(),
+                self.review.as_ref().unwrap().extra_count(&choices)
             ).into()
         } else if self
             .review
@@ -905,15 +906,9 @@ impl App {
             return;
         }
         let matched = choices.iter().flatten().count();
-        let complete = matched == choices.len();
-        let displays = review
-            .rows
-            .iter()
-            .filter(|row| row.slot == 1 && row.available)
-            .map(|row| row.display.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let can_apply = matched != 0;
+        let complete = matched == choices.len() && !review.has_unavailable_destinations();
+        let displays = review.display_names().collect::<Vec<_>>().join(", ");
+        let can_apply = matched != 0 || review.has_empty_destination();
         let mut detail = crate::tr_format!(
             "Ventanas abiertas que se recolocarán: {} de {}.",
             "Open windows to rearrange: {} of {}.",
@@ -928,8 +923,9 @@ impl App {
             ));
         }
         detail.push_str(&crate::tr_format!(
-            "\nLas demás ventanas conservan su posición; las del mosaico afectado quedan flotantes.",
-            "\nOther windows stay in place; those in the affected tiling layout become floating."
+            "\nVentanas sobrantes que se minimizarán sin cerrarlas: {}.",
+            "\nExtra windows to minimize without closing: {}.",
+            review.extra_count(&choices)
         ));
         let mut apps = Vec::new();
         let mut missing_names = Vec::new();
@@ -943,7 +939,7 @@ impl App {
                 detail.push_str(&format!("\n{label}{}", tr(" — no instalada")));
             }
         }
-        if review.rows.iter().any(|row| !row.available) {
+        if review.has_unavailable_destinations() {
             detail.push('\n');
             detail.push_str(tr("Hay pantallas de la escena que no están disponibles."));
         }
@@ -973,6 +969,9 @@ impl App {
     }
 
     fn review_scene_problem(&mut self, entry: &scene_library::Entry, message: &str) {
+        if std::env::var_os("AMSPACE_SCENE_LAUNCH_FIXTURE").is_some() {
+            eprintln!("Escena de prueba: {message}");
+        }
         let target = Retained::as_ptr(&self.target) as Obj;
         let defaults = Retained::as_ptr(&self.defaults) as Obj;
         let panel = self.scenes.get_or_insert_with(|| Panel::new(target));
@@ -1031,14 +1030,15 @@ impl App {
         let choices = self.scene_choices(&entry.id, &review);
         let previous = self.scene_choices(&entry.id, origin);
         let prepare = !apps.is_empty() && open_missing(defaults);
-        if previous
-            .iter()
-            .zip(&choices)
-            .enumerate()
-            .any(|(row, (old, new))| {
-                (old != new && (old.is_some() || !prepare))
-                    || old.is_some_and(|id| !origin.same_choice(&review, row, id))
-            })
+        if review.adds_extras(&choices, origin, &previous)
+            || previous
+                .iter()
+                .zip(&choices)
+                .enumerate()
+                .any(|(row, (old, new))| {
+                    (old != new && (old.is_some() || !prepare))
+                        || old.is_some_and(|id| !origin.same_choice(&review, row, id))
+                })
         {
             self.offer_scene_choices(entry, review, prepare);
             return;
@@ -1167,7 +1167,9 @@ impl App {
             return;
         }
         self.kick_tiling();
-        if choices.iter().any(Option::is_none) {
+        if choices.iter().any(Option::is_none)
+            || review.adds_extras(&choices, &origin, &self.scene_choices(&entry.id, &origin))
+        {
             self.offer_scene_choices(entry, review, false);
             return;
         }
@@ -1201,7 +1203,7 @@ impl App {
         choices: Vec<Option<u32>>,
     ) -> Result<(), String> {
         let applied = choices.iter().flatten().count();
-        if applied == 0 {
+        if applied == 0 && !review.has_empty_destination() {
             return Err(tr("No hay ventanas compatibles en los mosaicos visibles.").into());
         }
         self.tile_manager.apply_scene(defaults, review, &choices)?;
@@ -1507,6 +1509,27 @@ fn restore_fixture_scene(app: &mut App, id: &str) -> Result<(), String> {
     approve_fixture_scene(app)
 }
 
+fn recover_fixture_window(
+    pid: i32,
+    id: u32,
+    restore: &mut impl FnMut(u32) -> Result<(), String>,
+) -> Result<(), String> {
+    let w = ax::window_for_id(pid, id).ok_or("Se cerró una ventana del fixture")?;
+    if ax::flag(w.0, "AXMinimized") {
+        restore(id)?;
+    }
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        if ax::geometry(w.0).is_some() && ws::owned_visible_frame(pid, id).is_some() {
+            return Ok(());
+        }
+        if Instant::now() >= until {
+            return Err(format!("El fixture {id} no reapareció tras restaurarlo."));
+        }
+        super::diagnostics::pump(0.04);
+    }
+}
+
 fn scene_alert_reply(
     response: isize,
     capture: Option<&'static str>,
@@ -1540,6 +1563,7 @@ pub(crate) fn check_scene_fixture(
     ids: &[u32],
     fixture_pid: i32,
     area: NSRect,
+    mut restore: impl FnMut(u32) -> Result<(), String>,
 ) -> Result<(), String> {
     unsafe {
         let suite = NSString::from_str(&format!("amspace.scene-ui.{}", std::process::id()));
@@ -2008,6 +2032,13 @@ pub(crate) fn check_scene_fixture(
                         return Err(format!("Puesto {ordinal}: {p:?} {s:?} ≠ {wanted:?}"));
                     }
                 }
+                for &id in &ids[1..] {
+                    let w = ax::window_for_id(fixture_pid, id)
+                        .ok_or("Se cerró una ventana sobrante")?;
+                    if !ax::flag(w.0, "AXMinimized") {
+                        return Err("El lanzamiento dejó una ventana sobrante visible.".into());
+                    }
+                }
                 if !open_missing(defaults) {
                     return Err("La apertura de apps no está habilitada por defecto.".into());
                 }
@@ -2065,6 +2096,9 @@ pub(crate) fn check_scene_fixture(
                     return Err("La recuperación reemplazó la instancia ya abierta.".into());
                 }
                 println!("PASS: recuperar una app oculta conserva su instancia y sus ventanas.");
+                for &id in &ids[1..] {
+                    recover_fixture_window(fixture_pid, id, &mut restore)?;
+                }
                 if !ax::set_frame(window.0, original) || geometry(ids[0])? != original {
                     return Err("No se recuperó la posición del fixture abierto.".into());
                 }
@@ -2153,21 +2187,38 @@ pub(crate) fn check_scene_fixture(
             let extra_frame = geometry(extra)?;
             app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
             std::mem::swap(&mut app.tile_manager, &mut manager);
-            restore_fixture_scene(&mut app, &subset_id)?;
+            app.restore_scene(&subset_id);
+            let Some(RestorePhase::Ask(proposed, problem)) =
+                app.scene_restore.as_ref().map(|r| &r.phase)
+            else {
+                return Err("La carga no mostró el plan de retirada.".into());
+            };
+            let choices = app.scene_choices(&subset_id, proposed);
+            if proposed.extra_count(&choices) != 1
+                || !problem.detail.contains(": 1.")
+                || geometry(extra)? != extra_frame
+            {
+                return Err("El plan no comunicó la única retirada o actuó sin permiso.".into());
+            }
+            approve_fixture_scene(&mut app)?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
             panel = app.scenes.take().unwrap();
-            if geometry(extra)? != extra_frame
-                || manager.capture_scene(defaults)?.displays[0]
-                    .geometry
-                    .as_ref()
-                    .unwrap()
-                    .tiled
-                    != 2
+            let extra_window =
+                ax::window_for_id(fixture_pid, extra).ok_or("Sin ventana sobrante")?;
+            let subset_capture = manager.capture_scene(defaults)?;
+            let subset_geometry = subset_capture.displays[0].geometry.as_ref().unwrap();
+            if !ax::flag(extra_window.0, "AXMinimized")
+                || subset_geometry.tiled != 2
+                || subset_geometry.frames.len() != 2
+                || !subset_geometry.groups.is_empty()
             {
-                return Err(
-                    "La escena no dejó la ventana ajena flotante en su posición original.".into(),
-                );
+                return Err("La escena no minimizó la ventana sobrante sin cerrarla.".into());
             }
+            recover_fixture_window(fixture_pid, extra, &mut restore)?;
+            if geometry(extra)? != extra_frame {
+                return Err("Minimizar modificó el marco de la ventana sobrante.".into());
+            }
+            println!("PASS: la ventana sobrante se minimiza sin cerrarse ni cambiar su marco.");
             let floating = manager.capture_scene(defaults)?;
             let floating_id = scene_library::save(defaults, "Con flotante", &floating.displays)?;
             app.scenes = Some(std::mem::replace(&mut panel, Panel::new(target)));
@@ -2219,6 +2270,31 @@ pub(crate) fn check_scene_fixture(
             restore_fixture_scene(&mut app, &saved_id)?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
             println!("PASS: persistencia del grupo, orden, pestaña activa y marcos AX.");
+            let mut empty = floating.displays[0].clone();
+            empty.bundles.clear();
+            empty.distribution.clear();
+            let g = empty.geometry.as_mut().unwrap();
+            g.frames.clear();
+            g.titles.clear();
+            g.tiled = 0;
+            let empty_id = scene_library::save(defaults, "Pantalla vacía", &[empty])?;
+            std::mem::swap(&mut app.tile_manager, &mut manager);
+            restore_fixture_scene(&mut app, &empty_id)?;
+            for &id in ids {
+                let w = ax::window_for_id(fixture_pid, id)
+                    .ok_or("Cerrar no equivale a vaciar la pantalla")?;
+                if !ax::flag(w.0, "AXMinimized") {
+                    return Err(format!("La escena vacía dejó el fixture {id} visible."));
+                }
+            }
+            for &id in ids {
+                recover_fixture_window(fixture_pid, id, &mut restore)?;
+            }
+            restore_fixture_scene(&mut app, &saved_id)?;
+            std::mem::swap(&mut app.tile_manager, &mut manager);
+            println!(
+                "PASS: la escena vacía retira todas las ventanas compatibles de su pantalla sin cerrarlas."
+            );
             let settled = ids
                 .iter()
                 .copied()

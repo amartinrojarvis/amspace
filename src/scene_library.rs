@@ -74,7 +74,8 @@ fn valid(displays: &[SceneDisplay]) -> bool {
                 || !valid_text(&d.name, 512)
                 || displays[..i].iter().any(|other| other.uuid == d.uuid)
                 || d.distribution.len() > 65536
-                || !(1..=128).contains(&d.bundles.len())
+                || d.bundles.len() > 128
+                || (d.bundles.is_empty() && d.geometry.is_none())
                 || !d.bundles.iter().all(|id| valid_text(id, 512))
             {
                 return false;

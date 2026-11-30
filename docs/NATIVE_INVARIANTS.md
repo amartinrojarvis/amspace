@@ -66,6 +66,7 @@ La comprobación física del usuario validó las combinaciones; la simulación d
 - Antes de recolocar, confirmar el plan y volver a validar las pantallas, el Space y las identidades AX. Conservar las coincidencias vivas mientras llegan las apps faltantes. No publicar un reparto provisional; una carga parcial requiere una decisión explícita.
 - Las preferencias no contienen IDs de ventana ni documentos. Una coincidencia ambigua por aplicación y título exige revisión. Confirmar la geometría nativa antes de sustituir el modelo; un error no equivale a una colocación correcta.
 - AX y WindowServer pueden publicar el mismo traslado en instantes distintos. Tras una escritura confirmada por AX, verificar el compositor con un solo plazo breve para el lote; no introducir un reloj en reposo ni dar por hecho un marco solo porque se solicitó.
+- Apilar solo miembros de grupos guardados. Minimizar únicamente sobrantes autorizadas de pantallas participantes, verificando identidad, Space y el resultado AX. Nunca cerrar documentos; no retirar ventanas de otras pantallas.
 
 ## Mosaico, foco, overlays y ciclo de vida
 
