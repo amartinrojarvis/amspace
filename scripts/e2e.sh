@@ -3,6 +3,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 exec python3 - "$ROOT" "$@" <<'PY'
+import ctypes
 import datetime
 import hashlib
 import json
@@ -36,6 +37,12 @@ except (OSError, plistlib.InvalidFileException) as error:
 domain = "io.github.amartinrojarvis.amspace"
 if info.get("CFBundleIdentifier") != domain or info.get("CFBundleExecutable") != binary.name:
     fail("El ejecutable no coincide con el bundle de AMSpace.")
+# The production engine rejects gestures and placement under Secure Event Input.
+# Refuse the scenario rather than misreporting a protected session as lost windows.
+secure_input = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon").IsSecureEventInputEnabled
+secure_input.restype = ctypes.c_ubyte
+if secure_input():
+    fail("Entrada segura activa: sal del campo protegido antes de ejecutar la batería gráfica.")
 with_spaces = len(sys.argv) == 4
 if with_spaces:
     running = subprocess.run(["/usr/bin/pgrep", "-x", binary.name], capture_output=True)

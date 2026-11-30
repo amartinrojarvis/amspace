@@ -2,6 +2,9 @@
 
 - Referencia anterior a los cambios de esta pasada: 129.024 combinaciones de traslado, 1.536 combinaciones de grupos, 20.496 entradas de plantilla y 64 sesiones sembradas de 500 operaciones. Se comprobaron además 10.000 notificaciones repetidas sin reiniciar plazos. Son casos del modelo, no gestos físicos.
 - En arm64, el diagnóstico de Ajustes recuperó su panel desde otro Space sin navegar; dos fixtures flotantes (fijo y redimensionable) se trasladaron sin cambiar el marco ni el escritorio del usuario. Se observaron ocho pasos de colocación de tres ventanas y confirmación final por AX y WindowServer. No se cerró AMSpace para forzar pruebas que requieran inyección global de entrada.
+- Candidata universal `4317e5d`: 331 pruebas pasaron, diez ignoradas; formato, Clippy y plist correctos. Las cinco páginas de Ajustes pasaron en español e inglés, en cuatro tamaños de escritorio, incluidos los extremos del desplazamiento nativo. Se inspeccionó la captura compacta de Ventanas.
+- La primera batería completa conservó las preferencias pero fallaron cinco diagnósticos (gesto/cierre, foco, apilamiento, borde y escenas). El diagnóstico de borde registró `seguro=true` y la sesión identificó al propietario de Entrada segura. El nuevo preflight rechazó esa misma sesión antes de crear ventanas. No se desactivó ni se sorteó la protección.
+- Con el motor optimizado y antes de activarse Entrada segura, `check-scene-launch.sh` pasó los 24 escenarios físicos, incluida la restauración de tres ventanas sin tocar las dos de la pantalla secundaria.
 
 ### Trabajo de integración anterior a la publicación
 
