@@ -1,7 +1,8 @@
 ## 0.10.15/build 123 — Ajuste del mosaico ante tamaños mínimos
 
 - En AMSpace 0.10.14 se observaron en solo lectura dos ventanas aptas, de ChatGPT y DaVinci Resolve, en el mismo Space nativo del escritorio 3. En ese momento ya tenían marcos contiguos; no se observó el arranque de DaVinci ni se atribuyó la demora inicial a un tamaño mínimo.
-- `./scripts/check.sh`: 327 pruebas aprobadas y diez ignoradas en el árbol de trabajo. La regresión comprueba que descubrir un mínimo mayor activa un único reajuste inmediato del escritorio/pantalla, que dos ventanas compatibles se reparten el espacio sin solaparse y que comprobar de nuevo el mismo límite no rearma el reloj. No se movieron ventanas del usuario ni se midió la latencia de apertura de DaVinci.
+- `./scripts/check.sh`: 326 pruebas aprobadas y diez ignoradas en el commit del bundle. La regresión comprueba que descubrir un mínimo mayor programa un reajuste inmediato del escritorio/pantalla, que dos ventanas compatibles se reparten el espacio sin solaparse y que comprobar de nuevo el mismo límite no rearma el reloj. No se movieron ventanas del usuario ni se midió la latencia de apertura de DaVinci.
+- [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46430021845) aprobada. Bundle universal arm64/x86_64; no se probó Intel físico.
 
 ## 0.10.14/build 122 — Escenas sin avisos del sistema
 

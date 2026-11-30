@@ -1,19 +1,17 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.14</title><pubDate>Mon, 30 Nov 2026 11:10:57 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.14 — Escenas sin avisos del sistema.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.15</title><pubDate>Mon, 30 Nov 2026 13:38:00 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.15 — Ajuste automático del mosaico.
 
-- Los avisos de permisos de macOS y otros paneles auxiliares no forman parte de una escena.
-- Corrige la carga de escenas en varios monitores cuando se había guardado uno de esos paneles por error. No hace falta volver a guardar las escenas existentes.
+- Si una app impone un tamaño mínimo al redimensionar su ventana, el mosaico reajusta la distribución del escritorio y la pantalla afectados sin esperar otro aviso ni añadir sondeo periódico.
 
 English
 
-- macOS permission alerts and other system panels are left out of work scenes.
-- Fixes multi-display scene restoration when a system panel was mistakenly captured. Existing scenes do not need to be saved again.
+- When an app enforces a minimum window size during resizing, Mosaic recalculates the layout on the affected desktop and display without waiting for another notification or adding periodic polling.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.14/AMSpace-universal.zip" length="3757734" type="application/octet-stream" sparkle:version="122" sparkle:shortVersionString="0.10.14" sparkle:edSignature="MM60S1Pz+jza4t0K6ddhnYvtgeKO7RPQbUwW9gYDda0EEUc4rrF3Befezd5NoWquHptzaUbBMNvfTipOwzchAQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: kutKpRUPOqPI15uEgMwe59Cw5Brg/CC+e28wEPCTo3SUK+veFceoNW+Iw1K+lmOp94QOkWR/P3ySEOTjBxbuCg==
-length: 1879
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.15/AMSpace-universal.zip" length="3754305" type="application/octet-stream" sparkle:version="123" sparkle:shortVersionString="0.10.15" sparkle:edSignature="8Rpysk6wC5RSl7qcxAz64aNVcRM2dGiT8WshrXACInBA7Jk8oFAEOR9frNbnIqn5klaVjDP+BgxGOz8jDmVeDA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: X7XFrKYuW92c+krAq/b67vpfDAmGsvLboTMheUgUgLcRKBCXO9TFMUYiC6OjfISsUTGFOuNXjrsk3NPF3VbeDg==
+length: 1809
 -->
