@@ -121,7 +121,7 @@ En **Ajustes → Mosaico → Distribuciones predeterminadas** puedes elegir una 
 
 **Animar colocaciones** (`tile.animate`) controla las animaciones decorativas. No añade una segunda transición al soltar un borde; **Reducir movimiento** de macOS tampoco modifica la preferencia que has guardado. Si reeliges el escritorio activo, **Borde al reelegir el escritorio** (`flash`) permite apagar la confirmación roja, independiente del mosaico.
 
-**Efecto líquido**, dentro de **Colocación y gestos**, añade un rebote corto en las esquinas al confirmar una colocación. Está apagado inicialmente. No deforma los documentos ni añade escrituras de tamaño en otras apps. Desactivar **Animar colocaciones** o activar **Reducir movimiento** lo cancela.
+**Efecto líquido**, dentro de **Mosaico → Colocación y gestos**, dibuja un contorno continuo que acompaña el cambio de posición y tamaño, rebota suavemente y se desvanece. Está apagado inicialmente. No deforma los documentos ni añade escrituras de tamaño en otras apps. Desactivar **Animar colocaciones** o activar **Reducir movimiento** lo cancela.
 
 Si una ventana no entra en el grid, déjala seleccionada en su aplicación y abre **Ajustes → Mosaico → Diagnosticar ventana…**. La hoja distingue falta de permisos, excepción por app, ventana flotante, restricciones de tamaño e inventario pendiente. Ofrece la acción correspondiente sin ejecutarla por defecto. Si cambia la ventana antes de aceptar, no actúa sobre su sustituta.
 

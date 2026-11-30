@@ -1,23 +1,17 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.18</title><pubDate>Mon, 30 Nov 2026 19:14:10 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.18 — Escenas en la pantalla principal y ajustes renovados.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.19</title><pubDate>Mon, 30 Nov 2026 20:40:16 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.19 — Movimiento líquido
 
-- Guarda y restaura la escena en el escritorio visible de la pantalla principal, con variantes para portátil y estación bajo el mismo atajo. El diálogo anticipa qué ventanas se reutilizarán, abrirán o minimizarán.
-- Deshaz la última organización y consulta por qué una ventana no entra en el mosaico.
-- Efecto líquido opcional para las colocaciones. Respeta Reducir movimiento y no captura el contenido de las ventanas.
-- Ajustes distingue las preferencias del escritorio activo. La página Ventanas permite desplazarse cuando falta altura. El inventario de escenas consulta cada aplicación por turnos sin retener todos sus inventarios de Accesibilidad a la vez.
+Con «Animar colocaciones» y «Efecto líquido» activados en Ajustes → Mosaico, un contorno acompaña la transición desde el marco anterior al nuevo, rebota suavemente y se desvanece. No captura el contenido de la ventana ni añade escrituras de geometría. Respeta Reducir movimiento.
 
 English
 
-- Save and restore scenes on the visible desktop of the main display, with laptop and station variants sharing one shortcut. The confirmation shows which actions to expect.
-- Undo the last layout change and inspect why a window is not tiling.
-- Optional liquid placement effect respects Reduce Motion and does not capture window contents.
-- Settings separates preferences from the active desktop. The Windows page scrolls on shorter screens. Scenes now inspect one app at a time instead of retaining every app’s Accessibility inventory at once.
+With placement animations and Liquid Effect enabled in Settings → Tiling, a continuous outline follows the layout change, gently overshoots, then fades. It never captures window contents or adds geometry writes, and respects Reduce Motion.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.18/AMSpace-universal.zip" length="3833388" type="application/octet-stream" sparkle:version="126" sparkle:shortVersionString="0.10.18" sparkle:edSignature="0L0ewylckzXOP+yyUQPCS95hGyBqhorAycB5IGwSndRdG2KcIagNkIKfew2dLOpGGCH8y0MaOLIlqDsrCMJbBA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: Xh+EGnXQII8QXyMwkrbitnY2IF7pDB64a88F4aEQSBJNhr904/jsFC3FonaoXogvVtE6vT1wxt2PWRivz1r1Cg==
-length: 2658
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.19/AMSpace-universal.zip" length="3834500" type="application/octet-stream" sparkle:version="127" sparkle:shortVersionString="0.10.19" sparkle:edSignature="H+lwoH35MCA5Lmalm4toTLsy3Azlkc3GLMxiHRLn4+CAoywYhoOBGNWTAVTwJUR68mjjcEshceuekwNX27lmAQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: TDy7Fuzh6E5Ol5YWIZidEirONSNJPTRhdnx6UeBVJQKoDvFb6xb1Kz6eqwViQNPjBXTpScEhxuwh6gtLwfMuCw==
+length: 1935
 -->

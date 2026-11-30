@@ -1,3 +1,7 @@
+## 0.10.19/build 127 — Movimiento líquido
+
+En Apple Silicon, `--check-tab-controls` sobre el bundle universal midió la capa de presentación del contorno de un panel propio: posición intermedia, tamaño que sobrepasa el destino y opacidad decreciente. Tras el reposo, el panel estaba oculto y no conservaba animaciones. Reducir movimiento canceló el efecto sin mover la ventana. Se capturó el contorno, no el escritorio. Sin medición de energía ni prueba física en Intel.
+
 ## 0.10.18/build 126 — Ajustes, escenas y motor de mosaico
 
 - Referencia anterior a los cambios de esta pasada: 129.024 combinaciones de traslado, 1.536 combinaciones de grupos, 20.496 entradas de plantilla y 64 sesiones sembradas de 500 operaciones. Se comprobaron además 10.000 notificaciones repetidas sin reiniciar plazos. Son casos del modelo, no gestos físicos.
