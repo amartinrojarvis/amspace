@@ -70,9 +70,9 @@ impl SceneApply {
 
     fn undo_minimizes(&self) {
         for w in self.extras[..self.minimizes].iter().rev() {
-            if ws::owner_pid(w.id) == Some(w.pid)
-                && ax::window_id(w.element.0) == Some(w.id)
-                && spaces::window_space(w.id) == Some(w.source.1)
+            if ax::window_id(w.element.0) == Some(w.id)
+                && ws::owner_pid(w.id).is_none_or(|pid| pid == w.pid)
+                && spaces::window_space(w.id).is_none_or(|space| space == w.source.1)
                 && ax::flag(w.element.0, "AXMinimized")
                 && allowed()
             {
@@ -177,12 +177,14 @@ fn confirmed_frame(
 }
 
 fn confirmed_minimized(window: &InventoryWindow, snapshot: &[ws::TransitionWindow]) -> bool {
+    // An AppKit window can go away from Quartz entirely while it is in the
+    // Dock. The retained AX element and disappearance of the preflight ID
+    // are the two authorities; a positive conflicting owner still aborts.
     ax::window_id(window.element.0) == Some(window.id)
-        && ws::owner_pid(window.id) == Some(window.pid)
         && ax::flag(window.element.0, "AXMinimized")
         && !snapshot
             .iter()
-            .any(|w| w.pid == window.pid && w.id == window.id && w.onscreen)
+            .any(|w| w.id == window.id && (w.pid != window.pid || w.onscreen))
 }
 
 fn order_error(w: &SceneCandidate) -> String {
@@ -306,6 +308,15 @@ impl Manager {
                     } else if now < until {
                         return check_again(until);
                     } else {
+                        if self.scene_fixture_only {
+                            eprintln!(
+                                "Minimizar fixture: id AX={:?}, minimizada={}, propietario WS={:?}, visible={}.",
+                                ax::window_id(w.element.0),
+                                ax::flag(w.element.0, "AXMinimized"),
+                                ws::owner_pid(w.id),
+                                ws::owned_visible_frame(w.pid, w.id).is_some(),
+                            );
+                        }
                         apply.cancel(extra_error(w));
                     }
                 }
