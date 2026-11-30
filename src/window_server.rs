@@ -707,10 +707,7 @@ pub fn try_tile_windows() -> Option<Vec<(i32, u32, NSRect)>> {
     if crate::desktop_mode::active() {
         return None;
     }
-    let Some(windows) = tiling_rows(list.0) else {
-        tile_events::missing_inventory();
-        return None;
-    };
+    let windows = tiling_rows(list.0);
     tile_events::observe_ids(&windows);
     Some(windows)
 }
@@ -721,28 +718,35 @@ fn compositor_identity(info: Cf) -> Option<(i32, u32)> {
     (pid >= 0 && id != 0).then_some((pid, id))
 }
 
-fn tiling_rows(list: Cf) -> Option<Vec<(i32, u32, NSRect)>> {
-    let mut windows = Vec::new();
-    for info in array(list) {
-        if number(get(info, ns_string!("kCGWindowLayer")))? != 0 {
-            continue;
-        }
-        let (pid, id) = compositor_identity(info)?;
-        if pid == 0 || pid == std::process::id() as i32 {
-            continue;
-        }
-        let bounds = get(info, ns_string!("kCGWindowBounds"));
-        let mut frame = NSRect::ZERO;
-        if bounds.is_null()
-            || !unsafe { CGRectMakeWithDictionaryRepresentation(bounds, &mut frame) }
-        {
-            return None;
-        }
-        if valid(frame) {
-            windows.push((pid, id, frame));
-        }
+/// Read one row's bounds dictionary; None means this row published no geometry.
+fn row_bounds(info: Cf) -> Option<NSRect> {
+    let dictionary = get(info, ns_string!("kCGWindowBounds"));
+    if dictionary.is_null() {
+        return None;
     }
-    Some(windows)
+    let mut frame = NSRect::ZERO;
+    unsafe { CGRectMakeWithDictionaryRepresentation(dictionary, &mut frame) }.then_some(frame)
+}
+
+fn tiling_row(info: Cf, own_pid: i32) -> Option<(i32, u32, NSRect)> {
+    // Ignore overlays before reading bounds or identity.
+    // Layer 0 must be positively known; an unreported layer is not a tile.
+    if number(get(info, ns_string!("kCGWindowLayer"))) != Some(0) {
+        return None;
+    }
+    let (pid, id) = compositor_identity(info)?;
+    if pid == 0 || pid == own_pid {
+        return None;
+    }
+    Some((pid, id, row_bounds(info).filter(|frame| valid(*frame))?))
+}
+
+/// A malformed row has no placement authority but does not hide other windows.
+fn tiling_rows(list: Cf) -> Vec<(i32, u32, NSRect)> {
+    let own_pid = std::process::id() as i32;
+    array(list)
+        .filter_map(|info| tiling_row(info, own_pid))
+        .collect()
 }
 
 /// Compositor identities include offscreen/minimized windows. Avoid synchronous
@@ -913,6 +917,52 @@ pub fn visible_normal_window_ids() -> Option<std::collections::HashSet<(i32, u32
 #[cfg(test)]
 mod tests {
     use super::classify_event;
+    /// One real JSON-parsed compositor list exercising every malformed-row
+    /// shape: unknown layer, missing bounds, ownerless row, negative id,
+    /// oversized id, plus well-formed onscreen and offscreen windows.
+    fn fixture_list(json: &str) -> Retained<AnyObject> {
+        use crate::native::Obj;
+        unsafe {
+            let json = ns_string!(json);
+            let data: Obj = msg_send![json, dataUsingEncoding:4usize];
+            msg_send![class!(NSJSONSerialization), JSONObjectWithData:data, options:0usize, error:ptr::null_mut::<Obj>()]
+        }
+    }
+
+    const FIXTURE: &str = r#"[
+        {"kCGWindowNumber":20,"kCGWindowOwnerPID":7,"kCGWindowLayer":0,"kCGWindowIsOnscreen":true,
+         "kCGWindowBounds":{"X":0,"Y":30,"Width":800,"Height":600}},
+        {"kCGWindowNumber":21,"kCGWindowOwnerPID":8,"kCGWindowIsOnscreen":true,
+         "kCGWindowBounds":{"X":900,"Y":30,"Width":600,"Height":400}},
+        {"kCGWindowNumber":-1,"kCGWindowOwnerPID":9,"kCGWindowLayer":0,
+         "kCGWindowBounds":{"X":0,"Y":0,"Width":100,"Height":100}},
+        {"kCGWindowNumber":22,"kCGWindowOwnerPID":10,"kCGWindowLayer":0,"kCGWindowIsOnscreen":true},
+        {"kCGWindowNumber":23,"kCGWindowOwnerPID":0,"kCGWindowLayer":0,
+         "kCGWindowBounds":{"X":0,"Y":0,"Width":100,"Height":100}},
+        {"kCGWindowNumber":4294967296,"kCGWindowOwnerPID":12,"kCGWindowLayer":0,
+         "kCGWindowBounds":{"X":0,"Y":0,"Width":100,"Height":100}},
+        {"kCGWindowNumber":24,"kCGWindowOwnerPID":11,"kCGWindowLayer":0,"kCGWindowIsOnscreen":false,
+         "kCGWindowBounds":{"X":0,"Y":0,"Width":1280,"Height":800}}]"#;
+
+    #[test]
+    fn malformed_compositor_rows_do_not_suppress_valid_tiles() {
+        use super::*;
+        use crate::native::rect;
+        objc2::rc::autoreleasepool(|_| {
+            let objects = fixture_list(FIXTURE);
+            let list = Retained::as_ptr(&objects).cast();
+            // Tiles: only rows with an exact identity, a positively normal
+            // layer and usable geometry. The unknown layer, the missing
+            // bounds, the ownerless row and both bad ids cost themselves.
+            assert_eq!(
+                tiling_rows(list),
+                [
+                    (7, 20, rect(0., 30., 800., 600.)),
+                    (11, 24, rect(0., 0., 1280., 800.))
+                ]
+            );
+        });
+    }
 
     #[test]
     fn borderless_video_matches_its_physical_display_but_a_maximized_window_does_not() {

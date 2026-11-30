@@ -76,6 +76,8 @@ impl Work {
                 self.inventory = true;
                 if pid > 0 {
                     self.owners.insert(pid);
+                } else {
+                    self.full = true;
                 }
                 entry.remaining -= 1;
                 entry.at = now + Duration::from_millis(180);
@@ -221,11 +223,10 @@ impl Manager {
             if self.gesture_captured() {
                 // A later receipt can resolve a delayed native drag at its
                 // last pointer sample. Unrelated changes survive until up.
-                if !self.captured_id(owner, id)
-                    && !self.live.touched_id(id)
-                    && let Some(pid) = owner
-                {
-                    self.events.owners.insert(pid);
+                if !self.captured_id(owner, id) && !self.live.touched_id(id) {
+                    if let Some(pid) = owner {
+                        self.events.owners.insert(pid);
+                    }
                     self.events.inventory = true;
                 }
                 return false;
@@ -254,10 +255,14 @@ impl Manager {
         self.events.inventory = true;
         if let Some(pid) = owner {
             self.events.owners.insert(pid);
+        } else if lifecycle {
+            // An overflow or ownerless lifecycle notice can change AX without
+            // changing any WindowServer row. A diff alone cannot recover it.
+            self.events.full = true;
         }
-        if lifecycle && id.is_none() {
+        if lifecycle && id.is_none_or(|id| !self.windows.contains_key(&id)) {
             self.events
-                .admit_later(owner.unwrap_or_default(), None, Instant::now());
+                .admit_later(owner.unwrap_or_default(), id, Instant::now());
         }
         !self.gesture_captured()
     }
@@ -278,6 +283,32 @@ mod tests {
         m.events.due(now + Duration::from_secs(1));
         assert_eq!(m.next_wake(now + Duration::from_secs(1), true), None);
     }
+    #[test]
+    fn ownerless_lifecycle_rescans_unchanged_rows_and_retries_then_goes_idle() {
+        let mut m = Manager::default();
+        let now = Instant::now();
+        let rows = [(101, 9, rect(0., 0., 800., 500.))];
+        m.events.changes(&rows, now);
+        m.events.admitted(101, 9);
+        m.events.owners.clear();
+
+        assert!(m.native_change(None, None, true));
+        let at = m.events.admissions[&(0, None)].at;
+        m.events.changes(&rows, now);
+        assert!(m.events.owners.is_empty());
+        assert!(m.events.full);
+        for tick in [at, at + Duration::from_millis(180)] {
+            m.events.inventory = false;
+            m.events.full = false;
+            m.events.due(tick);
+            assert!(m.events.full);
+            assert_eq!(m.next_wake(tick, true), Some(Duration::ZERO));
+        }
+        m.events.inventory = false;
+        m.events.full = false;
+        assert_eq!(m.next_wake(at + Duration::from_millis(180), true), None);
+    }
+
     #[test]
     fn unchanged_snapshot_stays_quiet_and_reused_id_invalidates_both_owners() {
         let mut work = Work::default();

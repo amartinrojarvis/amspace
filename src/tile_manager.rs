@@ -2447,8 +2447,9 @@ impl Manager {
                     .or_else(|| {
                         app_windows
                             .entry(pid)
-                            .or_insert_with(|| ax::application_windows(pid))
+                            .or_insert_with(|| ax::window_inventory(pid))
                             .as_ref()?
+                            .windows
                             .get(&id)
                             .cloned()
                     })?;
@@ -2826,8 +2827,9 @@ impl Manager {
                             let element = known.map(|w| &w.element).or_else(|| {
                                 app_windows
                                     .entry(*pid)
-                                    .or_insert_with(|| ax::application_windows(*pid))
+                                    .or_insert_with(|| ax::window_inventory(*pid))
                                     .as_ref()?
+                                    .windows
                                     .get(other)
                             })?;
                             ax::native_tab_group(element.0)
@@ -2890,12 +2892,15 @@ impl Manager {
             if hidden {
                 continue;
             }
-            let element = app_windows
+            let inventory = app_windows
                 .entry(entry.pid)
-                .or_insert_with(|| ax::application_windows(entry.pid))
-                .as_ref()?
-                .get(&entry.id)?;
-            if ax::tileable(element.0) {
+                .or_insert_with(|| ax::window_inventory(entry.pid))
+                .as_ref()?;
+            let pending = inventory.windows.get(&entry.id).map_or_else(
+                || !inventory.confirms_absence(entry.id),
+                |w| ax::tileable(w.0),
+            );
+            if pending {
                 return None;
             }
         }
@@ -2923,8 +2928,9 @@ impl Manager {
                 let (p, s) = ax::geometry(w.element.0).or_else(|| {
                     let fresh = app_windows
                         .entry(pid)
-                        .or_insert_with(|| ax::application_windows(pid))
+                        .or_insert_with(|| ax::window_inventory(pid))
                         .as_ref()?
+                        .windows
                         .get(&id)?;
                     ax::tileable(fresh.0).then(|| ax::geometry(fresh.0))?
                 })?;
@@ -2979,7 +2985,7 @@ impl Manager {
         self.transitions.clear();
         self.verifications.clear();
     }
-    fn missed_placement_snapshot(&mut self, now: Instant) {
+    fn missed_placement_snapshot(&mut self) {
         // A failed WindowServer query is not an empty desktop. Keep its tree
         // and identities, but never replay unverified geometry after the gap.
         self.cancel_placements();
@@ -2987,7 +2993,8 @@ impl Manager {
         self.events.full = false;
         self.events.inventory = false;
         self.events.authority_missing = true;
-        self.last_scan = Some(now);
+        // The next valid snapshot must rescan AX even if no Quartz row changed.
+        self.last_scan = None;
     }
     pub fn cancel_drag(&mut self) {
         self.direct.clear();
@@ -3497,8 +3504,9 @@ impl Manager {
                     .or_else(|| {
                         app_windows
                             .entry(window.pid)
-                            .or_insert_with(|| ax::application_windows(window.pid))
+                            .or_insert_with(|| ax::window_inventory(window.pid))
                             .as_ref()?
+                            .windows
                             .get(&window.id)
                             .cloned()
                     });
@@ -5392,7 +5400,7 @@ impl Manager {
             self.events.inventory = false;
             self.events.full = false;
             if place_windows && !crate::desktop_mode::active() {
-                self.missed_placement_snapshot(Instant::now());
+                self.missed_placement_snapshot();
             }
             return;
         };
@@ -5854,6 +5862,7 @@ impl Manager {
         let grid = scenes::configured_grid(defaults);
         self.scene_layouts
             .retain(|_, saved| saved.configured == grid);
+        let mut placements_deferred = false;
         for (space, r) in active {
             let d = self.desktops.entry(space).or_default();
             let mut saved = self.scene_layouts.get_mut(&space);
@@ -5930,13 +5939,17 @@ impl Manager {
                 if crate::desktop_mode::active() {
                     return;
                 }
-                if !place_windows || !visible_ids.contains(&id) || uncertain.contains(&id) {
+                if !visible_ids.contains(&id) || uncertain.contains(&id) {
                     continue;
                 }
                 // WindowServer bounds can include the native Space slide offset.
                 // AX reports the app's frame, already read during membership scan.
                 let actual = actual_frames.get(&id).copied();
                 if !self.needs_placement(id, frame, actual, settling) {
+                    continue;
+                }
+                if !place_windows {
+                    placements_deferred = true;
                     continue;
                 }
                 self.constrained.remove(&id);
@@ -5959,14 +5972,20 @@ impl Manager {
                 self.applied.insert(id, frame);
             }
             for (id, frame) in hidden {
-                if !place_windows || self.floating.contains(&id) || uncertain.contains(&id) {
+                if self.floating.contains(&id) || uncertain.contains(&id) {
+                    continue;
+                }
+                if !place_windows {
+                    placements_deferred = true;
                     continue;
                 }
                 self.place_hidden_tab(id, frame);
             }
         }
         self.trim_overlays(strips_drawn, 0);
-        self.dirty = false;
+        // Opening the picker can consume the last native event while
+        // populating the preview. Closing it must still apply pending geometry.
+        self.dirty = placements_deferred;
     }
     /// `frame` is the AX geometry used for placement, never a compositor slide.
     fn observed_workspace(
@@ -10965,11 +10984,12 @@ mod tests {
         manager.transition_from(1, rect(10., 10., 400., 300.), area);
         manager.verifications.insert(2, Verification::new(area));
         let now = Instant::now();
-        manager.missed_placement_snapshot(now);
+        manager.last_scan = Some(now);
+        manager.missed_placement_snapshot();
         assert_eq!(manager.desktops[&key].order, [1, 2]);
         assert!(manager.applied.is_empty());
         assert_eq!(manager.next_wake(now, true), None);
-        assert_eq!(manager.last_scan, Some(now));
+        assert!(manager.last_scan.is_none());
     }
     #[test]
     fn geometry_drift_is_repaired_but_app_limits_do_not_loop() {
