@@ -1,3 +1,8 @@
+## Sin publicar — Confirmación única de escenas
+
+- En macOS arm64 con dos monitores físicos, `./scripts/check-scene-launch.sh` sobre el bundle universal verificó cancelación sin abrir apps, carga con una sola confirmación, dos ventanas de igual título en puestos distintos y reapertura de una cuarta ventana en el mismo PID. Una app no instalada dejó intacta la distribución. También pasaron minimización sin cierre, ventanas flotantes, pestañas, marcos exactos y atajo Carbon local.
+- `./scripts/check.sh`: 324 pruebas aprobadas, diez ignoradas, formato, Clippy y plist correctos. Se compiló el bundle arm64/x86_64; no se ejecutó en un Mac Intel.
+
 ## 0.10.6/build 114 — Ventanas minimizadas y alcance de escenas
 
 - Reproducido en macOS 27.2.1 arm64 con dos pantallas físicas: una ventana AppKit minimizada tenía `AXWindow`/`AXDialog` aunque no era modal. Una escena con su título guardado y dos ventanas visibles de la misma app volvía a ofrecer su recuperación tras corregir el recuento, pero AX seguía bloqueado por la comprobación de subrol. Después del cambio, el diagnóstico confirmó que volvía a estar visible con el mismo PID e ID.

@@ -63,8 +63,8 @@ La comprobación física del usuario validó las combinaciones; la simulación d
 ## Escenas de trabajo
 
 - Un atajo resuelve el UUID guardado, no la posición de la tarjeta. Un evento anterior a la edición o eliminación de una asignación no puede seleccionar otra escena.
-- Antes de recolocar, confirmar el plan y volver a validar las pantallas, el Space y las identidades AX. Conservar las coincidencias vivas mientras llegan las apps faltantes. No publicar un reparto provisional; una carga parcial requiere una decisión explícita.
-- Las preferencias no contienen IDs de ventana ni documentos. Una coincidencia ambigua por aplicación y título exige revisión. Confirmar la geometría nativa antes de sustituir el modelo; un error no equivale a una colocación correcta.
+- La carga automática pide una única confirmación del reparto guardado. Revalida pantallas, Space e identidades AX y conserva las coincidencias vivas mientras llegan las apps faltantes. Sin todos los puestos disponibles no cambia el reparto ni minimiza sobrantes.
+- Las preferencias no contienen IDs de ventana ni documentos. Las coincidencias de igual título se ordenan por pantalla y marco si no queda una identidad viva; no se sustituye un título distinto. Confirmar la geometría nativa antes de sustituir el modelo; un error no equivale a una colocación correcta.
 - AX y WindowServer pueden publicar el mismo traslado en instantes distintos. Tras una escritura confirmada por AX, verificar el compositor con un solo plazo breve para el lote; no introducir un reloj en reposo ni dar por hecho un marco solo porque se solicitó.
 - Apilar solo miembros de grupos guardados. Minimizar únicamente sobrantes autorizadas de pantallas participantes, verificando identidad, Space y el resultado AX. Nunca cerrar documentos; no retirar ventanas de otras pantallas.
 - Una ventana minimizada puede no publicar `AXStandardWindow` mientras está en el Dock. La recuperación exige una ventana AX real, minimización confirmada y pertenencia al escritorio visible; un título diferente no sustituye al original.

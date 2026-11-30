@@ -2634,23 +2634,16 @@ impl App {
                 target,
                 130,
             );
-            let open_missing = crate::i18n::tr("Abrir apps faltantes");
             label(
                 root,
-                rect(18., scene_top - 75., width - 90., 22.),
-                open_missing,
+                rect(18., scene_top - 75., width - 36., 22.),
+                &crate::tr_format!(
+                    "Guarda y recupera la disposición de tus ventanas.",
+                    "Save and restore your window arrangement."
+                ),
                 13.,
                 0.,
-                false,
-            );
-            toggle(
-                root,
-                width - 58.,
-                scene_top - 75.,
-                open_missing,
-                target,
-                137,
-                scenes::open_missing(defaults),
+                true,
             );
             card(root, rect(0., height - 326., width, 140.));
             label(
@@ -4788,16 +4781,6 @@ impl App {
                 57 => self.toggle_picker(),
                 49 => self.show_tile_grid(),
                 130..=136 | 138 | 139 => self.scene_action(tag),
-                137 => {
-                    let state: isize = msg_send![sender, state];
-                    crate::tile_manager::save(
-                        Retained::as_ptr(&self.defaults) as Obj,
-                        scenes::OPEN_MISSING,
-                        state,
-                    );
-                    self.scene_restore = None;
-                    self.kick_tiling();
-                }
                 50 => {
                     let state: isize = msg_send![sender, state];
                     crate::tile_manager::save(

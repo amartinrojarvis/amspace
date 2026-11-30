@@ -2,6 +2,17 @@
 #import <AppKit/AppKit.h>
 #import <unistd.h>
 
+@interface SceneFixtureDelegate : NSObject <NSApplicationDelegate>
+@property(copy) void (^reopen)(void);
+@end
+
+@implementation SceneFixtureDelegate
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    if (visible && self.reopen) self.reopen();
+    return NO;
+}
+@end
+
 int main(void) {
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
@@ -21,22 +32,29 @@ int main(void) {
                     encoding:NSUTF8StringEncoding error:NULL]) return 1;
         NSMutableArray<NSWindow *> *windows = [NSMutableArray array];
         NSRect area = screen.visibleFrame;
-        for (int i = 0; i < 3; i++) {
+        void (^createWindow)(NSUInteger) = ^(NSUInteger i) {
+            NSRect content = NSMakeRect(NSMinX(area) + 100 + 30 * i, NSMinY(area) + 100, 360, 250);
+            NSWindow *window = [[NSWindow alloc] initWithContentRect:content
+                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable |
+                          NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
+                backing:NSBackingStoreBuffered defer:NO];
+            window.releasedWhenClosed = NO;
+            window.tabbingMode = NSWindowTabbingModeDisallowed;
+            window.level = NSFloatingWindowLevel;
+            window.title = i < 2 ? @"AMSpace fixture pair" :
+                [NSString stringWithFormat:@"AMSpace fixture %lu", (unsigned long)i + 1];
+            [windows addObject:window];
+            [window orderFrontRegardless];
+            [window setFrame:[window frameRectForContentRect:content] display:YES];
+        };
+        __attribute__((objc_precise_lifetime)) SceneFixtureDelegate *delegate = [SceneFixtureDelegate new];
+        delegate.reopen = ^{
+            if (windows.count == 3) createWindow(3);
+        };
+        app.delegate = delegate;
+        for (NSUInteger i = 0; i < 3; i++) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)i * NSEC_PER_SEC),
-                           dispatch_get_main_queue(), ^{
-                NSRect content = NSMakeRect(NSMinX(area) + 100 + 30 * i, NSMinY(area) + 100, 360, 250);
-                NSWindow *window = [[NSWindow alloc] initWithContentRect:content
-                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable |
-                              NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
-                    backing:NSBackingStoreBuffered defer:NO];
-                window.releasedWhenClosed = NO;
-                window.tabbingMode = NSWindowTabbingModeDisallowed;
-                window.level = NSFloatingWindowLevel;
-                window.title = [NSString stringWithFormat:@"AMSpace fixture %d", i + 1];
-                [windows addObject:window];
-                [window orderFrontRegardless];
-                [window setFrame:[window frameRectForContentRect:content] display:YES];
-            });
+                           dispatch_get_main_queue(), ^{ createWindow(i); });
         }
         NSURL *directory = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent;
         NSURL *hideRequest = [directory URLByAppendingPathComponent:@"hide"];

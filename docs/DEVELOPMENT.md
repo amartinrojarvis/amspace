@@ -150,7 +150,7 @@ Compila antes de usarlos. Los flags se procesan antes del bloqueo de instancia n
 
 Con dos pantallas que muestran escritorios normales, `--check-work-scenes` crea cinco ventanas propias repartidas entre ambas. Guarda y relee la escena desde una suite aislada, comprueba que una ausencia en un monitor no roba la candidata del otro y verifica por AX y WindowServer monitor, Space, posición y tamaño al cargar. No navega a otro escritorio.
 
-`./scripts/check-scene-launch.sh [ruta/al/binario]` amplía el diagnóstico con apertura real. Registra una app de prueba única en `~/Applications` y la retira al terminar. Comprueba que cancelar o desactivar la opción no abra nada, reutiliza una ventana ya abierta y espera las tres ventanas escalonadas de la otra app antes de colocar el conjunto. También comprueba recuperar esa app oculta sin reemplazar su instancia. No requiere cerrar la app habitual.
+`./scripts/check-scene-launch.sh [ruta/al/binario]` amplía el diagnóstico con Launch Services. Registra una app desechable en `~/Applications` y la retira al terminar. Verifica que cancelar no abra nada, que la única confirmación espere tres ventanas escalonadas (dos del mismo título), y que se recuperen ventanas ocultas, minimizadas o reabiertas sin reemplazar la instancia. No requiere cerrar la app habitual.
 
 El diagnóstico de escenas también comprueba el aviso antes de minimizar, que el nuevo reparto no agrupe ventanas independientes, la recuperación desde el Dock sin cambiar el marco, una pantalla guardada vacía y el aislamiento de las pantallas no incluidas.
 

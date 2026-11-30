@@ -62,6 +62,7 @@ pub(crate) struct SceneCandidate {
     pub label: String,
     pub title: String,
     pub app_name: Option<String>,
+    pub frame: NSRect,
     pid: i32,
     source: Workspace,
     element: ax::Owned,
@@ -81,6 +82,7 @@ pub(crate) struct SceneRow {
     pub slot: usize,
     pub bundle: String,
     pub title: Option<String>,
+    pub frame: Option<NSRect>,
     pub available: bool,
     pub local_candidates: usize,
     pub candidates: Vec<Rc<SceneCandidate>>,
@@ -95,16 +97,6 @@ pub(crate) struct SceneReview {
 impl SceneReview {
     pub(crate) fn same_destinations(&self, other: &Self) -> bool {
         self.destinations == other.destinations
-    }
-
-    pub(crate) fn same_choice(&self, other: &Self, row: usize, id: u32) -> bool {
-        let previous = self.rows[row].candidates.iter().find(|c| c.id == id);
-        let current = other.rows[row].candidates.iter().find(|c| c.id == id);
-        previous.zip(current).is_some_and(|(a, b)| {
-            a.pid == b.pid
-                && a.source == b.source
-                && unsafe { ax::CFEqual(a.element.0, b.element.0) }
-        })
     }
 
     fn participating<'a>(
@@ -133,13 +125,6 @@ impl SceneReview {
 
     pub(crate) fn has_unavailable_destinations(&self) -> bool {
         self.destinations.contains(&None)
-    }
-
-    pub(crate) fn display_names(&self) -> impl Iterator<Item = &str> {
-        self.displays
-            .iter()
-            .zip(&self.destinations)
-            .filter_map(|(d, dest)| dest.is_some().then_some(d.name.as_str()))
     }
 
     fn extras<'a>(
@@ -651,6 +636,7 @@ impl Manager {
                 Rc::new(SceneCandidate {
                     app_name,
                     id: w.id,
+                    frame: w.frame,
                     pid: w.pid,
                     source: w.source,
                     element: w.element.clone(),
@@ -685,6 +671,11 @@ impl Manager {
                     slot: index + 1,
                     bundle: bundle.clone(),
                     title: display.geometry.as_ref().map(|g| g.titles[index].clone()),
+                    frame: display
+                        .geometry
+                        .as_ref()
+                        .zip(destination)
+                        .map(|(g, (_, area))| translated_frame(g.frames[index], g.area, area)),
                     available: destination.is_some(),
                     local_candidates,
                     candidates: choices,

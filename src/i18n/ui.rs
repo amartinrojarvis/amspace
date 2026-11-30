@@ -53,20 +53,8 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Revisar" => "Review",
         "Aplicar escena" => "Apply scene",
         "Cargar" => "Load",
-        "Abrir apps faltantes" => "Open missing apps",
-        "Faltan ventanas para la escena" => "Windows are missing from the scene",
-        "Cargar disponibles" => "Load available windows",
-        "Preparar apps y cargar" => "Prepare apps and load",
-        "Revisar ventanas" => "Review windows",
-        " — no instalada" => " — not installed",
         "Hay pantallas de la escena que no están disponibles." => {
             "Some of the scene’s displays are unavailable."
-        }
-        "En Revisar ventanas puedes elegir otras. Si una ventana está en otro escritorio, tráela al actual y vuelve a cargar." => {
-            "Choose alternatives in Review windows. If a window is on another desktop, bring it to the current one and load again."
-        }
-        "Preparar apps intenta abrirlas o mostrar sus ventanas. No se cambia de escritorio ni se trasladan ventanas ocultas en otro escritorio." => {
-            "Preparing apps tries to open them or show their windows. It does not switch desktops or move hidden windows from another desktop."
         }
         "La pantalla o el escritorio han cambiado. Vuelve a cargar la escena." => {
             "The display or desktop changed. Load the scene again."
