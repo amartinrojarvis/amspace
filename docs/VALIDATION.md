@@ -1,3 +1,11 @@
+## 0.10.11/build 119 — Carga de escenas con confirmación nativa
+
+- `./scripts/check.sh`: 325 pruebas aprobadas, diez ignoradas. Formato, Clippy y plist correctos. Bundle universal arm64/x86_64; ejecución gráfica en arm64. El commit `d7977aed96` pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46395800034).
+- `check-scene-launch.sh` pasó 21 escenarios con ventanas desechables en dos monitores físicos. Incluyó guardado y carga exactos tras un traslado, recuperación tras interrumpir un traslado ya ejecutado, reutilización y apertura escalonada, títulos duplicados, Dock sin cierre, flotantes y monitores no participantes, pestañas de dos aplicaciones y selección por teclado. La prueba detectó que una ventana minimizada puede dejar de tener ficha en WindowServer; se comprueba el mismo elemento AX y la ausencia del identificador en pantalla, no que Quartz siga enumerando la ventana.
+- La barrera de reentrada se probó con una señal de topología controlada. No se cambió de Space físicamente ni se aplicó «Principal», al no haber otra sesión de escritorio aislada. No se midió consumo de energía ni se sustituyó la app instalada.
+- Las cinco descargas anónimas de [v0.10.11](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.11) coincidieron con los artefactos locales. El DMG firmado se montó en solo lectura y conservó el binario universal exacto, el enlace a Aplicaciones, el fondo y la guía.
+- El ZIP de `updates` (`686bd023f1`) coincidió en bytes, tamaño y firma. El catálogo estable (`017036e8a1`) pasó Ed25519 y coincidió en la URL exacta con y sin compresión. Sparkle de AMSpace 0.10.10 detectó el build 119 en una consulta informativa.
+
 ## 0.10.10/build 118 — Escenas multipantalla y selector por teclado
 
 - Diagnóstico de solo lectura de «Principal»: Spark y Brave seguían en el mismo escritorio oculto de la pantalla principal, con marcos distintos de los guardados y sin ventanas AX disponibles en el escritorio visible. La pantalla secundaria conservaba otras aplicaciones visibles. El requisito global de dos marcos exactos impedía proponer el cambio aun con dos aplicaciones de la escena en el mismo escritorio.
