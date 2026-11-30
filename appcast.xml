@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.13</title><pubDate>Mon, 30 Nov 2026 10:39:10 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.13 — Escenas en los escritorios visibles.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.14</title><pubDate>Mon, 30 Nov 2026 11:10:57 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.14 — Escenas sin avisos del sistema.
 
-- Guarda las ventanas de los escritorios visibles de cada pantalla, incluidas la distribución y las pestañas de AMSpace.
-- Carga la escena en los escritorios visibles de las pantallas guardadas, sin volver al escritorio de origen ni traer ventanas de otros Spaces. Si cambia el contexto durante la carga, AMSpace la interrumpe.
+- Los avisos de permisos de macOS y otros paneles auxiliares no forman parte de una escena.
+- Corrige la carga de escenas en varios monitores cuando se había guardado uno de esos paneles por error. No hace falta volver a guardar las escenas existentes.
 
 English
 
-- Save the visible windows on each display, including the layout and AMSpace tab groups.
-- Restore the scene to the visible desktops on the saved displays, without switching back to the original desktop or pulling windows from other Spaces. AMSpace interrupts the restore if the desktop or display setup changes.
+- macOS permission alerts and other system panels are left out of work scenes.
+- Fixes multi-display scene restoration when a system panel was mistakenly captured. Existing scenes do not need to be saved again.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.13/AMSpace-universal.zip" length="3752542" type="application/octet-stream" sparkle:version="121" sparkle:shortVersionString="0.10.13" sparkle:edSignature="85AqN3ZxVgvnT0ljabpqqpZMxG0ZH2DoGgNKnnG98HyfSsKVd+YIkS87Su+oN8qiMMvO9FUAqZTl6WGba417Aw=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: 0Bs4BGiJadlWHU4d/cG40mc2qTHb/w7vuaOikwrpSiBsPBxL6D8CKB53tHUkmfsypSMrqvQgIPsOvjzHtT3MCg==
-length: 2062
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.14/AMSpace-universal.zip" length="3757734" type="application/octet-stream" sparkle:version="122" sparkle:shortVersionString="0.10.14" sparkle:edSignature="MM60S1Pz+jza4t0K6ddhnYvtgeKO7RPQbUwW9gYDda0EEUc4rrF3Befezd5NoWquHptzaUbBMNvfTipOwzchAQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: kutKpRUPOqPI15uEgMwe59Cw5Brg/CC+e28wEPCTo3SUK+veFceoNW+Iw1K+lmOp94QOkWR/P3ySEOTjBxbuCg==
+length: 1879
 -->

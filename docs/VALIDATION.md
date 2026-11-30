@@ -1,3 +1,10 @@
+## 0.10.14/build 122 — Escenas sin avisos del sistema
+
+- Una consulta de solo lectura confirmó que dos escenas habían capturado un aviso de permisos de macOS como flotante en el monitor secundario. No se aplicaron ni se reescribieron esas escenas.
+- `./scripts/check.sh`: 325 pruebas aprobadas y diez ignoradas. La regresión del modelo comprueba promoción de una pestaña real cuando el puesto activo de un grupo antiguo contenía un panel del sistema; se conservan las ventanas y sus marcos.
+- `check-scene-launch.sh` pasó 24 escenarios. En dos monitores físicos, una escena desechable con cinco ventanas y un puesto persistido para el aviso reprodujo el caso. La versión corregida asignó solo las cinco ventanas de trabajo y restauró exactamente pantalla, Space y marcos. El bundle es universal; no se probó Intel físico.
+- [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46406608343) aprobada sobre el commit del bundle.
+
 ## 0.10.13/build 121 — Escenas en los escritorios visibles
 
 - `./scripts/check.sh` en el commit de publicación: 324 pruebas aprobadas y diez ignoradas; formato, Clippy y plist correctos. Bundle universal arm64/x86_64; ejecución gráfica en Apple Silicon. [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46401737577) aprobada.
