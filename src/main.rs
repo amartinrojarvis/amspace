@@ -122,6 +122,15 @@ fn main() {
         }
     } else if std::env::args().any(|a| a == "--render-desktop-previews") {
         objc2::rc::autoreleasepool(|_| desktop_preview::render_diagnostics());
+    } else if std::env::args().any(|a| a == "--scene-fixture-display") {
+        objc2::rc::autoreleasepool(|_| {
+            if let Some((display, _)) = tile_manager::close_diagnostics::scene_fixture_desktops()
+                .into_iter()
+                .find(|&(display, _)| tile_manager::area(display).is_some())
+            {
+                println!("{display}");
+            }
+        });
     } else if std::env::args().any(|a| a == "--diagnose") {
         objc2::rc::autoreleasepool(|_| {
             println!("AMSpace {}", env!("CARGO_PKG_VERSION"));

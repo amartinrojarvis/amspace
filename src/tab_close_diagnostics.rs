@@ -98,6 +98,19 @@ extern "C-unwind" fn command(_: Obj, _: Sel, value: Obj) {
     });
 }
 
+pub(crate) fn scene_fixture_desktops() -> Vec<Workspace> {
+    let mut desktops = spaces::visible_desktops();
+    let configured = spaces::settings_desktops();
+    // Prefer a display where the same fixture can prove isolation between
+    // visible and hidden Spaces without navigating the user's desktop.
+    desktops.sort_by_key(|&(display, space)| {
+        !configured.iter().any(|desktop| {
+            desktop.display_id == Some(display) && desktop.id != space && desktop.uuid.is_some()
+        })
+    });
+    desktops
+}
+
 pub fn run_fixture() {
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(180));
@@ -124,17 +137,11 @@ pub fn run_fixture() {
         let delegate: Retained<AnyObject> = msg_send![builder.register(), new];
         // The primary monitor may be occupied by a fullscreen app. Put the
         // disposable windows on a monitor with an actual visible desktop.
-        let mut desktops = spaces::visible_desktops();
-        if scene {
-            let configured = spaces::settings_desktops();
-            desktops.sort_by_key(|&(display, space)| {
-                !configured.iter().any(|desktop| {
-                    desktop.display_id == Some(display)
-                        && desktop.id != space
-                        && desktop.uuid.is_some()
-                })
-            });
-        }
+        let desktops = if scene {
+            scene_fixture_desktops()
+        } else {
+            spaces::visible_desktops()
+        };
         let areas: Vec<_> = desktops
             .into_iter()
             .filter_map(|(display, _)| area(display))

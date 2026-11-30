@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 bin=${1:-dist/AMSpace.app/Contents/MacOS/amspace}
 [[ -x "$bin" ]] || { echo "No se encuentra el bundle compilado: $bin" >&2; exit 1; }
-display=$("$bin" --diagnose | awk '/^Visible desktops: \[\([0-9]+,/ {sub(/^[^(]*\(/, ""); sub(/,.*/, ""); print}')
+display=$("$bin" --scene-fixture-display)
 [[ "$display" =~ ^[0-9]+$ ]] || { echo 'No hay un escritorio normal visible.' >&2; exit 1; }
 # Launch Services may omit apps under TMPDIR even after explicit registration.
 mkdir -p "$HOME/Applications"
