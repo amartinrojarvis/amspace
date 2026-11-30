@@ -292,10 +292,10 @@ impl Manager {
                 .settle(id as u32, second, second, || Some(first));
             let model: NSRect = msg_send![&stroke, frame];
             let held = Trace::new(second, travel);
-            if model.origin.x != held.x
-                || model.origin.y != held.y
-                || model.size.width != held.width
-                || model.size.height != held.height
+            if (model.origin.x - held.x).abs() > 0.01
+                || (model.origin.y - held.y).abs() > 0.01
+                || (model.size.width - held.width).abs() > 0.01
+                || (model.size.height - held.height).abs() > 0.01
             {
                 return Err(
                     "La comprobación tardía no reencuadró el contorno en el destino.".into(),
