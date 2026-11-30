@@ -1,6 +1,11 @@
-## 0.10.10/build 118 — Escritorios por pantalla en escenas
+## 0.10.10/build 118 — Escenas multipantalla y selector por teclado
 
 - Diagnóstico de solo lectura de «Principal»: Spark y Brave seguían en el mismo escritorio oculto de la pantalla principal, con marcos distintos de los guardados y sin ventanas AX disponibles en el escritorio visible. La pantalla secundaria conservaba otras aplicaciones visibles. El requisito global de dos marcos exactos impedía proponer el cambio aun con dos aplicaciones de la escena en el mismo escritorio.
+- `./scripts/check.sh`: 325 pruebas aprobadas, diez ignoradas; formato, Clippy y plist correctos. Se compiló el bundle universal arm64/x86_64; la ejecución gráfica fue en arm64.
+- En dos pantallas físicas, `check-scene-launch.sh` guardó cinco ventanas con la identidad de sus escritorios y recuperó los marcos exactos tras mover una ventana de pantalla y redimensionarla. También comprobó ventanas flotantes, pestañas reordenadas, ventanas sobrantes minimizadas y cancelación sin escrituras. No se ejecutó un cambio físico secuencial de escritorio en ambas pantallas ni se aplicó la escena personal «Principal».
+- El selector AppKit se verificó visualmente con plantillas y escenas, y con la última página de una biblioteca de 72 plantillas. El diagnóstico entregó pulsaciones al panel: cambio de página, selección directa, tarjeta deshabilitada, repetición, Tab/Mayús-Tab y Escape. En el diagnóstico de escenas, `S` abrió la confirmación sin Intro y la escena se aplicó al confirmar.
+- El commit `0b6fe99d78` pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46387678175). Las cinco descargas anónimas de [v0.10.10](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.10) coincidieron con los artefactos locales. El DMG se montó en solo lectura y conservó el ejecutable universal exacto, el enlace a Aplicaciones, el fondo y la guía. El ZIP de `updates` (`f09eeaefaf`) coincidió en bytes y tamaño y pasó Ed25519.
+- El catálogo estable (`677117f7a5`) pasó Ed25519 y coincidió en la URL exacta con y sin compresión. Sparkle de AMSpace 0.10.9 detectó el build 118 en una consulta informativa. No se sustituyó la aplicación instalada.
 
 ## 0.10.9/build 117 — Carga desde otro escritorio
 
