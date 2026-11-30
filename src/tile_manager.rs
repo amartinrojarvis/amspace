@@ -3954,6 +3954,17 @@ impl Manager {
             }
             return;
         }
+        if self.liquid.enabled()
+            && let Some(w) = self.windows.get(&id)
+            && !self.inactive_tabs.contains(&id)
+            && !self
+                .desktops
+                .get(&w.space)
+                .is_some_and(|d| d.is_hidden_tab(id))
+            && let Some((_, area)) = self.active_areas.iter().find(|(key, _)| *key == w.space)
+        {
+            self.liquid.settle(id, to, *area, || Some(from));
+        }
         self.transitions.insert(
             id,
             Transition {
@@ -4060,12 +4071,6 @@ impl Manager {
                 {
                     if near(frame, verification.target) {
                         timing::confirmed(id);
-                        self.liquid.settle(id, frame, *area, || {
-                            self.observed_frames
-                                .get(&id)
-                                .filter(|o| o.pid == w.pid && o.space == w.space)
-                                .map(|o| o.frame)
-                        });
                     }
                     self.observed_frames.insert(
                         id,
@@ -4110,19 +4115,6 @@ impl Manager {
                     self.verifications.remove(&id);
                     self.constrained.remove(&id);
                     if let Some((_, area)) = active.iter().find(|(key, _)| *key == w.space) {
-                        if !self.inactive_tabs.contains(&id)
-                            && !self
-                                .desktops
-                                .get(&w.space)
-                                .is_some_and(|d| d.is_hidden_tab(id))
-                        {
-                            self.liquid.settle(id, actual, *area, || {
-                                self.observed_frames
-                                    .get(&id)
-                                    .filter(|o| o.pid == w.pid && o.space == w.space)
-                                    .map(|o| o.frame)
-                            });
-                        }
                         self.observed_frames.insert(
                             id,
                             ObservedFrame {

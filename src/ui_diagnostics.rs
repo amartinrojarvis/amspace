@@ -1545,7 +1545,7 @@ pub(crate) fn check_tab_pan(
     }
 }
 
-pub(super) fn capture_window(panel: &AnyObject, path: &str) -> Result<(), String> {
+pub(crate) fn capture_window(panel: &AnyObject, path: &str) -> Result<(), String> {
     let number: isize = unsafe { msg_send![panel, windowNumber] };
     std::fs::create_dir_all(".cache").map_err(|error| error.to_string())?;
     // Native controls can be compositor-backed and absent from cacheDisplay.
