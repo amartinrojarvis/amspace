@@ -82,6 +82,7 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "En curso" => "In progress",
         "Información" => "Information",
         "No se pudo completar" => "Could not complete",
+        "Cerrar aviso" => "Dismiss notification",
         _ => return None,
     })
 }

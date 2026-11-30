@@ -1,3 +1,8 @@
+## Avisos interactivos — posterior a 0.10.11
+
+- `--check-notice` pasó en español e inglés: cuatro tipos de aviso en claro y oscuro, cierre con la × de AppKit o arrastre hacia arriba, vuelta a la posición original ante un gesto insuficiente y descarte de un gesto anterior al reemplazar el aviso. El panel no cambió la ventana clave ni la principal. Se revisaron las capturas de los paneles.
+- El diagnóstico envió `NSEvent` locales; no movió el puntero físico ni probó VoiceOver. Los gestos no añaden temporizadores, sondeo ni monitores globales.
+
 ## 0.10.11/build 119 — Carga de escenas con confirmación nativa
 
 - `./scripts/check.sh`: 325 pruebas aprobadas, diez ignoradas. Formato, Clippy y plist correctos. Bundle universal arm64/x86_64; ejecución gráfica en arm64. El commit `d7977aed96` pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46395800034).

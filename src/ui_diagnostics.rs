@@ -1597,7 +1597,7 @@ unsafe fn check_full_picker(defaults: Obj) -> Result<(), String> {
 }
 
 /// Native visual inspection of the redesigned notice plate: one isolated
-/// instance, four classifications, four own-window captures, no focus change.
+/// instance, four classifications, own-window captures and local mouse events.
 pub(crate) fn check_notice() -> Result<(), String> {
     if APP.with(|cell| cell.borrow().is_some()) {
         return Err("La inspección de avisos requiere una instancia aislada.".into());
@@ -1664,7 +1664,14 @@ pub(crate) fn check_notice() -> Result<(), String> {
                         state.style
                     ));
                 }
-                if !state.visible || !state.ignores_mouse || state.key {
+                let (panel, close) = APP.with(|cell| {
+                    let borrowed = cell.borrow();
+                    let notice = borrowed.as_ref().unwrap().notice.as_ref().unwrap();
+                    (notice.window().clone(), notice.close_button())
+                });
+                let can_key: bool = msg_send![&panel, canBecomeKeyWindow];
+                let can_main: bool = msg_send![&panel, canBecomeMainWindow];
+                if !state.visible || state.ignores_mouse || state.key || can_key || can_main {
                     return Err(format!(
                         "Aviso {index}: visible={} ignores_mouse={} key={}.",
                         state.visible, state.ignores_mouse, state.key
@@ -1679,16 +1686,10 @@ pub(crate) fn check_notice() -> Result<(), String> {
                         state.has_image, state.message
                     ));
                 }
-                let panel = APP.with(|cell| {
-                    cell.borrow()
-                        .as_ref()
-                        .unwrap()
-                        .notice
-                        .as_ref()
-                        .unwrap()
-                        .window()
-                        .clone()
-                });
+                let close_name: Retained<NSString> = msg_send![close, accessibilityLabel];
+                if close_name.to_string() != crate::i18n::tr("Cerrar aviso") {
+                    return Err("El botón no anuncia el cierre en el idioma activo.".into());
+                }
                 let panel_id = Retained::as_ptr(&panel);
                 if *first_panel.get_or_insert(panel_id) != panel_id {
                     return Err("Un cambio de aviso reconstruyó el panel.".into());
@@ -1744,8 +1745,93 @@ pub(crate) fn check_notice() -> Result<(), String> {
             if visible() {
                 return Err("El aviso no se ocultó después de reentrada.".into());
             }
+            let show = || {
+                APP.with(|cell| {
+                    cell.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .show_notice("Aviso de prueba", crate::discovery::NoticeKind::Info);
+                });
+            };
+            show();
+            let (panel, close) = APP.with(|cell| {
+                let borrowed = cell.borrow();
+                let notice = borrowed.as_ref().unwrap().notice.as_ref().unwrap();
+                (notice.window().clone(), notice.close_button())
+            });
+            let old_key: Obj = msg_send![application, keyWindow];
+            let old_main: Obj = msg_send![application, mainWindow];
+            let base: NSRect = msg_send![&panel, frame];
+            let press = NSPoint::new(base.origin.x + 100., base.origin.y + 24.);
+            let mouse = |kind: usize, point: NSPoint| -> Result<Retained<AnyObject>, String> {
+                let local: NSPoint = msg_send![&panel, convertPointFromScreen:point];
+                let number: isize = msg_send![&panel, windowNumber];
+                let process: Obj = msg_send![class!(NSProcessInfo), processInfo];
+                let uptime: f64 = msg_send![process, systemUptime];
+                let event: Option<Retained<AnyObject>> = msg_send![class!(NSEvent),
+                    mouseEventWithType:kind, location:local, modifierFlags:0usize,
+                    timestamp:uptime, windowNumber:number, context:ptr::null::<AnyObject>(),
+                    eventNumber:0isize, clickCount:1isize, pressure:if kind == 2 { 0f32 } else { 1f32 }];
+                event.ok_or_else(|| "No se pudo crear el evento local del aviso.".into())
+            };
+            let send = |kind, point| -> Result<(), String> {
+                let event = mouse(kind, point)?;
+                let _: () = msg_send![application, sendEvent:&*event];
+                Ok(())
+            };
+            for (dx, dy) in [(0., 0.), (0., 20.), (96., 20.), (0., -70.)] {
+                let end = NSPoint::new(press.x + dx, press.y + dy);
+                send(1, press)?;
+                send(6, end)?;
+                let moved: NSRect = msg_send![&panel, frame];
+                let alpha: f64 = msg_send![&panel, alphaValue];
+                if dy == 20. && dx == 0. && (moved.origin.y <= base.origin.y || alpha >= 1.) {
+                    return Err("El aviso no acompañó al puntero durante el arrastre.".into());
+                }
+                send(2, end)?;
+                let current: NSRect = msg_send![&panel, frame];
+                let alpha: f64 = msg_send![&panel, alphaValue];
+                if !visible() || current != base || alpha != 1. {
+                    return Err(
+                        "Un gesto corto, lateral o hacia abajo descartó o desplazó el aviso."
+                            .into(),
+                    );
+                }
+            }
+            let up = NSPoint::new(press.x, press.y + 68.);
+            send(1, press)?;
+            send(6, up)?;
+            show();
+            send(2, up)?;
+            let replacement: NSRect = msg_send![&panel, frame];
+            if !visible() || replacement != base {
+                return Err("Un gesto anterior afectó al aviso que lo reemplazó.".into());
+            }
+            send(1, press)?;
+            send(6, up)?;
+            send(2, up)?;
+            if visible() {
+                return Err("El arrastre hacia arriba no ocultó el aviso.".into());
+            }
+            show();
+            let close_frame: NSRect = msg_send![close, frame];
+            let center = NSPoint::new(
+                base.origin.x + close_frame.origin.x + close_frame.size.width / 2.,
+                base.origin.y + close_frame.origin.y + close_frame.size.height / 2.,
+            );
+            // NSButton tracks its release inside AppKit's event loop.
+            for kind in [1, 2] {
+                let event = mouse(kind, center)?;
+                let _: () = msg_send![application, postEvent:&*event, atStart:false];
+            }
+            pump(0.12);
+            let key: Obj = msg_send![application, keyWindow];
+            let main: Obj = msg_send![application, mainWindow];
+            if visible() || key != old_key || main != old_main {
+                return Err("El botón no ocultó el aviso o el panel cambió el foco.".into());
+            }
             println!(
-                "PASS: four native notices in light/dark, wrapping, one reusable nonactivating mouse-transparent panel, burst replacement and expiration across reentry."
+                "PASS: four notices in light/dark, wrapping, reusable nonactivating panel, local close click, upward drag, cancellation, in-flight replacement and expiration across reentry."
             );
             Ok(())
         })();

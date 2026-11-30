@@ -1,6 +1,14 @@
 use crate::native::*;
-use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+use objc2::{
+    class,
+    declare::ClassBuilder,
+    msg_send,
+    rc::{Allocated, Retained},
+    runtime::{AnyClass, AnyObject, Bool, Sel},
+    sel,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use std::sync::LazyLock;
 
 pub struct Guide {
     window: Retained<AnyObject>,
@@ -385,6 +393,148 @@ const NOTICE_ICON_SIZE: f64 = 22.;
 const NOTICE_TEXT_X: f64 = NOTICE_PADDING + NOTICE_ICON_SIZE + 12.;
 const NOTICE_TITLE_HEIGHT: f64 = 18.;
 const NOTICE_LINE_GAP: f64 = 3.;
+const NOTICE_CLOSE_SIZE: f64 = 26.;
+const NOTICE_DRAG_THRESHOLD: f64 = 48.;
+const NOTICE_DRAG_LIMIT: f64 = 88.;
+
+fn close_frame(size: NSSize) -> NSRect {
+    rect(
+        size.width - NOTICE_PADDING - NOTICE_CLOSE_SIZE,
+        size.height - NOTICE_PADDING - NOTICE_CLOSE_SIZE + 2.,
+        NOTICE_CLOSE_SIZE,
+        NOTICE_CLOSE_SIZE,
+    )
+}
+
+fn notice_panel_class() -> &'static AnyClass {
+    static CLASS: LazyLock<&'static AnyClass> = LazyLock::new(|| unsafe {
+        let mut builder = ClassBuilder::new(c"AMSpaceNoticePanel", class!(NSPanel)).unwrap();
+        builder.add_ivar::<NSPoint>(c"pressAt");
+        builder.add_ivar::<NSPoint>(c"noticeOrigin");
+        builder.add_ivar::<u8>(c"pressState");
+        builder.add_method(
+            sel!(canBecomeKeyWindow),
+            cannot_focus as extern "C-unwind" fn(Obj, Sel) -> Bool,
+        );
+        builder.add_method(
+            sel!(canBecomeMainWindow),
+            cannot_focus as extern "C-unwind" fn(Obj, Sel) -> Bool,
+        );
+        builder.add_method(
+            sel!(sendEvent:),
+            notice_event as extern "C-unwind" fn(Obj, Sel, Obj),
+        );
+        builder.add_method(
+            sel!(dismissNotice:),
+            close_notice as extern "C-unwind" fn(Obj, Sel, Obj),
+        );
+        builder.register()
+    });
+    *CLASS
+}
+
+fn notice_button_class() -> &'static AnyClass {
+    static CLASS: LazyLock<&'static AnyClass> = LazyLock::new(|| unsafe {
+        let mut builder = ClassBuilder::new(c"AMSpaceNoticeClose", class!(NSButton)).unwrap();
+        builder.add_method(
+            sel!(acceptsFirstMouse:),
+            accepts_first_mouse as extern "C-unwind" fn(Obj, Sel, Obj) -> Bool,
+        );
+        builder.register()
+    });
+    *CLASS
+}
+
+extern "C-unwind" fn cannot_focus(_: Obj, _: Sel) -> Bool {
+    Bool::NO
+}
+
+extern "C-unwind" fn accepts_first_mouse(_: Obj, _: Sel, _: Obj) -> Bool {
+    Bool::YES
+}
+
+unsafe fn notice_ivar<T: objc2::Encode>(panel: Obj, name: &std::ffi::CStr) -> *mut T {
+    unsafe {
+        (*panel)
+            .class()
+            .instance_variable(name)
+            .unwrap()
+            .load_ptr(&*panel)
+    }
+}
+
+unsafe fn reset_notice_press(panel: Obj) {
+    unsafe {
+        let state = notice_ivar::<u8>(panel, c"pressState");
+        if state.replace(0) != 0 {
+            let origin = notice_ivar::<NSPoint>(panel, c"noticeOrigin").read();
+            let _: () = msg_send![panel, setFrameOrigin:origin];
+            let _: () = msg_send![panel, setAlphaValue:1.0f64];
+        }
+    }
+}
+
+extern "C-unwind" fn close_notice(panel: Obj, _: Sel, _: Obj) {
+    unsafe {
+        let _: () = msg_send![panel, orderOut:std::ptr::null::<AnyObject>()];
+        reset_notice_press(panel);
+    }
+}
+
+extern "C-unwind" fn notice_event(panel: Obj, _: Sel, event: Obj) {
+    unsafe {
+        let kind: usize = msg_send![event, type];
+        let state = notice_ivar::<u8>(panel, c"pressState");
+        let pressed = state.read();
+        if kind == 1 || (matches!(kind, 2 | 6) && pressed != 0) {
+            let frame: NSRect = msg_send![panel, frame];
+            let local: NSPoint = msg_send![event, locationInWindow];
+            // Convert against the current position, not the pre-drag window:
+            // the panel itself follows the pointer in screen coordinates.
+            let screen: NSPoint = msg_send![panel, convertPointToScreen:local];
+            if kind == 1 {
+                reset_notice_press(panel);
+                let button = close_frame(frame.size);
+                let at_close = (button.origin.x..button.origin.x + button.size.width)
+                    .contains(&local.x)
+                    && (button.origin.y..button.origin.y + button.size.height).contains(&local.y);
+                if !at_close {
+                    notice_ivar::<NSPoint>(panel, c"pressAt").write(screen);
+                    notice_ivar::<NSPoint>(panel, c"noticeOrigin").write(frame.origin);
+                    state.write(1);
+                    return;
+                }
+            } else {
+                let start = notice_ivar::<NSPoint>(panel, c"pressAt").read();
+                let dy = screen.y - start.y;
+                let dx = screen.x - start.x;
+                let upward = dy > dx.abs() * 0.65;
+                if kind == 2 {
+                    if upward && dy >= NOTICE_DRAG_THRESHOLD {
+                        close_notice(panel, sel!(dismissNotice:), std::ptr::null_mut());
+                    } else {
+                        reset_notice_press(panel);
+                    }
+                } else {
+                    let base = notice_ivar::<NSPoint>(panel, c"noticeOrigin").read();
+                    let distance = if upward && dy >= 4. {
+                        dy.min(NOTICE_DRAG_LIMIT)
+                    } else {
+                        0.
+                    };
+                    let next = NSPoint::new(base.x, base.y + distance);
+                    if next != frame.origin {
+                        let _: () = msg_send![panel, setFrameOrigin:next];
+                        let alpha = 1. - 0.6 * distance / NOTICE_DRAG_LIMIT;
+                        let _: () = msg_send![panel, setAlphaValue:alpha];
+                    }
+                }
+                return;
+            }
+        }
+        let _: () = msg_send![super(panel, class!(NSPanel)), sendEvent:event];
+    }
+}
 
 unsafe fn notice_screen() -> Obj {
     unsafe {
@@ -406,12 +556,13 @@ unsafe fn notice_screen() -> Obj {
     }
 }
 
-/// A reusable AppKit popover surface. It never becomes key or receives clicks.
+/// A reusable AppKit popover with its own pointer gestures. Never becomes key.
 pub struct Notice {
     window: Retained<AnyObject>,
     icon: Obj,
     title: Obj,
     label: Obj,
+    close: Obj,
     kind: Option<NoticeKind>,
 }
 
@@ -422,12 +573,14 @@ impl Notice {
 
     pub fn new() -> Self {
         unsafe {
-            let window = crate::ui::window(rect(0., 0., NOTICE_WIDTH, 74.), 128);
+            let window: Allocated<AnyObject> = msg_send![notice_panel_class(), alloc];
+            let window: Retained<AnyObject> = msg_send![window, initWithContentRect:rect(0., 0., NOTICE_WIDTH, 74.), styleMask:128usize, backing:2usize, defer:false];
+            let _: () = msg_send![&window, setReleasedWhenClosed:false];
             let clear: Obj = msg_send![class!(NSColor), clearColor];
             let _: () = msg_send![&window, setBackgroundColor:clear];
             let _: () = msg_send![&window, setOpaque:false];
             let _: () = msg_send![&window, setHasShadow:true];
-            let _: () = msg_send![&window, setIgnoresMouseEvents:true];
+            let _: () = msg_send![&window, setIgnoresMouseEvents:false];
             let _: () = msg_send![&window, setLevel:3isize];
             let _: () = msg_send![&window, setHidesOnDeactivate:false];
             let _: () = msg_send![&window, setCollectionBehavior:1usize | 64 | 256];
@@ -451,11 +604,30 @@ impl Notice {
             let _: () = msg_send![label, setSelectable:false];
             let ink: Obj = msg_send![class!(NSColor), labelColor];
             let _: () = msg_send![label, setTextColor:ink];
+            let close = alloc_view(notice_button_class(), NSRect::ZERO);
+            let name = NSString::from_str(crate::i18n::tr("Cerrar aviso"));
+            let image: Retained<AnyObject> = msg_send![class!(NSImage), imageWithSystemSymbolName:objc2_foundation::ns_string!("xmark"), accessibilityDescription:&*name];
+            let config: Retained<AnyObject> = msg_send![class!(NSImageSymbolConfiguration), configurationWithPointSize:10f64, weight:0.3f64];
+            let image: Retained<AnyObject> =
+                msg_send![&image, imageWithSymbolConfiguration:&*config];
+            let tint: Obj = msg_send![class!(NSColor), secondaryLabelColor];
+            let _: () = msg_send![&close, setBezelStyle:7isize]; // Circular.
+            let _: () = msg_send![&close, setShowsBorderOnlyWhileMouseInside:true];
+            let _: () = msg_send![&close, setRefusesFirstResponder:true];
+            let _: () = msg_send![&close, setImage:&*image];
+            let _: () = msg_send![&close, setImagePosition:1usize];
+            let _: () = msg_send![&close, setContentTintColor:tint];
+            let _: () = msg_send![&close, setAccessibilityLabel:&*name];
+            let _: () = msg_send![&close, setToolTip:&*name];
+            let _: () = msg_send![&close, setTarget:&*window];
+            let _: () = msg_send![&close, setAction:sel!(dismissNotice:)];
+            let _: () = msg_send![root, addSubview:&*close];
             Self {
                 window,
                 icon: Retained::as_ptr(&icon) as Obj,
                 title,
                 label,
+                close: Retained::as_ptr(&close) as Obj,
                 kind: None,
             }
         }
@@ -463,6 +635,7 @@ impl Notice {
 
     pub fn show(&mut self, message: &str, kind: NoticeKind) {
         unsafe {
+            reset_notice_press(Retained::as_ptr(&self.window) as Obj);
             let screen = notice_screen();
             if screen.is_null() {
                 self.hide();
@@ -509,8 +682,9 @@ impl Notice {
             }
             if first || frame.size != previous.size {
                 let _: () = msg_send![self.label, setFrame:rect(NOTICE_TEXT_X, NOTICE_PADDING, text_width, body)];
-                let _: () = msg_send![self.title, setFrame:rect(NOTICE_TEXT_X, NOTICE_PADDING + body + NOTICE_LINE_GAP, text_width, NOTICE_TITLE_HEIGHT)];
+                let _: () = msg_send![self.title, setFrame:rect(NOTICE_TEXT_X, NOTICE_PADDING + body + NOTICE_LINE_GAP, text_width - NOTICE_CLOSE_SIZE - 6., NOTICE_TITLE_HEIGHT)];
                 let _: () = msg_send![self.icon, setFrame:rect(NOTICE_PADDING, height - NOTICE_PADDING - NOTICE_ICON_SIZE, NOTICE_ICON_SIZE, NOTICE_ICON_SIZE)];
+                let _: () = msg_send![self.close, setFrame:close_frame(frame.size)];
                 let _: () = msg_send![&self.window, invalidateShadow];
             }
             let _: () = msg_send![&self.window, orderFrontRegardless];
@@ -518,9 +692,15 @@ impl Notice {
     }
 
     pub fn hide(&self) {
-        unsafe {
-            let _: () = msg_send![&self.window, orderOut:std::ptr::null::<AnyObject>()];
-        }
+        close_notice(
+            Retained::as_ptr(&self.window) as Obj,
+            sel!(dismissNotice:),
+            std::ptr::null_mut(),
+        );
+    }
+
+    pub(crate) fn close_button(&self) -> Obj {
+        self.close
     }
 
     /// Observed facets for the native inspection mode.
