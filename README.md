@@ -265,11 +265,11 @@ En **Mosaico → Rejilla y distribución…** puedes activar el ajuste a una rej
 
 Para guardar una escena, abre **Ajustes → Mosaico → Gestionar escenas…**, escribe un nombre y pulsa **Guardar escena actual** (o **Intro**). Guarda por monitor la posición y el tamaño reales de las ventanas visibles compatibles, incluidas las flotantes de pantallas donde no esté activo el mosaico. También guarda la rejilla, el orden de las pestañas de cada grupo de AMSpace y cuál queda al frente.
 
-Para cargar una escena, pulsa la letra de su tarjeta o haz clic en el selector; también puedes seleccionar **Cargar** en **Gestionar escenas…** o asignarle un atajo global desde **Atajo de escena…**. Siempre se pide confirmación antes de cambiar el escritorio o la distribución.
+Para cargar una escena, pulsa la letra de su tarjeta o haz clic en el selector; también puedes seleccionar **Cargar** en **Gestionar escenas…** o asignarle un atajo global desde **Atajo de escena…**. Siempre se pide confirmación antes de cambiar la distribución.
 
 Al confirmar, AMSpace reutiliza ventanas de la misma aplicación aunque el título o el contenido hayan cambiado. Prioriza la ventana original, luego el título, la pantalla y el marco guardados. Recupera las minimizadas u ocultas y, si faltan varias, solicita nuevas ventanas a la misma instancia cuando la app lo permite. Solo minimiza las sobrantes de las pantallas incluidas, sin cerrar documentos ni agrupar ventanas independientes.
 
-Si faltan ventanas en el escritorio actual y al menos dos puestos guardados coinciden por aplicación y marco en un único escritorio oculto, la confirmación indica a cuál se cambiará. AMSpace espera a que macOS confirme el cambio y revisa de nuevo las ventanas allí; no arrastra ventanas desde un Space oculto. Si no puede identificar el escritorio sin ambigüedad, puedes cambiar manualmente al original y cargar la escena.
+La escena se aplica al escritorio normal que esté visible en cada monitor guardado, aunque sea distinto del escritorio donde se creó. No cambia de Space ni trae ventanas de escritorios ocultos. Si cambias de escritorio o desconectas una pantalla durante la preparación, tendrás que volver a cargarla.
 
 Si falta una pantalla o una app no ofrece suficientes ventanas, AMSpace avisa sin aplicar un reparto parcial. Las apps preparadas pueden quedar abiertas. La biblioteca conserva **Revisar** para una asignación manual deliberada. Se guarda el orden y la pestaña activa de los apilamientos de **AMSpace**, no las pestañas internas de las apps, documentos o contenido de las ventanas. Guarda de nuevo las escenas antiguas para registrar marcos exactos, flotantes y grupos.
 

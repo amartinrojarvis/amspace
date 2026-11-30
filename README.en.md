@@ -254,11 +254,11 @@ In **Mosaic → Grid and layout…** you can enable snapping to a virtual grid. 
 
 **Save layout** keeps the layout, proportions, structure and grid per desktop. **Restore layout** uses logical positions and requires the same number of windows; it does not distinguish applications.
 
-In **Settings → Tiling → Manage scenes…**, name the visible arrangement and click **Save current scene**, or press Return. Click a scene’s card in the layout picker to load it. **View all…** opens the library, where **Load** reapplies the selected scene and **Review** allows manual window assignment. A complete scene loads immediately; otherwise choose to review, cancel or load what's available. Loading what's available contracts empty slots and does not redirect windows from disconnected displays.
+In **Settings → Tiling → Manage scenes…**, name the arrangement and click **Save current scene**, or press Return. AMSpace saves the real size and position of compatible windows on each visible desktop, including floating windows, along with the layout and the order and active tab of each AMSpace group.
 
-**Settings → Tiling → Open missing apps** is on by default and enables **Prepare apps and load**. It tries to open closed apps, unhide running apps or restore minimized windows on the current desktop. It waits up to ten seconds for compatible windows. If the scene is still incomplete, it offers alternatives before applying anything. It does not reopen specific documents or automatically move windows from another desktop.
+Choose a scene from the layout picker, click **Load** in the library, or assign a global shortcut. AMSpace asks before applying the arrangement to the desktop currently visible on each saved display. It does not go back to the original desktop or pull windows from hidden Spaces. If you switch desktops or disconnect a display during preparation, load the scene again.
 
-The review lists tiled windows on visible desktops. Tab groups keep their members on the same display. If a destination has extra windows, none are evicted: float the extras and click **Review**. An application can refuse a size or a move; AMSpace checks the resulting geometry before reporting success.
+AMSpace reuses compatible windows, opens missing apps and requests new windows when those apps support it. It minimizes extra windows only on participating desktops without closing documents. If a saved display or window is unavailable, automatic loading does not apply a partial layout; use **Review** to assign windows manually. App-internal tabs and document contents are not captured.
 
 Repositioning the windows of a snapped grid keeps their slots and proportions; it swaps or reorders which window occupies each slot. Resizing from an outer corner adjusts the opposite internal division keeping the screen limit, including the case of one left window and two stacked on the right.
 

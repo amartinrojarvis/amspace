@@ -1098,10 +1098,7 @@ impl App {
                 self.hover_resume = Instant::now() + Duration::from_millis(400);
                 self.refresh_spaces();
                 self.update_window();
-                let handled = self.scene_switch_finished(result.as_ref().err().copied());
-                if let Err(error) = result
-                    && !handled
-                {
+                if let Err(error) = result {
                     if std::env::var_os("AMSPACE_TRACE_SPACES").is_some() {
                         eprintln!("spaces: {error}");
                     }

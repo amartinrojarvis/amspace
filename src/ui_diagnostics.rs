@@ -518,7 +518,11 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
                 })
                 .map(|desktop| desktop.id)
                 .ok_or("Se necesita un segundo escritorio en el monitor del puntero.")?;
-            if !crate::window_move::park_owned_settings_fixture(id, destination) {
+            if !crate::window_move::park_diagnostic_fixture(
+                std::process::id() as i32,
+                id,
+                destination,
+            ) {
                 return Err("No se pudo enviar el panel desechable al escritorio oculto.".into());
             }
             let await_space = |expected| -> Result<(), String> {

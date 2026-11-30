@@ -124,7 +124,18 @@ pub fn run_fixture() {
         let delegate: Retained<AnyObject> = msg_send![builder.register(), new];
         // The primary monitor may be occupied by a fullscreen app. Put the
         // disposable windows on a monitor with an actual visible desktop.
-        let areas: Vec<_> = spaces::visible_desktops()
+        let mut desktops = spaces::visible_desktops();
+        if scene {
+            let configured = spaces::settings_desktops();
+            desktops.sort_by_key(|&(display, space)| {
+                !configured.iter().any(|desktop| {
+                    desktop.display_id == Some(display)
+                        && desktop.id != space
+                        && desktop.uuid.is_some()
+                })
+            });
+        }
+        let areas: Vec<_> = desktops
             .into_iter()
             .filter_map(|(display, _)| area(display))
             .collect();

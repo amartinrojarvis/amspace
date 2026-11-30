@@ -1,12 +1,12 @@
-AMSpace 0.10.12 — Ajustes en el escritorio actual.
+AMSpace 0.10.13 — Escenas en los escritorios visibles.
 
-- Al hacer clic derecho en la barra de menús, Ajustes se abre en la pantalla y el escritorio que estás usando, aunque se hubiese quedado abierto en otro escritorio.
-- Puedes cerrar los avisos con la × o arrastrándolos hacia arriba. Un gesto corto o lateral los deja en su sitio, y el aviso no roba el foco.
+- Guarda las ventanas de los escritorios visibles de cada pantalla, incluidas la distribución y las pestañas de AMSpace.
+- Carga la escena en los escritorios visibles de las pantallas guardadas, sin volver al escritorio de origen ni traer ventanas de otros Spaces. Si cambia el contexto durante la carga, AMSpace la interrumpe.
 
 English
 
-- Right-clicking the menu bar item opens Settings on your current screen and desktop, even if the panel was left open on another desktop.
-- Dismiss notifications with the × or by dragging them up. Short or sideways drags leave them in place, and notifications don't take keyboard focus.
+- Save the visible windows on each display, including the layout and AMSpace tab groups.
+- Restore the scene to the visible desktops on the saved displays, without switching back to the original desktop or pulling windows from other Spaces. AMSpace interrupts the restore if the desktop or display setup changes.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

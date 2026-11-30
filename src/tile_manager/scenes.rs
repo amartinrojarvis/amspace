@@ -43,7 +43,7 @@ impl SceneDisplay {
 
 /// A live match for one ordinal slot; never written to preferences.
 pub(crate) struct SceneWindow {
-    id: u32,
+    pub(crate) id: u32,
     pid: i32,
     element: ax::Owned,
 }
@@ -96,25 +96,17 @@ pub(crate) struct SceneReview {
     displays: Vec<SceneDisplay>,
     destinations: Vec<Option<(Workspace, NSRect)>>,
     inventory: Vec<InventoryWindow>,
+    context: SceneContext,
+    areas: Vec<(Workspace, NSRect)>,
 }
 
 impl SceneReview {
-    pub(crate) fn desktop_slots(
-        &self,
-    ) -> impl Iterator<Item = (Workspace, Option<&str>, &[SceneRow])> {
-        let mut offset = 0;
-        self.displays
-            .iter()
-            .zip(&self.destinations)
-            .filter_map(move |(display, destination)| {
-                let rows = &self.rows[offset..offset + display.bundles.len()];
-                offset += rows.len();
-                destination.map(|(key, _)| (key, display.desktop_uuid.as_deref(), rows))
-            })
+    pub(crate) fn same_destinations(&self, other: &Self) -> bool {
+        self.context == other.context && self.destinations == other.destinations
     }
 
-    pub(crate) fn same_destinations(&self, other: &Self) -> bool {
-        self.destinations == other.destinations
+    pub(crate) fn context(&self) -> &SceneContext {
+        &self.context
     }
 
     fn participating<'a>(
@@ -176,14 +168,45 @@ impl SceneReview {
         })
     }
 }
+
+#[derive(PartialEq)]
+pub(crate) struct SceneContext {
+    screens: Vec<crate::native::ScreenGeometry>,
+    desktops: Vec<Workspace>,
+}
+
+impl SceneContext {
+    pub(crate) fn read() -> Result<Self, String> {
+        let desktops = spaces::desktop_inventory()
+            .filter(|inventory| inventory.complete && !inventory.normal.is_empty())
+            .ok_or_else(stale)?
+            .normal;
+        Ok(Self {
+            desktops,
+            screens: crate::native::screen_configuration(),
+        })
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        !crate::ui::geometry_barrier_pending() && self.matches_native()
+    }
+
+    fn matches_native(&self) -> bool {
+        Self::read().is_ok_and(|context| context == *self)
+    }
+
+    pub(crate) fn contains_space(&self, space: u64) -> bool {
+        self.desktops.iter().any(|&(_, active)| active == space)
+    }
+}
+
 struct Screen {
     uuid: String,
     name: String,
     visible: Option<(Workspace, NSRect)>,
     tiling: bool,
 }
-fn screens(defaults: Obj) -> Result<Vec<Screen>, String> {
-    let visible = spaces::visible_desktops();
+fn screens(defaults: Obj, context: &SceneContext) -> Result<Vec<Screen>, String> {
     let mut result = Vec::new();
     unsafe {
         let all: Obj = msg_send![class!(NSScreen), screens];
@@ -199,11 +222,10 @@ fn screens(defaults: Obj) -> Result<Vec<Screen>, String> {
                 return Err(stale());
             }
             let name: Retained<NSString> = msg_send![screen, localizedName];
-            let visible = visible
-                .iter()
-                .copied()
-                .find(|w| w.0 == id)
-                .and_then(|w| Some((w, area(id)?)));
+            let visible = match context.desktops.iter().copied().find(|w| w.0 == id) {
+                Some(key) => Some((key, area(id).ok_or_else(stale)?)),
+                None => None, // A full-screen app is not a normal desktop.
+            };
             let tiling =
                 visible.is_some_and(|(w, _)| pref(defaults, &format!("tile.off.{}", w.1)) == 0);
             result.push(Screen {
@@ -214,7 +236,12 @@ fn screens(defaults: Obj) -> Result<Vec<Screen>, String> {
             });
         }
     }
-    if result.is_empty() {
+    if result
+        .iter()
+        .filter(|screen| screen.visible.is_some())
+        .count()
+        != context.desktops.len()
+    {
         return Err(stale());
     }
     Ok(result)
@@ -330,8 +357,7 @@ pub(crate) struct SceneApply {
     phase: ApplyPhase,
     deadline: Instant,
     areas: Vec<(Workspace, NSRect)>,
-    screens: Vec<crate::native::ScreenGeometry>,
-    desktops: Vec<Workspace>,
+    context: SceneContext,
     destinations: HashSet<Workspace>,
     chosen: SceneWindows,
     writes: Vec<Placement>,
@@ -411,27 +437,6 @@ impl Manager {
         self.waiting_for_space(Instant::now())
             || self.space_reentry.is_some()
             || self.settling_space()
-    }
-
-    pub(crate) fn sample_scene_reentry(&mut self, defaults: Obj) {
-        let now = Instant::now();
-        if self.waiting_for_space(now) || self.space_reentry.is_none() {
-            return;
-        }
-        let Some(inventory) = spaces::desktop_inventory().filter(|inventory| inventory.complete)
-        else {
-            return;
-        };
-        let active: Vec<_> = inventory
-            .normal
-            .into_iter()
-            .filter(|(_, space)| pref(defaults, &format!("tile.off.{space}")) == 0)
-            .filter_map(|key| Some((key, area(key.0)?)))
-            .collect();
-        let sample = self.reentry_sample(defaults, &active);
-        if self.observe_reentry(sample, now) {
-            self.active_areas = active;
-        }
     }
 
     fn scene_guard(&mut self, defaults: Obj) -> Result<(), String> {
@@ -574,7 +579,8 @@ impl Manager {
         // Saving reads the committed layout; it does not place windows. Verify
         // every member live instead of waiting for the global placement barrier.
         self.scene_guard(defaults)?;
-        let screens = screens(defaults)?;
+        let context = SceneContext::read()?;
+        let screens = screens(defaults, &context)?;
         let areas: Vec<_> = screens.iter().filter_map(|s| s.visible).collect();
         let inventory = self.scene_inventory(&areas)?;
         let desktops = spaces::settings_desktops();
@@ -605,6 +611,8 @@ impl Manager {
                         && !self.windows.get(&id).is_some_and(|w| {
                             ax::flag(w.element.0, "AXMinimized")
                                 || ws::ordered_in(id) == Some(false)
+                                || (ws::owner_pid(id) == Some(w.pid)
+                                    && spaces::window_space(id).is_some_and(|space| space != key.1))
                                 || (ax::destroyed(w.element.0) && ws::owner_pid(id) != Some(w.pid))
                         })
                     {
@@ -692,6 +700,9 @@ impl Manager {
                 "There are no compatible windows to save."
             ));
         }
+        if !context.is_current() {
+            return Err(stale());
+        }
         Ok(capture)
     }
     pub(crate) fn review_scene(
@@ -700,7 +711,8 @@ impl Manager {
         displays: &[SceneDisplay],
     ) -> Result<SceneReview, String> {
         self.scene_guard(defaults)?;
-        let screens = screens(defaults)?;
+        let context = SceneContext::read()?;
+        let screens = screens(defaults, &context)?;
         let areas: Vec<_> = screens.iter().filter_map(|s| s.visible).collect();
         let needed: HashSet<_> = displays
             .iter()
@@ -778,11 +790,16 @@ impl Manager {
                 });
             }
         }
+        if !context.is_current() {
+            return Err(stale());
+        }
         Ok(SceneReview {
             rows,
             displays: displays.to_vec(),
             destinations,
             inventory,
+            context,
+            areas,
         })
     }
     pub(crate) fn prepare_scene(
@@ -795,7 +812,7 @@ impl Manager {
             return Err(tr("Espera a que termine el cambio de escritorio.").into());
         }
         let fresh = self.review_scene(defaults, &review.displays)?;
-        if review.destinations != fresh.destinations || choices.len() != review.rows.len() {
+        if !review.same_destinations(&fresh) || choices.len() != review.rows.len() {
             return Err(stale());
         }
         if fresh.adds_extras(choices, review, choices) {
@@ -868,10 +885,8 @@ impl Manager {
                     .remove(id);
             }
         }
-        let areas: Vec<_> = screens(defaults)?
-            .into_iter()
-            .filter_map(|s| s.visible)
-            .collect();
+        let destinations = fresh.participating(choices).collect();
+        let areas = fresh.areas;
         let mut writes = Vec::with_capacity(chosen.len());
         let mut layouts = HashMap::new();
         let base_grid = configured_grid(defaults);
@@ -1001,21 +1016,14 @@ impl Manager {
                 })
                 .collect()
         };
-        let screens = crate::native::screen_configuration();
-        let mut desktops = spaces::visible_desktops();
-        desktops.sort_unstable();
-        if !areas
-            .iter()
-            .all(|&(key, frame)| desktops.contains(&key) && area(key.0) == Some(frame))
-        {
+        if !fresh.context.is_current() {
             return Err(stale());
         }
         Ok(SceneApply {
             phase: ApplyPhase::Place(0),
             deadline: Instant::now() + Duration::from_secs(30),
-            screens,
-            desktops,
-            destinations: fresh.participating(choices).collect(),
+            context: fresh.context,
+            destinations,
             areas,
             touched: Vec::with_capacity(writes.len()),
             chosen,

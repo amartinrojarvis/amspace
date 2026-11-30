@@ -34,9 +34,7 @@ impl SceneApply {
     }
 
     fn context_is_current(&self) -> bool {
-        let mut desktops = spaces::visible_desktops();
-        desktops.sort_unstable();
-        desktops == self.desktops && crate::native::screen_configuration() == self.screens
+        self.context.matches_native()
     }
 
     fn has_requests(&self) -> bool {

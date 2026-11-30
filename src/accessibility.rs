@@ -283,7 +283,7 @@ pub fn raise(window: Cf) -> bool {
 
 /// Press only a uniquely named, enabled New Window command in the target's
 /// File menu. Never post Cmd+N to the active app or choose a New Document item.
-pub(crate) fn request_new_window(pid: i32) -> bool {
+pub(crate) fn request_new_window(pid: i32, allowed: impl FnOnce() -> bool) -> bool {
     let Some(menu_bar) = application(pid).and_then(|app| attr(app.0, "AXMenuBar")) else {
         return false;
     };
@@ -350,10 +350,11 @@ pub(crate) fn request_new_window(pid: i32) -> bool {
         }
     }
     command.is_some_and(|item| {
-        matches!(
-            unsafe { AXUIElementPerformAction(item.0, cf(ns_string!("AXPress"))) },
-            0 | -25202 | -25204 // A timeout or invalidated menu item may have delivered.
-        )
+        allowed()
+            && matches!(
+                unsafe { AXUIElementPerformAction(item.0, cf(ns_string!("AXPress"))) },
+                0 | -25202 | -25204 // A timeout or invalidated menu item may have delivered.
+            )
     })
 }
 
