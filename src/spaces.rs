@@ -597,7 +597,8 @@ fn settings_rows(displays: Cf) -> Vec<SettingsDesktop> {
                     display_id,
                     uuid: unsafe {
                         let value = get(space, ns_string!("uuid"));
-                        let string: bool = msg_send![value as Obj, isKindOfClass:class!(NSString)];
+                        let string: bool = !value.is_null()
+                            && msg_send![value as Obj, isKindOfClass:class!(NSString)];
                         string.then(|| (&*value.cast::<NSString>()).to_string())
                     },
                     number: index + 1,
