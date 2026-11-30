@@ -3,6 +3,7 @@
 - `./scripts/check.sh`: 324 pruebas aprobadas, diez ignoradas; formato, Clippy y plist correctos. Bundle universal compilado; las pruebas gráficas se ejecutaron en arm64, no en Intel.
 - `./scripts/check-scene-launch.sh` sobre el bundle recuperó marcos y pertenencia en dos monitores físicos, incluidas flotantes con el mosaico del monitor desactivado. Verificó cancelación, ausencia de una app, tres aperturas escalonadas, dos solicitudes seguidas de **File → New Window** en el mismo PID y guardado/restauración tras renombrar todas las ventanas de una app y mover una.
 - El diagnóstico guardó y restauró un grupo de dos aplicaciones, comprobó tres pestañas de AMSpace reordenadas con la central al frente en WindowServer y guardó las dos pestañas que seguían visibles al minimizar la activa antes de reconciliar. Comprobó la geometría AX, ventanas sobrantes minimizadas sin cierre, pantalla vacía, atajo Carbon y reentrada al cambiar de escritorio. No modifica los documentos ni las pestañas internas de aplicaciones de terceros.
+- La batería general pasó en controles, avisos, cierre, foco, apilado, oclusión, observadores, redimensionado, escenas y atajos prioritarios; las preferencias persistentes quedaron idénticas. Las dos localizaciones se verificaron de nuevo sobre el bundle definitivo: el diagnóstico antiguo buscaba un control retirado, y ahora verifica que el botón real de escenas esté visible al entrar en Mosaico.
 
 ## 0.10.7/build 115 — Confirmación única de escenas
 
