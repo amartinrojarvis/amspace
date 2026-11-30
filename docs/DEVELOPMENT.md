@@ -150,9 +150,9 @@ Compila antes de usarlos. Los flags se procesan antes del bloqueo de instancia n
 
 Con dos pantallas que muestran escritorios normales, `--check-work-scenes` crea cinco ventanas propias repartidas entre ambas. Guarda y relee la escena desde una suite aislada, comprueba que una ausencia en un monitor no roba la candidata del otro y verifica por AX y WindowServer monitor, Space, posición y tamaño al cargar. No navega a otro escritorio.
 
-`./scripts/check-scene-launch.sh [ruta/al/binario]` amplía el diagnóstico con Launch Services. Registra una app desechable en `~/Applications` y la retira al terminar. Verifica que cancelar no abra nada, que la única confirmación espere tres ventanas escalonadas (dos del mismo título), y que se recuperen ventanas ocultas, minimizadas o reabiertas sin reemplazar la instancia. No requiere cerrar la app habitual.
+`./scripts/check-scene-launch.sh [ruta/al/binario]` amplía el diagnóstico con Launch Services. Registra una app desechable en `~/Applications` y la retira al terminar. Verifica cancelación, tres ventanas escalonadas (dos de igual título), recuperación de ventanas ocultas o minimizadas, dos aperturas sucesivas sin reemplazar la instancia y un guardado/restauración tras cambiar títulos y geometría. No requiere cerrar la app habitual.
 
-El diagnóstico de escenas también comprueba el aviso antes de minimizar, que el nuevo reparto no agrupe ventanas independientes, la recuperación desde el Dock sin cambiar el marco, una pantalla guardada vacía y el aislamiento de las pantallas no incluidas.
+El diagnóstico de escenas también comprueba el aviso antes de minimizar, que el nuevo reparto no agrupe ventanas independientes, el orden de tres pestañas de AMSpace con la central activa por AX y WindowServer, la recuperación desde el Dock sin cambiar el marco, una pantalla guardada vacía y el aislamiento entre pantallas.
 
 `--check-tab-close` también comprueba la continuidad de los controles: doce reconciliaciones de tres ventanas sin cambios deben conservar el botón que recibe el siguiente gesto. Tras cambiar el título de una de las ventanas del fixture, el botón debe mostrar el título nuevo.
 

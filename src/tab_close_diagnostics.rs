@@ -380,6 +380,56 @@ fn check_scene_displays(
                 }
             }
             println!("PASS: aplicar una sola pantalla no retira ventanas de la otra.");
+            let disabled = format!("tile.off.{}", second.1);
+            save(defaults, &disabled, 1);
+            let captured = manager.capture_scene(defaults)?;
+            let floating = captured
+                .displays
+                .iter()
+                .find(|d| d.uuid == second_uuid)
+                .ok_or("Se perdió el monitor visible sin mosaico.")?;
+            let g = floating
+                .geometry
+                .as_ref()
+                .ok_or("Sin geometría del monitor sin mosaico.")?;
+            if g.tiled != 0 || g.frames.len() != 2 || !g.groups.is_empty() {
+                return Err(
+                    "El monitor sin mosaico no se guardó como dos ventanas flotantes.".into(),
+                );
+            }
+            let id = crate::scene_library::save(
+                defaults,
+                "Monitor flotante",
+                std::slice::from_ref(floating),
+            )?;
+            let entry = crate::scene_library::entry(defaults, &id)
+                .ok_or("No se leyó el monitor flotante.")?;
+            for &id in &ids[3..] {
+                let w = &manager.windows[&id];
+                let (p, s) = ax::geometry(w.element.0).ok_or("Sin marco flotante")?;
+                if !ax::set_frame(w.element.0, rect(p.x + 12., p.y + 13., s.width, s.height)) {
+                    return Err("No se pudo desplazar el fixture flotante.".into());
+                }
+            }
+            let review = manager.review_scene(defaults, &entry.displays)?;
+            let choices = crate::ui::diagnostics::quick_choices(&review, None);
+            manager.apply_scene(defaults, &review, &choices)?;
+            let recovered = manager.capture_scene(defaults)?;
+            if recovered
+                .displays
+                .iter()
+                .find(|d| d.uuid == second_uuid)
+                .and_then(|d| d.geometry.as_ref())
+                != Some(g)
+                || pref(defaults, &disabled) != 1
+            {
+                return Err(
+                    "La escena no recuperó las flotantes o reactivó el mosaico del monitor.".into(),
+                );
+            }
+            println!(
+                "PASS: captura y restauración de flotantes en un monitor con el mosaico desactivado."
+            );
             Ok(())
         })();
         let _: () = msg_send![&prefs, removePersistentDomainForName:&*suite];

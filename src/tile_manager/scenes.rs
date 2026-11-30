@@ -162,6 +162,7 @@ struct Screen {
     uuid: String,
     name: String,
     visible: Option<(Workspace, NSRect)>,
+    tiling: bool,
 }
 fn screens(defaults: Obj) -> Result<Vec<Screen>, String> {
     let visible = spaces::visible_desktops();
@@ -183,12 +184,15 @@ fn screens(defaults: Obj) -> Result<Vec<Screen>, String> {
             let visible = visible
                 .iter()
                 .copied()
-                .find(|w| w.0 == id && pref(defaults, &format!("tile.off.{}", w.1)) == 0)
+                .find(|w| w.0 == id)
                 .and_then(|w| Some((w, area(id)?)));
+            let tiling =
+                visible.is_some_and(|(w, _)| pref(defaults, &format!("tile.off.{}", w.1)) == 0);
             result.push(Screen {
                 uuid,
                 name: name.to_string(),
                 visible,
+                tiling,
             });
         }
     }
@@ -359,6 +363,14 @@ fn compositor_frame(id: u32, pid: i32) -> Option<NSRect> {
     })
 }
 
+fn group_on_top(stack: &[(i32, u32)], active: u32, members: &[u32]) -> bool {
+    let mut group = stack
+        .iter()
+        .map(|&(_, id)| id)
+        .filter(|id| members.contains(id));
+    group.next() == Some(active) && group.count() == members.len() - 1
+}
+
 fn extra_error(window: &InventoryWindow) -> String {
     crate::tr_format!(
         "{}: macOS no permitió minimizar una ventana que sobra. Revisa la escena.",
@@ -457,7 +469,9 @@ impl Manager {
                 .or_else(|| {
                     elements
                         .entry(pid)
-                        .or_insert_with(|| ax::application_windows(pid))
+                        .or_insert_with(|| {
+                            ax::scene_window_inventory(pid).map(|(windows, _)| windows)
+                        })
                         .as_ref()?
                         .get(&id)
                         .cloned()
@@ -491,9 +505,19 @@ impl Manager {
     ) -> Result<SceneCapture, String> {
         let key = self.windows[&ids[0]].space;
         let area = area(key.0).ok_or_else(stale)?;
-        let desktop = self.desktops[&key]
-            .proposed_drop(ids[1], DropIntent::Group(ids[0]), area, 10.)
-            .ok_or_else(stale)?;
+        let mut desktop = self.desktops[&key].clone();
+        let mut selected = ids[0];
+        for &id in &ids[1..] {
+            desktop = desktop
+                .proposed_drop(id, DropIntent::Group(selected), area, 10.)
+                .ok_or_else(stale)?;
+            selected = id;
+        }
+        if let [first, _, last] = ids {
+            if !desktop.reorder_tab(*last, 0) || desktop.select_tab(*first).is_none() {
+                return Err(stale());
+            }
+        }
         let frames = desktop.window_frames(area, 10.);
         for (id, frame) in hidden_tab_frames(&desktop, &frames)
             .into_iter()
@@ -523,7 +547,33 @@ impl Manager {
             let Some((key, area)) = s.visible else {
                 continue;
             };
-            let desktop = self.desktops.get(&key);
+            let desktop = s.tiling.then(|| self.desktops.get(&key)).flatten();
+            let mut projection = None;
+            if let Some(model) = desktop {
+                // Model membership can lag a native minimize, move, or close.
+                // Project only confirmed withdrawals onto a copy; a failed
+                // AX lookup must not silently delete a still-visible tab.
+                let missing = model
+                    .order
+                    .iter()
+                    .chain(model.groups().iter().flat_map(|g| &g.members))
+                    .copied()
+                    .filter(|id| by_id.get(id).is_none_or(|w| w.source != key));
+                for id in missing {
+                    if !by_id.contains_key(&id)
+                        && !self.inactive_tabs.contains(&id)
+                        && !self.windows.get(&id).is_some_and(|w| {
+                            ax::flag(w.element.0, "AXMinimized")
+                                || ws::ordered_in(id) == Some(false)
+                                || (ax::destroyed(w.element.0) && ws::owner_pid(id) != Some(w.pid))
+                        })
+                    {
+                        return Err(stale());
+                    }
+                    projection.get_or_insert_with(|| model.clone()).remove(id);
+                }
+            }
+            let desktop = projection.as_ref().or(desktop);
             let mut order = desktop.map_or_else(Vec::new, |d| d.order.clone());
             let tiled = order.len();
             let mut groups = Vec::new();
@@ -650,7 +700,9 @@ impl Manager {
         let mut destinations = Vec::new();
         for display in displays {
             let screen = screens.iter().find(|s| s.uuid == display.uuid);
-            let destination = screen.and_then(|s| s.visible);
+            let destination = screen
+                .filter(|s| s.tiling || display.tiled() == 0)
+                .and_then(|s| s.visible);
             destinations.push(destination);
             for (index, bundle) in display.bundles.iter().enumerate() {
                 let mut choices = destination.map_or_else(Vec::new, |_| {
@@ -935,37 +987,36 @@ impl Manager {
                 return Err(placement_error(window));
             }
         }
-        for model in proposals.values() {
-            for group in model.groups() {
-                let Some(id) = group.leaf().filter(|id| chosen.contains_key(id)) else {
+        let group_fronts: Vec<_> = proposals
+            .values()
+            .flat_map(Desktop::groups)
+            .filter_map(|g| {
+                let id = g.leaf().filter(|id| chosen.contains_key(id))?;
+                (g.members.len() > 1).then_some((id, g.members.as_slice()))
+            })
+            .collect();
+        for &(id, members) in &group_fronts {
+            let ordered =
+                || ws::visible_stack().is_some_and(|stack| group_on_top(&stack, id, members));
+            if !ordered() {
+                crate::desktop_mode::refresh();
+                let candidate = &chosen[&id].0;
+                if !self.presentation_blocks_input()
+                    && !crate::focus::secure_input()
+                    && ax::raise(candidate.element.0)
+                    && await_compositor(
+                        Instant::now() + std::time::Duration::from_millis(60),
+                        ordered,
+                    )
+                {
                     continue;
-                };
-                let ordered = || {
-                    group
-                        .members
-                        .iter()
-                        .all(|member| *member == id || ws::window_above(id, *member) == Some(true))
-                };
-                if !ordered() {
-                    crate::desktop_mode::refresh();
-                    let candidate = &chosen[&id].0;
-                    if !self.presentation_blocks_input()
-                        && !crate::focus::secure_input()
-                        && ax::raise(candidate.element.0)
-                        && await_compositor(
-                            Instant::now() + std::time::Duration::from_millis(60),
-                            ordered,
-                        )
-                    {
-                        continue;
-                    }
-                    if self.scene_fixture_only {
-                        eprintln!("No se confirmó el orden de {id} sobre {:?}", group.members);
-                    }
-                    restore_placements(&touched, &chosen);
-                    self.invalidate();
-                    return Err(placement_error(&chosen[&id].0));
                 }
+                if self.scene_fixture_only {
+                    eprintln!("No se confirmó el orden de {id} sobre {members:?}");
+                }
+                restore_placements(&touched, &chosen);
+                self.invalidate();
+                return Err(placement_error(candidate));
             }
         }
         let visible = spaces::visible_desktops();
@@ -1003,13 +1054,34 @@ impl Manager {
                 break;
             }
         }
-        if let Some(failed) = failure {
+        let failure = if let Some(failed) = failure {
             if self.scene_fixture_only {
                 eprintln!(
                     "Ventana {}: minimización no confirmada por AX y compositor.",
                     failed.id
                 );
             }
+            Some(extra_error(failed))
+        } else if !group_fronts.is_empty()
+            && !await_compositor(
+                Instant::now() + std::time::Duration::from_millis(60),
+                || {
+                    ws::visible_stack().is_some_and(|stack| {
+                        group_fronts
+                            .iter()
+                            .all(|&(id, members)| group_on_top(&stack, id, members))
+                    })
+                },
+            )
+        {
+            Some(crate::tr_format!(
+                "macOS no mantuvo al frente las pestañas activas de la escena.",
+                "macOS did not keep the scene’s active tabs in front."
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = failure {
             let visible = spaces::visible_desktops();
             for w in minimized.into_iter().rev() {
                 if visible.contains(&w.source) && ax::window_id(w.element.0) == Some(w.id) {
@@ -1018,7 +1090,7 @@ impl Manager {
             }
             restore_placements(&touched, &chosen);
             self.invalidate();
-            return Err(extra_error(failed));
+            return Err(message);
         }
         for p in writes {
             self.cancel_window_placement(p.id);
@@ -1081,7 +1153,9 @@ impl Manager {
                 self.scene_layouts.remove(&key);
             }
             self.cancel_desktop_placements(&model);
-            save(defaults, &layout_key(key), model.layout.index());
+            if pref(defaults, &format!("tile.off.{}", key.1)) == 0 {
+                save(defaults, &layout_key(key), model.layout.index());
+            }
             self.desktops.insert(key, model);
         }
         self.invalidate();

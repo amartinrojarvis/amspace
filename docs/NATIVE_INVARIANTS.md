@@ -64,10 +64,10 @@ La comprobación física del usuario validó las combinaciones; la simulación d
 
 - Un atajo resuelve el UUID guardado, no la posición de la tarjeta. Un evento anterior a la edición o eliminación de una asignación no puede seleccionar otra escena.
 - La carga automática pide una única confirmación del reparto guardado. Revalida pantallas, Space e identidades AX y conserva las coincidencias vivas mientras llegan las apps faltantes. Sin todos los puestos disponibles no cambia el reparto ni minimiza sobrantes.
-- Las preferencias no contienen IDs de ventana ni documentos. Las coincidencias de igual título se ordenan por pantalla y marco si no queda una identidad viva; no se sustituye un título distinto. Confirmar la geometría nativa antes de sustituir el modelo; un error no equivale a una colocación correcta.
+- Las preferencias no contienen IDs de ventana ni documentos. El bundle determina la elegibilidad; título, pantalla y marco son preferencias, no requisitos. No repetir una ventana en dos puestos. Confirmar la geometría nativa antes de sustituir el modelo.
 - AX y WindowServer pueden publicar el mismo traslado en instantes distintos. Tras una escritura confirmada por AX, verificar el compositor con un solo plazo breve para el lote; no introducir un reloj en reposo ni dar por hecho un marco solo porque se solicitó.
 - Apilar solo miembros de grupos guardados. Minimizar únicamente sobrantes autorizadas de pantallas participantes, verificando identidad, Space y el resultado AX. Nunca cerrar documentos; no retirar ventanas de otras pantallas.
-- Una ventana minimizada puede no publicar `AXStandardWindow` mientras está en el Dock. La recuperación exige una ventana AX real, minimización confirmada y pertenencia al escritorio visible; un título diferente no sustituye al original.
+- Una ventana minimizada puede no publicar `AXStandardWindow` mientras está en el Dock. Recuperar solo ventanas AX reales, minimizadas y de un escritorio visible. Si aún faltan, pedir una ventana a la aplicación sin enviar teclas globales. No repetir un comando de creación mientras el déficit no disminuya tras una solicitud a la app ya en ejecución.
 
 ## Mosaico, foco, overlays y ciclo de vida
 

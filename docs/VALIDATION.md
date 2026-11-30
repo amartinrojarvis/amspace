@@ -1,3 +1,9 @@
+## 0.10.8/build 116 — Escenas por aplicación y puestos
+
+- `./scripts/check.sh`: 324 pruebas aprobadas, diez ignoradas; formato, Clippy y plist correctos. Bundle universal compilado; las pruebas gráficas se ejecutaron en arm64, no en Intel.
+- `./scripts/check-scene-launch.sh` sobre el bundle recuperó marcos y pertenencia en dos monitores físicos, incluidas flotantes con el mosaico del monitor desactivado. Verificó cancelación, ausencia de una app, tres aperturas escalonadas, dos solicitudes seguidas de **File → New Window** en el mismo PID y guardado/restauración tras renombrar todas las ventanas de una app y mover una.
+- El diagnóstico guardó y restauró un grupo de dos aplicaciones, comprobó tres pestañas de AMSpace reordenadas con la central al frente en WindowServer y guardó las dos pestañas que seguían visibles al minimizar la activa antes de reconciliar. Comprobó la geometría AX, ventanas sobrantes minimizadas sin cierre, pantalla vacía, atajo Carbon y reentrada al cambiar de escritorio. No modifica los documentos ni las pestañas internas de aplicaciones de terceros.
+
 ## 0.10.7/build 115 — Confirmación única de escenas
 
 - En macOS arm64 con dos monitores físicos, `./scripts/check-scene-launch.sh` sobre el bundle universal verificó cancelación sin abrir apps, carga con una sola confirmación, dos ventanas de igual título en puestos distintos y reapertura de una cuarta ventana en el mismo PID. Una app no instalada dejó intacta la distribución. También pasaron minimización sin cierre, ventanas flotantes, pestañas, marcos exactos y atajo Carbon local.

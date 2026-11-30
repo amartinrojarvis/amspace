@@ -6,7 +6,7 @@ use crate::{
     tile_manager::scenes::{SceneReview, SceneWindow},
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 const SKIP_SLOT: isize = 1;
@@ -29,8 +29,64 @@ enum RestorePhase {
 
 struct SceneLaunch {
     deadline: Instant,
-    pending: Vec<(String, Receiver<bool>, bool)>,
+    pending: Vec<PendingApp>,
     reserved: Vec<Option<SceneWindow>>,
+}
+
+struct PendingApp {
+    id: String,
+    url: Retained<AnyObject>,
+    deficit: usize,
+    attempted: usize,
+    quiet_until: Instant,
+    starting: bool,
+    response: Receiver<bool>,
+}
+
+impl PendingApp {
+    fn quiet(&self) -> Duration {
+        Duration::from_millis(if self.starting { 1500 } else { 650 })
+    }
+
+    fn request(id: String, url: Retained<AnyObject>, titles: &[Option<&str>]) -> Self {
+        let (response, starting) = prepare_app(&id, &url, titles);
+        let mut app = Self {
+            id,
+            url,
+            response,
+            starting,
+            deficit: titles.len(),
+            attempted: titles.len(),
+            quiet_until: Instant::now(),
+        };
+        app.quiet_until += app.quiet();
+        app
+    }
+
+    fn request_more(&mut self, titles: &[Option<&str>]) {
+        let progressed = titles.len() < self.attempted;
+        let (response, starting) = prepare_app(&self.id, &self.url, titles);
+        self.response = response;
+        self.starting = progressed && starting;
+        self.attempted = titles.len();
+        self.quiet_until = Instant::now() + self.quiet();
+    }
+}
+
+fn missing_scene_windows<'a>(
+    review: &'a SceneReview,
+    choices: &[Option<u32>],
+) -> HashMap<&'a str, Vec<Option<&'a str>>> {
+    let mut needed = HashMap::<_, Vec<_>>::new();
+    for (row, choice) in review.rows.iter().zip(choices) {
+        if choice.is_none() {
+            needed
+                .entry(row.bundle.as_str())
+                .or_default()
+                .push(row.title.as_deref());
+        }
+    }
+    needed
 }
 
 fn installed_app(id: &str) -> Option<Retained<AnyObject>> {
@@ -40,66 +96,79 @@ fn installed_app(id: &str) -> Option<Retained<AnyObject>> {
     }
 }
 
-fn prepare_app(id: &str, url: &AnyObject, titles: &[Option<&str>]) -> Receiver<bool> {
+// Opening or unhiding an app can publish a burst of windows; allow it to
+// stabilize before asking the app for a single additional window.
+fn prepare_app(id: &str, url: &AnyObject, titles: &[Option<&str>]) -> (Receiver<bool>, bool) {
     let mut prepared = false;
     unsafe {
         let apps: Obj = msg_send![class!(NSRunningApplication),
             runningApplicationsWithBundleIdentifier:&*NSString::from_str(id)];
         let count: usize = msg_send![apps, count];
         if count == 0 {
-            return launch_app(url);
+            return (launch_app(url), true);
         }
         if count == 1 {
             let app: Obj = msg_send![apps, firstObject];
-            let hidden: bool = msg_send![app, isHidden];
-            if hidden {
-                prepared = msg_send![app, unhide];
-            }
             let pid: i32 = msg_send![app, processIdentifier];
-            let Some(windows) = ax::application_windows(pid) else {
-                return preparation_result(prepared);
+            let Some((windows, complete)) = ax::scene_window_inventory(pid) else {
+                return (preparation_result(false), false);
             };
             let visible = scene_desktops();
             let mut windows: Vec<_> = windows.into_iter().collect();
             windows.sort_unstable_by_key(|(id, _)| *id);
-            let reopen = (!hidden || windows.is_empty())
-                && windows
-                    .iter()
-                    .all(|(id, _)| scene_window_is_visible(*id, &visible));
-            let mut remaining = titles.to_vec();
-            for (id, window) in windows {
-                if remaining.is_empty() {
-                    break;
-                }
-                if !ax::flag(window.0, "AXMinimized") || !scene_window_is_visible(id, &visible) {
-                    continue;
-                }
-                let title = crate::tile_manager::scenes::scene_title(window.0);
-                let exact = remaining
-                    .iter()
-                    .position(|saved| *saved == Some(title.as_str()));
-                let fallback = || {
-                    remaining
-                        .iter()
-                        .position(|saved| saved.is_none_or(str::is_empty))
-                };
-                let Some(slot) = exact.or_else(fallback) else {
-                    continue;
-                };
-                if ax::restore_minimized_window(window.0, !title.is_empty() && exact.is_some()) {
-                    prepared = true;
-                    remaining.swap_remove(slot);
-                }
+            let local = |id| scene_window_is_visible(id, &visible);
+            let hidden: bool = msg_send![app, isHidden];
+            if hidden && windows.iter().any(|(id, _)| local(*id)) {
+                prepared = msg_send![app, unhide];
+                return (preparation_result(prepared), prepared);
             }
-            if !remaining.is_empty() && reopen {
+            let can_request = complete
+                && windows.iter().all(|(id, _)| local(*id))
+                && !crate::focus::secure_input()
+                && !ax::focus_is_protected(pid);
+            let mut minimized: Vec<_> = windows
+                .into_iter()
+                .filter_map(|(id, window)| {
+                    (local(id) && ax::flag(window.0, "AXMinimized"))
+                        .then(|| (crate::tile_manager::scenes::scene_title(window.0), window))
+                })
+                .collect();
+            let mut remaining = titles.to_vec();
+            for exact in [true, false] {
+                minimized.retain(|(title, window)| {
+                    let matching = remaining
+                        .iter()
+                        .position(|saved| !title.is_empty() && *saved == Some(title.as_str()));
+                    let Some(slot) = (if exact {
+                        matching
+                    } else {
+                        (!remaining.is_empty()).then_some(0)
+                    }) else {
+                        return true;
+                    };
+                    if ax::restore_minimized_window(window.0, matching.is_some()) {
+                        prepared = true;
+                        remaining.swap_remove(slot);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            // Wait for deminiaturized windows to appear before asking for a
+            // new one. A complete layout can sometimes reuse every live window.
+            if !prepared && !remaining.is_empty() && can_request {
+                if ax::request_new_window(pid) {
+                    return (preparation_result(true), false);
+                }
                 let current: Option<Retained<AnyObject>> = msg_send![app, bundleURL];
                 if let Some(url) = current {
-                    return launch_app(&url);
+                    return (launch_app(&url), false);
                 }
             }
         }
     }
-    preparation_result(prepared)
+    (preparation_result(prepared), false)
 }
 
 fn scene_window_is_visible(id: u32, desktops: &[(u32, u64)]) -> bool {
@@ -263,45 +332,73 @@ pub(crate) fn quick_choices(
 }
 
 fn assign_choices(review: &SceneReview, mut choices: Vec<Option<usize>>) -> Vec<Option<u32>> {
-    let mut used: HashSet<_> = review
+    let mut owners: HashMap<_, _> = review
         .rows
         .iter()
         .zip(&choices)
-        .filter_map(|(row, choice)| choice.map(|i| row.candidates[i].id))
+        .enumerate()
+        .filter_map(|(i, (row, choice))| choice.map(|c| (row.candidates[c].id, i)))
         .collect();
-    // Keep live identities, then match saved titles before filling untitled
-    // or legacy slots. Prefer local windows across all rows before borrowing
-    // from another display. Geometry breaks ties for repeated titles.
-    for named in [true, false] {
-        for local in [true, false] {
-            for (row, choice) in review.rows.iter().zip(&mut choices) {
-                let title = row.title.as_deref().filter(|title| !title.is_empty());
-                if choice.is_some() || title.is_some() != named {
-                    continue;
-                }
-                let candidates = if local {
-                    &row.candidates[..row.local_candidates]
-                } else {
-                    &row.candidates
+    let fixed: Vec<_> = choices.iter().map(Option::is_some).collect();
+    let ranked: Vec<Vec<usize>> = review
+        .rows
+        .iter()
+        .map(|row| {
+            let mut ranked: Vec<_> = (0..row.candidates.len()).collect();
+            ranked.sort_unstable_by(|&a, &b| {
+                let title = row.title.as_deref().filter(|t| !t.is_empty());
+                let priority = |i: usize| {
+                    (
+                        title != Some(row.candidates[i].title.as_str()),
+                        i >= row.local_candidates,
+                    )
                 };
-                if let Some((index, candidate)) = candidates
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| {
-                        !used.contains(&c.id) && title.is_none_or(|title| title == c.title)
-                    })
-                    .min_by(|(_, a), (_, b)| {
+                priority(a)
+                    .cmp(&priority(b))
+                    .then_with(|| {
                         row.frame.map_or(std::cmp::Ordering::Equal, |frame| {
-                            frame_distance(frame, a.frame)
-                                .total_cmp(&frame_distance(frame, b.frame))
-                                .then_with(|| a.id.cmp(&b.id))
+                            frame_distance(frame, row.candidates[a].frame)
+                                .total_cmp(&frame_distance(frame, row.candidates[b].frame))
                         })
                     })
-                {
-                    used.insert(candidate.id);
-                    *choice = Some(index);
-                }
+                    .then_with(|| a.cmp(&b))
+            });
+            ranked
+        })
+        .collect();
+    let mut order: Vec<_> = (0..review.rows.len()).filter(|&i| !fixed[i]).collect();
+    order.sort_by_key(|&i| ranked[i].len());
+    for exact in [true, false] {
+        for &i in &order {
+            if choices[i].is_some() {
+                continue;
             }
+            let row = &review.rows[i];
+            let title = row.title.as_deref().filter(|t| !t.is_empty());
+            if let Some(&index) = ranked[i].iter().find(|&&j| {
+                let c = &row.candidates[j];
+                (!exact || title == Some(c.title.as_str())) && !owners.contains_key(&c.id)
+            }) {
+                choices[i] = Some(index);
+                owners.insert(row.candidates[index].id, i);
+            }
+        }
+    }
+    // An exact title may have taken the only window compatible with a different
+    // slot. Reassign only when a complete allocation needs it, never by title
+    // across bundles or by displacing a live identity that was already reserved.
+    let mut assignment = SceneAssignment {
+        review,
+        ranked: &ranked,
+        fixed: &fixed,
+        choices: &mut choices,
+        owners,
+        visited: HashSet::new(),
+    };
+    for i in order {
+        if assignment.choices[i].is_none() {
+            assignment.visited.clear();
+            assignment.claim(i);
         }
     }
     review
@@ -310,6 +407,35 @@ fn assign_choices(review: &SceneReview, mut choices: Vec<Option<usize>>) -> Vec<
         .zip(choices)
         .map(|(row, choice)| choice.map(|i| row.candidates[i].id))
         .collect()
+}
+
+struct SceneAssignment<'a> {
+    review: &'a SceneReview,
+    ranked: &'a [Vec<usize>],
+    fixed: &'a [bool],
+    choices: &'a mut [Option<usize>],
+    owners: HashMap<u32, usize>,
+    visited: HashSet<u32>,
+}
+
+impl SceneAssignment<'_> {
+    fn claim(&mut self, row: usize) -> bool {
+        for &index in &self.ranked[row] {
+            let id = self.review.rows[row].candidates[index].id;
+            if self.visited.insert(id)
+                && self
+                    .owners
+                    .get(&id)
+                    .copied()
+                    .is_none_or(|other| !self.fixed[other] && self.claim(other))
+            {
+                self.owners.insert(id, row);
+                self.choices[row] = Some(index);
+                return true;
+            }
+        }
+        false
+    }
 }
 
 fn frame_distance(a: NSRect, b: NSRect) -> f64 {
@@ -848,15 +974,7 @@ impl App {
             return;
         }
         let choices = self.scene_choices(&entry.id, &review);
-        let mut needed = HashMap::<_, Vec<_>>::new();
-        for (row, choice) in review.rows.iter().zip(&choices) {
-            if choice.is_none() {
-                needed
-                    .entry(row.bundle.as_str())
-                    .or_default()
-                    .push(row.title.as_deref());
-            }
-        }
+        let needed = missing_scene_windows(&review, &choices);
         if !needed.is_empty() {
             let mut apps = Vec::with_capacity(needed.len());
             for (id, titles) in needed {
@@ -883,10 +1001,7 @@ impl App {
                 .collect();
             let pending = apps
                 .into_iter()
-                .map(|(id, url, titles)| {
-                    let response = prepare_app(&id, &url, &titles);
-                    (id, response, false)
-                })
+                .map(|(id, url, titles)| PendingApp::request(id, url, &titles))
                 .collect();
             self.tile_manager.invalidate();
             self.show_notice(
@@ -898,7 +1013,7 @@ impl App {
                 RestorePhase::Waiting(
                     review,
                     SceneLaunch {
-                        deadline: Instant::now() + Duration::from_secs(10),
+                        deadline: Instant::now() + Duration::from_secs(15),
                         pending,
                         reserved,
                     },
@@ -954,32 +1069,39 @@ impl App {
             return;
         }
         let choices = assign_choices(&review, reserved);
-        launch.pending.retain_mut(|(id, response, opened)| {
-            if !*opened {
-                match response.try_recv() {
-                    Ok(true) => *opened = true,
-                    Ok(false) | Err(TryRecvError::Disconnected) => {
-                        return false;
-                    }
-                    Err(TryRecvError::Empty) => {}
+        let needed = missing_scene_windows(&review, &choices);
+        let now = Instant::now();
+        if now < launch.deadline {
+            for pending in &mut launch.pending {
+                let titles = needed
+                    .get(pending.id.as_str())
+                    .map_or(&[][..], Vec::as_slice);
+                if pending.deficit != titles.len() {
+                    pending.deficit = titles.len();
+                    pending.quiet_until = now + pending.quiet();
+                }
+                // At most one command for an unchanged deficit. After a cold
+                // start, a launch with no windows is allowed one targeted try.
+                if !titles.is_empty()
+                    && now >= pending.quiet_until
+                    && (pending.deficit < pending.attempted
+                        || (pending.starting && pending.response.try_recv() == Ok(true)))
+                {
+                    pending.request_more(titles);
                 }
             }
-            !*opened
-                || review
-                    .rows
-                    .iter()
-                    .zip(&choices)
-                    .any(|(row, choice)| row.available && &row.bundle == id && choice.is_none())
-        });
-        if !launch.pending.is_empty() && Instant::now() < launch.deadline {
-            self.queue_scene(entry, RestorePhase::Waiting(origin, launch), 0.25);
-            return;
+            if !needed.is_empty() || launch.pending.iter().any(|app| now < app.quiet_until) {
+                self.queue_scene(entry, RestorePhase::Waiting(origin, launch), 0.25);
+                return;
+            }
         }
         self.kick_tiling();
-        if choices.iter().any(Option::is_none) {
+        if let Some((bundle, titles)) = needed.into_iter().min_by_key(|(bundle, _)| *bundle) {
             self.scene_failed(&crate::tr_format!(
-                "No se cargó la escena: no aparecieron todas las ventanas guardadas.",
-                "The scene wasn’t loaded: not all saved windows appeared."
+                "No se cargó la escena: faltan ventanas de {} ({}).",
+                "The scene wasn’t loaded: {} still needs {} window(s).",
+                bundle,
+                titles.len()
             ));
             return;
         }
@@ -1892,16 +2014,17 @@ pub(crate) fn check_scene_fixture(
                 g.tiled = 0;
                 let review = app.tile_manager.review_scene(defaults, &[recovery])?;
                 let choices = quick_choices(&review, None);
-                if choices != [None] || review.rows[0].candidates.len() != 2 {
+                if choices[0].is_none()
+                    || choices[0] == Some(last)
+                    || review.rows[0].candidates.len() != 2
+                {
                     return Err(
-                        "Otras ventanas visibles ocultaron del plan la original minimizada.".into(),
+                        "Un título anterior impidió reutilizar una ventana compatible ya visible."
+                            .into(),
                     );
                 }
-                println!(
-                    "PASS: la ventana minimizada sigue en el plan aunque la app tenga otras ventanas visibles."
-                );
                 let title = review.rows[0].title.as_deref();
-                let opened = prepare_app(&bundle, &fixture_url, &[title]);
+                let (opened, _) = prepare_app(&bundle, &fixture_url, &[title]);
                 if opened.try_recv() != Ok(true) {
                     return Err("AX no aceptó recuperar la ventana minimizada del fixture.".into());
                 }
@@ -1918,17 +2041,27 @@ pub(crate) fn check_scene_fixture(
                     "PASS: la preparación recupera la ventana original y conserva la instancia."
                 );
                 let mut reopened = entry.displays[0].clone();
-                reopened.bundles.push(bundle.clone());
+                let wanted_frames = [
+                    ax::integral_frame(rect(
+                        area.origin.x + 115.,
+                        area.origin.y + 120.,
+                        420.,
+                        300.,
+                    )),
+                    ax::integral_frame(rect(
+                        area.origin.x + 560.,
+                        area.origin.y + 160.,
+                        380.,
+                        280.,
+                    )),
+                ];
                 let saved = reopened.geometry.as_mut().unwrap();
-                let frame = ax::integral_frame(rect(
-                    area.origin.x + 115.,
-                    area.origin.y + 120.,
-                    420.,
-                    300.,
-                ));
-                saved.frames.push(frame);
-                saved.titles.push("AMSpace fixture 4".to_owned());
-                let reopen_id = scene_library::save(defaults, "Reabrir una ventana", &[reopened])?;
+                for (i, frame) in wanted_frames.into_iter().enumerate() {
+                    reopened.bundles.push(bundle.clone());
+                    saved.frames.push(frame);
+                    saved.titles.push(format!("Documento ya no abierto {i}"));
+                }
+                let reopen_id = scene_library::save(defaults, "Reabrir dos ventanas", &[reopened])?;
                 APP.with(|cell| *cell.borrow_mut() = Some(app));
                 let agreed = scene_alert_reply(1000, None);
                 with_app(|app| app.restore_scene(&reopen_id));
@@ -1952,22 +2085,88 @@ pub(crate) fn check_scene_fixture(
                     }
                     super::diagnostics::pump(0.08);
                 };
-                let _ = APP.with(|cell| cell.borrow_mut().take());
-                let new = opened
-                    .iter()
-                    .find(|id| !launched.contains(id))
-                    .and_then(|id| ax::window_for_id(pid, *id))
-                    .ok_or("La app abierta no entregó la cuarta ventana.")?;
-                if opened.len() != 4
+                let mut app = APP.with(|cell| cell.borrow_mut().take()).unwrap();
+                let mut new_frames = Vec::new();
+                for id in opened.iter().copied().filter(|id| !launched.contains(id)) {
+                    let w = ax::window_for_id(pid, id)
+                        .ok_or("La nueva ventana no tiene identidad AX.")?;
+                    let (p, s) = ax::geometry(w.0).ok_or("La nueva ventana no tiene marco.")?;
+                    new_frames.push(NSRect::new(p, s));
+                }
+                if opened.len() != 5
                     || running() != 1
-                    || ax::geometry(new.0).map(|(p, s)| NSRect::new(p, s)) != Some(frame)
+                    || !wanted_frames.iter().all(|frame| new_frames.contains(frame))
                 {
-                    return Err(
-                        "La reapertura no mantuvo las ventanas previas ni colocó la nueva.".into(),
-                    );
+                    return Err(format!(
+                        "Dos solicitudes consecutivas no completaron la escena: {opened:?}, {new_frames:?}."
+                    ));
                 }
                 println!(
-                    "PASS: se completa el reparto en una app ya abierta, sin otra instancia ni otro aviso."
+                    "PASS: una app abierta entrega dos ventanas nuevas en la misma instancia, sin depender de sus títulos."
+                );
+
+                let captured = app.tile_manager.capture_scene(defaults)?;
+                let id = scene_library::save(defaults, "Contenido mutable", &captured.displays)?;
+                let changed = std::path::Path::new(&path.to_string()).join("rename");
+                std::fs::File::create_new(changed).map_err(|err| err.to_string())?;
+                let end = Instant::now() + Duration::from_secs(3);
+                loop {
+                    if opened.iter().all(|&id| {
+                        ax::window_for_id(pid, id).is_some_and(|w| {
+                            crate::tile_manager::scenes::scene_title(w.0).starts_with("Renamed ")
+                        })
+                    }) {
+                        break;
+                    }
+                    if Instant::now() >= end {
+                        return Err("No se publicaron los nuevos títulos del fixture.".into());
+                    }
+                    super::diagnostics::pump(0.08);
+                }
+                let candidate =
+                    ax::window_for_id(pid, opened[4]).ok_or("Ventana sin identidad.")?;
+                let (p, s) = ax::geometry(candidate.0).ok_or("Ventana sin marco.")?;
+                let old = NSRect::new(p, s);
+                let moved = rect(p.x + 15., p.y + 15., s.width, s.height);
+                if !ax::set_frame(candidate.0, moved) {
+                    return Err("No se pudo desplazar la ventana renombrada.".into());
+                }
+                restore_fixture_scene(&mut app, &id)?;
+                let review = app
+                    .tile_manager
+                    .review_scene(defaults, &captured.displays)?;
+                if ax::application_windows(pid).is_none_or(|windows| windows.len() != 5)
+                    || review.rows.iter().zip(quick_choices(&review, None)).any(
+                        |(row, selected)| {
+                            !row.candidates
+                                .iter()
+                                .any(|w| Some(w.id) == selected && Some(w.frame) == row.frame)
+                        },
+                    )
+                    || !review.rows.iter().any(|row| row.frame == Some(old))
+                {
+                    return Err("Al recargar no se recuperaron los puestos de la app con contenido distinto.".into());
+                }
+                println!(
+                    "PASS: guardado real y restauración tras cambiar todos los títulos y mover una ventana."
+                );
+                let partners = [ids[0], launched[2]];
+                let stack = app
+                    .tile_manager
+                    .capture_scene_group_fixture(defaults, &partners)?;
+                let stack_id =
+                    scene_library::save(defaults, "Pestañas de dos apps", &stack.displays)?;
+                restore_fixture_scene(&mut app, &id)?;
+                restore_fixture_scene(&mut app, &stack_id)?;
+                let after = app.tile_manager.capture_scene(defaults)?;
+                if after.displays[0].geometry != stack.displays[0].geometry
+                    || after.displays[0].bundles != stack.displays[0].bundles
+                    || ws::window_above(partners[1], partners[0]) != Some(true)
+                {
+                    return Err("No se recuperaron el orden y la ventana activa del grupo de dos aplicaciones.".into());
+                }
+                println!(
+                    "PASS: un apilamiento de dos aplicaciones recupera sus pestañas y ventana frontal sin afectar a sus flotantes."
                 );
                 for &id in &ids[1..] {
                     recover_fixture_window(fixture_pid, id, &mut restore)?;
@@ -2136,20 +2335,58 @@ pub(crate) fn check_scene_fixture(
             println!(
                 "PASS: restauración persistida de marcos exactos, incluidas ventanas flotantes."
             );
-            let group = manager.capture_scene_group_fixture(defaults, &ids[..2])?;
+            let group = manager.capture_scene_group_fixture(defaults, ids)?;
             let group_id = scene_library::save(defaults, "Con pestañas", &group.displays)?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
             restore_fixture_scene(&mut app, &saved_id)?;
             restore_fixture_scene(&mut app, &group_id)?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
             let recovered = manager.capture_scene(defaults)?;
-            if recovered.displays[0].geometry.as_ref() != group.displays[0].geometry.as_ref() {
-                return Err("La escena no recuperó el grupo, su orden y pestaña activa.".into());
+            let expected = group.displays[0].geometry.as_ref().unwrap();
+            if expected.tiled != 1
+                || expected.groups != [vec![1, 0, 2]]
+                || recovered.displays[0].geometry.as_ref() != Some(expected)
+                || recovered.displays[0].distribution != group.displays[0].distribution
+                || ids[1..]
+                    .iter()
+                    .any(|&id| ws::window_above(ids[0], id) != Some(true))
+            {
+                return Err("La escena no recuperó las tres posiciones de pestaña y el frente compositor de la activa central.".into());
             }
+            let active = ax::window_for_id(fixture_pid, ids[0]).ok_or("Sin pestaña activa AX.")?;
+            if !ax::request_minimize(active.0) {
+                return Err("No se pudo minimizar la pestaña activa del fixture.".into());
+            }
+            let end = Instant::now() + Duration::from_secs(2);
+            while ws::owned_visible_frame(fixture_pid, ids[0]).is_some()
+                || !ax::flag(active.0, "AXMinimized")
+            {
+                if Instant::now() >= end {
+                    return Err("No se confirmó la minimización de la pestaña activa.".into());
+                }
+                super::diagnostics::pump(0.04);
+            }
+            let during = manager.capture_scene(defaults)?;
+            let remaining = during.displays[0].geometry.as_ref().unwrap();
+            let active_title = &expected.titles[0];
+            if remaining.tiled != 1
+                || remaining.frames.len() != 2
+                || remaining.groups.len() != 1
+                || remaining.groups[0].len() != 2
+                || remaining.titles.contains(active_title)
+            {
+                return Err("Guardar antes de reconciliar no conservó el grupo de dos pestañas aún visibles.".into());
+            }
+            recover_fixture_window(fixture_pid, ids[0], &mut restore)?;
+            println!(
+                "PASS: guardar con la pestaña activa recién minimizada conserva el hueco y las dos restantes."
+            );
             std::mem::swap(&mut app.tile_manager, &mut manager);
             restore_fixture_scene(&mut app, &saved_id)?;
             std::mem::swap(&mut app.tile_manager, &mut manager);
-            println!("PASS: persistencia del grupo, orden, pestaña activa y marcos AX.");
+            println!(
+                "PASS: tres pestañas reordenadas, activa central, mismo apilamiento compositor y marcos AX."
+            );
             let mut empty = floating.displays[0].clone();
             empty.bundles.clear();
             empty.distribution.clear();

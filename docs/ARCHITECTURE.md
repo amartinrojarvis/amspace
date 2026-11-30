@@ -279,6 +279,8 @@ La galería mantiene el tamaño legible de sus tarjetas y usa un `NSScrollView` 
 
 Las escenas aparecen en una fila fija sobre la cuadrícula de plantillas. Sus miniaturas muestran los marcos guardados por monitor sin consultar ventanas; las escenas antiguas usan rectángulos ordinales. **S** enfoca la primera tarjeta y **Ver todas…** abre la biblioteca. Cargar desde la tarjeta, la biblioteca o un atajo global resuelve el UUID actual de la escena y comparte la misma revisión y restauración.
 
+La carga empareja por bundle: reserva identidades vivas, prefiere un título coincidente y usa pantalla y distancia al marco para resolver los demás puestos. Un título diferente no obliga a lanzar otra ventana. Las peticiones de apertura son temporales y por app: primero recuperan ventanas existentes, luego usan un comando AX inequívoco de nueva ventana o Launch Services. Solo se repite tras progreso observado; no hay reloj en reposo. El orden ordinal de cada grupo conserva los índices de las pestañas de AMSpace y el puesto de la pestaña activa representa la hoja del mosaico. No se controla el contenido de las pestañas internas de las apps.
+
 Las tarjetas personales y su preview grande se calculan sobre una copia del `PickerContext.desktop`, con identidades, grupos, reserva de cabecera, mínimos de aplicaciones y rejilla del contexto. No se usa el ejemplo ordinal de la biblioteca para decidir si una plantilla cabe. Solo las miniaturas de plantillas rechazadas pueden mostrar ese ejemplo; no habilita aplicar ni dibuja un destino válido.
 
 

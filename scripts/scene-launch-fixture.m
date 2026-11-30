@@ -4,12 +4,15 @@
 
 @interface SceneFixtureDelegate : NSObject <NSApplicationDelegate>
 @property(copy) void (^reopen)(void);
+- (void)openWindow:(id)sender;
 @end
 
 @implementation SceneFixtureDelegate
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
-    if (visible && self.reopen) self.reopen();
     return NO;
+}
+- (void)openWindow:(id)sender {
+    if (self.reopen) self.reopen();
 }
 @end
 
@@ -49,9 +52,22 @@ int main(void) {
         };
         __attribute__((objc_precise_lifetime)) SceneFixtureDelegate *delegate = [SceneFixtureDelegate new];
         delegate.reopen = ^{
-            if (windows.count == 3) createWindow(3);
+            if (windows.count >= 3 && windows.count < 8) createWindow(windows.count);
         };
         app.delegate = delegate;
+        NSMenu *main = [[NSMenu alloc] initWithTitle:@""];
+        NSMenuItem *applicationMenu = [[NSMenuItem alloc] initWithTitle:@""
+                                                               action:NULL keyEquivalent:@""];
+        applicationMenu.submenu = [[NSMenu alloc] initWithTitle:@""];
+        [main addItem:applicationMenu];
+        NSMenuItem *file = [[NSMenuItem alloc] initWithTitle:@"File" action:NULL keyEquivalent:@""];
+        NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
+        NSMenuItem *newWindow = [fileMenu addItemWithTitle:@"New Window"
+                                                  action:@selector(openWindow:) keyEquivalent:@"n"];
+        newWindow.target = delegate;
+        [main addItem:file];
+        file.submenu = fileMenu;
+        app.mainMenu = main;
         for (NSUInteger i = 0; i < 3; i++) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)i * NSEC_PER_SEC),
                            dispatch_get_main_queue(), ^{ createWindow(i); });
@@ -59,12 +75,17 @@ int main(void) {
         NSURL *directory = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent;
         NSURL *hideRequest = [directory URLByAppendingPathComponent:@"hide"];
         NSURL *minimizeRequest = [directory URLByAppendingPathComponent:@"minimize"];
+        NSURL *renameRequest = [directory URLByAppendingPathComponent:@"rename"];
         [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
             NSFileManager *files = NSFileManager.defaultManager;
             if ([files removeItemAtURL:hideRequest error:NULL]) [app hide:nil];
             if ([files removeItemAtURL:minimizeRequest error:NULL]) {
                 [windows.lastObject miniaturize:nil];
-                [timer invalidate];
+            }
+            if ([files removeItemAtURL:renameRequest error:NULL]) {
+                for (NSUInteger i = 0; i < windows.count; i++) {
+                    windows[i].title = [NSString stringWithFormat:@"Renamed %lu", (unsigned long)i];
+                }
             }
         }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC),

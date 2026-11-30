@@ -280,6 +280,83 @@ fn protected_focus(pid: i32, preserve_fullscreen: bool) -> bool {
 pub fn raise(window: Cf) -> bool {
     unsafe { AXUIElementPerformAction(window, cf(ns_string!("AXRaise"))) == 0 }
 }
+
+/// Press only a uniquely named, enabled New Window command in the target's
+/// File menu. Never post Cmd+N to the active app or choose a New Document item.
+pub(crate) fn request_new_window(pid: i32) -> bool {
+    let Some(menu_bar) = application(pid).and_then(|app| attr(app.0, "AXMenuBar")) else {
+        return false;
+    };
+    let Some(top) = attr(menu_bar.0, "AXChildren") else {
+        return false;
+    };
+    let named = |item, names: &[&str]| {
+        attr(item, "AXTitle")
+            .is_some_and(|title| names.iter().any(|name| equals_text(title.0, name)))
+    };
+    let mut command = None;
+    for file in array(top.0).take(24).filter(|&item| {
+        named(
+            item,
+            &[
+                "File",
+                "Archivo",
+                "Fichier",
+                "Ablage",
+                "Datei",
+                "Arquivo",
+                "Ficheiro",
+                "Bestand",
+                "ファイル",
+            ],
+        )
+    }) {
+        let Some(menus) = attr(file, "AXChildren") else {
+            continue;
+        };
+        for menu in array(menus.0).take(2) {
+            let Some(items) = attr(menu, "AXChildren") else {
+                continue;
+            };
+            for item in array(items.0).take(80) {
+                if !named(
+                    item,
+                    &[
+                        "New Window",
+                        "New Finder Window",
+                        "Nueva ventana",
+                        "Nueva ventana del Finder",
+                        "Nouvelle fenêtre",
+                        "Nouvelle fenêtre Finder",
+                        "Neues Fenster",
+                        "Neues Finder-Fenster",
+                        "Nova janela",
+                        "Nova janela do Finder",
+                        "Nieuw venster",
+                        "Nieuw Finder-venster",
+                        "新規ウインドウ",
+                        "新規 Finder ウインドウ",
+                    ],
+                ) || !attr(item, "AXRole").is_some_and(|role| equals_text(role.0, "AXMenuItem"))
+                    || !flag(item, "AXEnabled")
+                {
+                    continue;
+                }
+                if command.is_some() {
+                    return false;
+                }
+                command = Owned::new(unsafe { CFRetain(item) });
+            }
+        }
+    }
+    command.is_some_and(|item| {
+        matches!(
+            unsafe { AXUIElementPerformAction(item.0, cf(ns_string!("AXPress"))) },
+            0 | -25202 | -25204 // A timeout or invalidated menu item may have delivered.
+        )
+    })
+}
+
 /// Whether the native close might have been dispatched, not whether it closed.
 /// AXPress can invalidate its own target or time out after delivery. Never retry
 /// such a press or report refusal from its reply; reconcile native membership.
@@ -343,17 +420,38 @@ fn inventory_window_id(window: Cf) -> Result<Option<u32>, ()> {
 /// One per-process snapshot for a reconciliation pass. A failed read is not an
 /// empty application; callers cache that failure only until the next pass.
 pub fn application_windows(pid: i32) -> Option<std::collections::HashMap<u32, Owned>> {
+    window_inventory(pid, false).map(|(windows, _)| windows)
+}
+
+/// Keep positively identified windows for a scene. An unidentifiable sibling
+/// doesn't erase them, but the partial snapshot cannot justify opening more.
+pub(crate) fn scene_window_inventory(
+    pid: i32,
+) -> Option<(std::collections::HashMap<u32, Owned>, bool)> {
+    window_inventory(pid, true)
+}
+
+fn window_inventory(
+    pid: i32,
+    partial: bool,
+) -> Option<(std::collections::HashMap<u32, Owned>, bool)> {
     let windows = attr(application(pid)?.0, "AXWindows")?;
     if unsafe { CFGetTypeID(windows.0) != CFArrayGetTypeID() } {
         return None;
     }
     let mut identified = std::collections::HashMap::new();
+    let mut complete = true;
     for window in array(windows.0) {
-        if let Some(id) = inventory_window_id(window).ok()? {
-            identified.insert(id, Owned::new(unsafe { CFRetain(window) })?);
+        match inventory_window_id(window) {
+            Ok(Some(id)) => {
+                identified.insert(id, Owned::new(unsafe { CFRetain(window) })?);
+            }
+            Ok(None) => {}
+            Err(()) if partial => complete = false,
+            Err(()) => return None,
         }
     }
-    Some(identified)
+    Some((identified, complete))
 }
 /// The AXTabGroup element identifies the native tabbed window across selected
 /// NSWindow IDs. Retain that identity; tab buttons and titles are not stable.
