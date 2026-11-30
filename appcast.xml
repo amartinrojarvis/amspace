@@ -1,21 +1,19 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.8</title><pubDate>Mon, 30 Nov 2026 08:20:24 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.8 — Restauración de escenas aunque cambie el contenido de las ventanas.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.9</title><pubDate>Mon, 30 Nov 2026 08:41:13 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.9 — Carga de escenas desde otro escritorio.
 
-- Cada puesto se recupera con una ventana de la misma app aunque cambie el título. Se conservan tamaños, posiciones, ventanas flotantes y grupos de pestañas de AMSpace con su orden y selección activa.
-- Si faltan varias ventanas de una app abierta, AMSpace recupera las minimizadas y solicita nuevas en la misma instancia cuando la aplicación lo permite.
-- No modifica los documentos ni las pestañas internas de cada app. Si no puede completar la escena, no sustituye la distribución actual por un reparto parcial.
+- Si faltan ventanas y al menos dos puestos coinciden por aplicación y marco en un único escritorio oculto, la confirmación indica a qué escritorio cambiará AMSpace.
+- Tras el cambio, AMSpace vuelve a comprobar las ventanas. Si no puede completar la escena, no aplica un reparto parcial. No necesitas volver a guardar la escena.
 
 English
 
-- Each slot is restored using a window from the same app, even if its title has changed. Sizes, positions, floating windows, AMSpace tab order and active tabs are preserved.
-- If a running app is missing several windows, AMSpace recovers minimized windows and requests new ones in the same instance where supported.
-- Documents and apps’ own tabs are not changed. An incomplete restore does not replace the current layout.
+- If windows are missing and at least two saved slots match by app and frame on a single hidden desktop, the confirmation names the desktop AMSpace will switch to.
+- After switching, AMSpace checks the windows again. An incomplete scene does not replace the layout. No need to resave the scene.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.8/AMSpace-universal.zip" length="3685992" type="application/octet-stream" sparkle:version="116" sparkle:shortVersionString="0.10.8" sparkle:edSignature="WVTILA1Je2evxUOw5hk7+t/8/MbCwuc0uUUq9pZTNr8Fa+cG+wcww3qrdqL6DCKVoVpff2vn+RKaE54pEOaKCQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: 8ZnwpAX5MAwWQv1V3gr0EuS+P8XXYUPFJ7XbmzuOqcdodILWLjAxNufBJfob4TwVacD+DNMMCjwn5nQ7b1TPCw==
-length: 2394
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.9/AMSpace-universal.zip" length="3690466" type="application/octet-stream" sparkle:version="117" sparkle:shortVersionString="0.10.9" sparkle:edSignature="ICv2XCQHZtr4GWLTHmNpHrg2AlYtnD+O3/VCAx5/jv7LtDBGoJDFREjVpND+DDqMAzOGUXNUB6E4xV85Xrk+AQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: R86mwX83qSk6lukI298oIylXIEIBOQoE1G3bBGDMHPJscMNydDwIdEVW8TbWjN1ZgHSNq2/QSkspEVxfT3/cAg==
+length: 2047
 -->
