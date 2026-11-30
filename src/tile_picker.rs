@@ -170,7 +170,7 @@ impl Page {
     }
 }
 
-fn gallery_geometry(area: NSRect, count: usize, page_size: usize) -> Gallery {
+fn gallery_geometry(area: NSRect, count: usize) -> Gallery {
     let portrait = area.size.height > area.size.width;
     let columns = if portrait { 2 } else { 4 };
     let rows = count.div_ceil(columns);
@@ -180,9 +180,7 @@ fn gallery_geometry(area: NSRect, count: usize, page_size: usize) -> Gallery {
     let scale = ((width - 80.) / grid_width).clamp(0.1, 1.);
     let (cw, ch, gap) = (cw * scale, ch * scale, 12. * scale);
     let content_height = 16. + rows as f64 * ch + rows.saturating_sub(1) as f64 * gap;
-    let page_rows = page_size.div_ceil(columns);
-    let page_height = 16. + page_rows as f64 * ch + page_rows.saturating_sub(1) as f64 * gap;
-    let height = (page_height + 132. + SCENE_HEIGHT).min(area.size.height - 32.);
+    let height = (content_height + 132. + SCENE_HEIGHT).min(area.size.height - 32.);
     let frame = rect(
         (area.size.width - width) / 2.,
         (area.size.height - height) / 2.,
@@ -626,7 +624,7 @@ impl Picker {
                 document,
                 cards,
                 columns,
-            } = gallery_geometry(area, total, library_size.min(TEMPLATE_KEYS.len()));
+            } = gallery_geometry(area, total);
             let backdrop = plate(root, gallery, 0.96, false, 22.);
             crate::native::hud_surface(backdrop, false, 0.95);
             let scene_page = Page::new(
@@ -1066,7 +1064,7 @@ mod tests {
             rect(-900., -400., 900., 1600.),
             rect(0., 0., 640., 480.),
         ] {
-            let geometry = gallery_geometry(area, Layout::ALL.len(), TEMPLATE_KEYS.len());
+            let geometry = gallery_geometry(area, Layout::ALL.len());
             let gallery = geometry.frame;
             assert_eq!(
                 geometry.columns,
@@ -1116,16 +1114,17 @@ mod tests {
         );
     }
     #[test]
-    fn paged_libraries_reach_every_card_with_stable_geometry_and_gutters() {
+    fn paged_libraries_reach_every_card_and_compact_the_last_page() {
         for area in [
             rect(0., 0., 1600., 900.),
             rect(-1080., -200., 1080., 1889.),
             rect(0., 0., 640., 480.),
         ] {
-            let first = gallery_geometry(area, 10, 10);
-            let last = gallery_geometry(area, 2, 10);
-            assert_eq!(first.frame, last.frame);
-            assert_eq!(first.viewport, last.viewport);
+            let first = gallery_geometry(area, 10);
+            let last = gallery_geometry(area, 2);
+            assert_eq!(first.frame.size.width, last.frame.size.width);
+            assert!(last.viewport.size.height < first.viewport.size.height);
+            assert!(last.viewport.size.height <= last.document.size.height + 0.01);
             assert_eq!(first.cards[0].size, last.cards[0].size);
             let viewport = first.viewport;
             assert!(viewport.size.height > 0.);
