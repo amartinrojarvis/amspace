@@ -4,6 +4,7 @@
 - En arm64, el diagnóstico de Ajustes recuperó su panel desde otro Space sin navegar; dos fixtures flotantes (fijo y redimensionable) se trasladaron sin cambiar el marco ni el escritorio del usuario. Se observaron ocho pasos de colocación de tres ventanas y confirmación final por AX y WindowServer. No se cerró AMSpace para forzar pruebas que requieran inyección global de entrada.
 - Candidata universal `4317e5d`: 331 pruebas pasaron, diez ignoradas; formato, Clippy y plist correctos. Las cinco páginas de Ajustes pasaron en español e inglés, en cuatro tamaños de escritorio, incluidos los extremos del desplazamiento nativo. Se inspeccionó la captura compacta de Ventanas.
 - La primera batería completa conservó las preferencias pero fallaron cinco diagnósticos (gesto/cierre, foco, apilamiento, borde y escenas). El diagnóstico de borde registró `seguro=true` y la sesión identificó al propietario de Entrada segura. El nuevo preflight rechazó esa misma sesión antes de crear ventanas. No se desactivó ni se sorteó la protección.
+- Al liberarse Entrada segura, `scripts/e2e.sh` pasó los 13 diagnósticos con el mismo binario universal y sin modificar las preferencias persistentes. Se confirmaron cierre de pestañas, foco, apilamiento, oclusión, observadores AX, redimensionado, escenas y atajos.
 - Con el motor optimizado y antes de activarse Entrada segura, `check-scene-launch.sh` pasó los 24 escenarios físicos, incluida la restauración de tres ventanas sin tocar las dos de la pantalla secundaria.
 
 ### Trabajo de integración anterior a la publicación
