@@ -916,16 +916,18 @@ pub fn visible_normal_window_ids() -> Option<std::collections::HashSet<(i32, u32
 
 #[cfg(test)]
 mod tests {
-    use super::classify_event;
+    use super::*;
     /// One real JSON-parsed compositor list exercising every malformed-row
     /// shape: unknown layer, missing bounds, ownerless row, negative id,
     /// oversized id, plus well-formed onscreen and offscreen windows.
     fn fixture_list(json: &str) -> Retained<AnyObject> {
         use crate::native::Obj;
+        use objc2_foundation::NSString;
         unsafe {
-            let json = ns_string!(json);
-            let data: Obj = msg_send![json, dataUsingEncoding:4usize];
-            msg_send![class!(NSJSONSerialization), JSONObjectWithData:data, options:0usize, error:ptr::null_mut::<Obj>()]
+            let text = NSString::from_str(json);
+            let data: Obj = msg_send![&*text, dataUsingEncoding:4usize];
+            let value: Option<Retained<AnyObject>> = msg_send![class!(NSJSONSerialization), JSONObjectWithData:data, options:0usize, error:ptr::null_mut::<Obj>()];
+            value.expect("JSON fixture")
         }
     }
 
@@ -946,7 +948,6 @@ mod tests {
 
     #[test]
     fn malformed_compositor_rows_do_not_suppress_valid_tiles() {
-        use super::*;
         use crate::native::rect;
         objc2::rc::autoreleasepool(|_| {
             let objects = fixture_list(FIXTURE);
