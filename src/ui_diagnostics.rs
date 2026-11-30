@@ -1070,6 +1070,12 @@ pub(crate) fn check_tab_focus_click(
     }
 }
 
+fn with_fixture_app(f: impl FnOnce(&mut App) -> Result<(), String>) -> Result<(), String> {
+    let mut result = Err("El diagnóstico perdió el préstamo de su instancia UI.".into());
+    with_app(|app| result = f(app));
+    result
+}
+
 /// Exercise the production × callback against a disposable foreign window.
 pub(crate) fn check_reentrant_close(
     manager: &mut crate::tile_manager::Manager,
@@ -1105,27 +1111,25 @@ pub(crate) fn check_reentrant_close(
         pump(0.05);
         let result = (|| -> Result<(), String> {
             // A destructive action must expire while AX keeps the UI busy.
-            APP.with(|cell| {
-                let _borrowed = cell.borrow_mut();
+            with_app(|_| {
                 let _: bool = msg_send![close, sendAction:sel!(closeTileTab:), to:target_ptr];
                 pump(0.38);
             });
+            pump(0.035);
             if tab_delivery::pending_count() != 0 || ws::ordered_in(id) != Some(true) {
                 return Err("Un cierre caducado se entregó o quedó pendiente.".into());
             }
             // Pausing after the click, before delivery, must keep the window open.
-            APP.with(|cell| {
-                let mut borrowed = cell.borrow_mut();
+            with_app(|app| {
                 let _: bool = msg_send![close, sendAction:sel!(closeTileTab:), to:target_ptr];
-                borrowed.as_mut().unwrap().tiling_paused = true;
+                app.tiling_paused = true;
             });
             pump(0.035);
             if tab_delivery::pending_count() != 0 || ws::ordered_in(id) != Some(true) {
                 return Err("Un cierre encolado ignoró la pausa de Mosaico.".into());
             }
-            APP.with(|cell| -> Result<(), String> {
-                let mut borrowed = cell.borrow_mut();
-                borrowed.as_mut().unwrap().tiling_paused = false;
+            with_fixture_app(|app| {
+                app.tiling_paused = false;
                 let _: bool = msg_send![close, sendAction:sel!(closeTileTab:), to:target_ptr];
                 pump(0.025);
                 if tab_delivery::pending_count() != 1 || ws::ordered_in(id) != Some(true) {
@@ -1246,8 +1250,7 @@ pub(crate) fn check_tab_pan(
             if matches!(delivery, TabPanDelivery::Immediate) {
                 pump(0.035);
             } else {
-                APP.with(|cell| -> Result<(), String> {
-                    let mut borrowed = cell.borrow_mut();
+                with_fixture_app(|app| {
                     pump(if matches!(delivery, TabPanDelivery::Expired) {
                         0.38
                     } else {
@@ -1271,7 +1274,7 @@ pub(crate) fn check_tab_pan(
                         );
                     }
                     if matches!(delivery, TabPanDelivery::Paused) {
-                        borrowed.as_mut().unwrap().tiling_paused = true;
+                        app.tiling_paused = true;
                     }
                     if matches!(delivery, TabPanDelivery::Cancelled) {
                         let _: () = msg_send![gesture, setEnabled:false];
@@ -1283,8 +1286,7 @@ pub(crate) fn check_tab_pan(
             APP.with(|cell| inspect_preview(&cell.borrow().as_ref().unwrap().tile_manager))?;
             queue(2, release, release_option)?;
             if reentrant || matches!(delivery, TabPanDelivery::ExpiredEnd) {
-                APP.with(|cell| -> Result<(), String> {
-                    let _borrowed = cell.borrow_mut();
+                with_fixture_app(|_| {
                     pump(if matches!(delivery, TabPanDelivery::ExpiredEnd) {
                         0.38
                     } else {
