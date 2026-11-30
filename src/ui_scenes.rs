@@ -148,15 +148,15 @@ fn prepare_app(
         if count == 1 {
             let app: Obj = msg_send![apps, firstObject];
             let pid: i32 = msg_send![app, processIdentifier];
-            let Some((windows, complete)) = ax::scene_window_inventory(pid) else {
+            let Some(inventory) = ax::window_inventory(pid) else {
                 return (preparation_result(false), false);
             };
-            let mut windows: Vec<_> = windows.into_iter().collect();
+            let mut windows: Vec<_> = inventory.windows.into_iter().collect();
             windows.sort_unstable_by_key(|(id, _)| *id);
             let local = |id| {
                 crate::spaces::window_space(id).is_some_and(|space| context.contains_space(space))
             };
-            let all_local = complete && windows.iter().all(|(id, _)| local(*id));
+            let all_local = inventory.complete && windows.iter().all(|(id, _)| local(*id));
             let local_windows = || {
                 all_local
                     && crate::window_server::transition_windows().is_some_and(|compositor| {

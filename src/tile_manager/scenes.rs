@@ -516,10 +516,9 @@ impl Manager {
                 .or_else(|| {
                     elements
                         .entry(pid)
-                        .or_insert_with(|| {
-                            ax::scene_window_inventory(pid).map(|(windows, _)| windows)
-                        })
+                        .or_insert_with(|| ax::window_inventory(pid))
                         .as_ref()?
+                        .windows
                         .get(&id)
                         .cloned()
                 })

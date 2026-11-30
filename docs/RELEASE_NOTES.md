@@ -1,10 +1,12 @@
-AMSpace 0.10.15 — Ajuste automático del mosaico.
+AMSpace 0.10.16 — Finder y otras ventanas en el mosaico.
 
-- Si una app impone un tamaño mínimo al redimensionar su ventana, el mosaico reajusta la distribución del escritorio y la pantalla afectados sin esperar otro aviso ni añadir sondeo periódico.
+- El mosaico incorpora las ventanas verificadas de Finder y otras apps aunque macOS devuelva una entrada auxiliar sin identificar.
+- El selector avisa si ha guardado la plantilla pero no hay ventanas en mosaico en esa pantalla.
 
 English
 
-- When an app enforces a minimum window size during resizing, Mosaic recalculates the layout on the affected desktop and display without waiting for another notification or adding periodic polling.
+- Tiling admits verified Finder and other app windows even when macOS reports an unidentified auxiliary entry.
+- The picker now tells you when it saved a layout but there are no tiled windows on that display.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

@@ -22,6 +22,9 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
             "The display or its windows changed. Click Review."
         }
         "No hay ventanas en mosaico para guardar." => "There are no tiled windows to save.",
+        "Plantilla guardada. Aún no hay ventanas en mosaico en esta pantalla." => {
+            "Layout saved. There are no tiled windows on this display yet."
+        }
         "Hay un grupo de pestañas que no pertenece a la escena. Sepáralo antes de cargar." => {
             "A tab group is not part of the scene. Separate it before loading."
         }

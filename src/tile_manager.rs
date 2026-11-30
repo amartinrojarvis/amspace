@@ -5554,8 +5554,9 @@ impl Manager {
                     .or_else(|| {
                         app_windows
                             .entry(pid)
-                            .or_insert_with(|| ax::application_windows(pid))
+                            .or_insert_with(|| ax::window_inventory(pid))
                             .as_ref()?
+                            .windows
                             .get(&id)
                             .cloned()
                     })
@@ -5572,9 +5573,9 @@ impl Manager {
             if geometry.is_none()
                 && let Some(fresh) = app_windows
                     .entry(pid)
-                    .or_insert_with(|| ax::application_windows(pid))
+                    .or_insert_with(|| ax::window_inventory(pid))
                     .as_ref()
-                    .and_then(|windows| windows.get(&id))
+                    .and_then(|inventory| inventory.windows.get(&id))
                     .cloned()
                 && ax::tileable(fresh.0)
             {
@@ -5703,7 +5704,7 @@ impl Manager {
                             // one live slot at this frame, absent from AXWindows.
                             let ax_windows = app_windows
                                 .entry(pid)
-                                .or_insert_with(|| ax::application_windows(pid));
+                                .or_insert_with(|| ax::window_inventory(pid));
                             let previous = self
                                 .constrained
                                 .get(&old)
@@ -5712,7 +5713,7 @@ impl Manager {
                                 .or_else(|| ws::bounds(old));
                             if ax_windows
                                 .as_ref()
-                                .is_some_and(|windows| !windows.contains_key(&old))
+                                .is_some_and(|inventory| inventory.confirms_absence(old))
                                 && previous.is_some_and(|previous| same_tab_frame(previous, frame))
                             {
                                 first_tabs.push(old);

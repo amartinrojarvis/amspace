@@ -418,41 +418,56 @@ fn inventory_window_id(window: Cf) -> Result<Option<u32>, ()> {
     }
 }
 
-/// One per-process snapshot for a reconciliation pass. A failed read is not an
-/// empty application; callers cache that failure only until the next pass.
+/// Strict inventory for callers that also use a missing ID as evidence.
 pub fn application_windows(pid: i32) -> Option<std::collections::HashMap<u32, Owned>> {
-    window_inventory(pid, false).map(|(windows, _)| windows)
+    let inventory = window_inventory(pid)?;
+    inventory.complete.then_some(inventory.windows)
 }
 
-/// Keep positively identified windows for a scene. An unidentifiable sibling
-/// doesn't erase them, but the partial snapshot cannot justify opening more.
-pub(crate) fn scene_window_inventory(
-    pid: i32,
-) -> Option<(std::collections::HashMap<u32, Owned>, bool)> {
-    window_inventory(pid, true)
+pub(crate) struct WindowInventory<T = Owned> {
+    pub(crate) windows: std::collections::HashMap<u32, T>,
+    pub(crate) complete: bool,
 }
 
-fn window_inventory(
-    pid: i32,
-    partial: bool,
-) -> Option<(std::collections::HashMap<u32, Owned>, bool)> {
+impl<T> WindowInventory<T> {
+    pub(crate) fn confirms_absence(&self, id: u32) -> bool {
+        self.complete && !self.windows.contains_key(&id)
+    }
+}
+
+/// Identified windows remain useful even when an unrelated AX row has no ID.
+/// Only a complete inventory can be used as proof that a window is absent.
+pub(crate) fn window_inventory(pid: i32) -> Option<WindowInventory> {
     let windows = attr(application(pid)?.0, "AXWindows")?;
     if unsafe { CFGetTypeID(windows.0) != CFArrayGetTypeID() } {
         return None;
     }
-    let mut identified = std::collections::HashMap::new();
-    let mut complete = true;
-    for window in array(windows.0) {
-        match inventory_window_id(window) {
-            Ok(Some(id)) => {
-                identified.insert(id, Owned::new(unsafe { CFRetain(window) })?);
+    Some(collect_window_inventory(array(windows.0).map(|window| {
+        let Some(id) = inventory_window_id(window)? else {
+            return Ok(None);
+        };
+        let element = Owned::new(unsafe { CFRetain(window) }).ok_or(())?;
+        Ok(Some((id, element)))
+    })))
+}
+
+fn collect_window_inventory<T>(
+    rows: impl Iterator<Item = Result<Option<(u32, T)>, ()>>,
+) -> WindowInventory<T> {
+    let mut inventory = WindowInventory {
+        windows: std::collections::HashMap::new(),
+        complete: true,
+    };
+    for row in rows {
+        match row {
+            Ok(Some((id, window))) => {
+                inventory.windows.insert(id, window);
             }
             Ok(None) => {}
-            Err(()) if partial => complete = false,
-            Err(()) => return None,
+            Err(()) => inventory.complete = false,
         }
     }
-    Some((identified, complete))
+    inventory
 }
 /// The AXTabGroup element identifies the native tabbed window across selected
 /// NSWindow IDs. Retain that identity; tab buttons and titles are not stable.
@@ -1273,6 +1288,21 @@ mod placement_tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn unidentified_sibling_keeps_two_verified_windows_without_proving_absence() {
+        let rows = [Ok(Some((31, "first"))), Err(()), Ok(Some((42, "second")))];
+        let inventory = collect_window_inventory(rows.into_iter());
+        assert_eq!(
+            inventory.windows,
+            std::collections::HashMap::from([(31, "first"), (42, "second")])
+        );
+        assert!(!inventory.confirms_absence(99));
+
+        let inventory = collect_window_inventory([rows[0], Ok(None), rows[2]].into_iter());
+        assert!(inventory.confirms_absence(99)); // An identified AXDesktop is ignored.
+        assert!(!inventory.confirms_absence(31));
     }
     #[test]
     #[ignore = "read-only Finder inventory; requires AX and a visible disposable Finder folder"]

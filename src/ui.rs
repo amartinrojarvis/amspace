@@ -3243,6 +3243,11 @@ impl App {
         };
         if applied {
             self.tile_manager.tick(defaults);
+            if context.desktop.order.is_empty() {
+                self.feedback(crate::i18n::tr(
+                    "Plantilla guardada. Aún no hay ventanas en mosaico en esta pantalla.",
+                ));
+            }
         } else {
             self.feedback(crate::i18n::tr(
                 "La pantalla o sus ventanas han cambiado. Abre de nuevo el selector.",
