@@ -1,21 +1,19 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.11</title><pubDate>Mon, 30 Nov 2026 10:01:54 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.11 — Restauración verificable de escenas.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.12</title><pubDate>Mon, 30 Nov 2026 10:22:00 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.12 — Ajustes en el escritorio actual.
 
-- AMSpace coordina el cambio de escritorio, la recuperación de ventanas y el mosaico como una sola operación. Reutiliza ventanas abiertas, incluidas las de otra pantalla, antes de abrir otras.
-- La carga comprueba los marcos, los escritorios, las ventanas minimizadas y la pestaña al frente de cada grupo antes de anunciar éxito. Si macOS no completa un paso, indica el motivo y distingue si se pudo verificar la recuperación.
-- Usa eventos de macOS y comprobaciones acotadas solo mientras hay una carga en curso; no añade un reloj en reposo.
+- Al hacer clic derecho en la barra de menús, Ajustes se abre en la pantalla y el escritorio que estás usando, aunque se hubiese quedado abierto en otro escritorio.
+- Puedes cerrar los avisos con la × o arrastrándolos hacia arriba. Un gesto corto o lateral los deja en su sitio, y el aviso no roba el foco.
 
 English
 
-- AMSpace coordinates Space navigation, window recovery and tiling as one operation. It reuses open windows, including those on other displays, before opening new ones.
-- Scene loading checks frames, desktops, minimized windows and the front tab of each stack before announcing success. If macOS cannot complete a step, AMSpace reports the reason and whether recovery was verified.
-- Uses macOS events and bounded checks only during an active restore; no idle timer is added.
+- Right-clicking the menu bar item opens Settings on your current screen and desktop, even if the panel was left open on another desktop.
+- Dismiss notifications with the × or by dragging them up. Short or sideways drags leave them in place, and notifications don't take keyboard focus.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.11/AMSpace-universal.zip" length="3735222" type="application/octet-stream" sparkle:version="119" sparkle:shortVersionString="0.10.11" sparkle:edSignature="DcmqZBVC27M82F1PWwBuvDKDiqtCXOF/DDxWfWWLOHDQNjtXJIYFYknhpVWFibyBGY5lZxBGeI10y1Kfta6DAw=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: iWfO5Z1mqgyGc3l8fSIpamnqn8Y+RfwpzS4dwXax+8u3lZW/ex4YZwkH5gPoM0pQiUt1r/pp7I59yeJWJncwCw==
-length: 2445
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.12/AMSpace-universal.zip" length="3755459" type="application/octet-stream" sparkle:version="120" sparkle:shortVersionString="0.10.12" sparkle:edSignature="eV6gJAzbD0zP7L1osHZYIxS7rr80ia5RJc96eAAGTr6E0ABR5rJ7ENHWJxVE6GL+glYCyAWB9fJIt46wyP5ODA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: Q+0qyhUhoKn9EB2SIu5a/Hi/SS69/+5f8PwKfo52aNhfb+8wposs5I2wWH4z79m4gMDcaSB9B+T6XByugJVhBg==
+length: 2014
 -->
