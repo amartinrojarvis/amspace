@@ -247,7 +247,7 @@ pub(crate) fn apply_scene_fixture(
     finish_scene_fixture(manager, defaults, &mut apply)
 }
 
-fn finish_scene_fixture(
+pub(crate) fn finish_scene_fixture(
     manager: &mut Manager,
     defaults: Obj,
     apply: &mut scenes::SceneApply,

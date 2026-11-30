@@ -1838,6 +1838,27 @@ fn approve_fixture_scene(app: &mut App) -> Result<(), String> {
         return Err("El fixture no debe cambiar el escritorio del usuario.".into());
     }
     app.confirm_scene(entry, &origin, plan);
+    // Most fixture flows keep their App off the global slot. Drive only the
+    // native placement phase here; launch/button tests use the real callback.
+    if matches!(
+        app.scene_restore.as_ref().map(|r| &r.phase),
+        Some(RestorePhase::Applying { .. })
+    ) {
+        let Some(Restore {
+            phase: RestorePhase::Applying { mut apply, partial },
+            ..
+        }) = app.scene_restore.take()
+        else {
+            unreachable!("fixture placement phase changed");
+        };
+        let defaults = Retained::as_ptr(&app.defaults) as Obj;
+        crate::tile_manager::close_diagnostics::finish_scene_fixture(
+            &mut app.tile_manager,
+            defaults,
+            &mut apply,
+        )?;
+        app.scene_applied(partial);
+    }
     Ok(())
 }
 
