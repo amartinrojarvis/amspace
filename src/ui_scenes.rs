@@ -36,10 +36,12 @@ struct SceneLaunch {
     deadline: Instant,
     pending: Vec<(String, Receiver<bool>, bool)>,
     reserved: Vec<Option<SceneWindow>>,
+    confirmed: Vec<Option<u32>>,
 }
 
 struct SceneProblem {
     detail: String,
+    choices: Vec<Option<u32>>,
     apps: Vec<(String, Retained<AnyObject>)>,
     can_apply: bool,
     complete: bool,
@@ -60,6 +62,11 @@ fn missing_apps<'a>(
         available.extend(
             row.candidates
                 .iter()
+                .filter(|candidate| {
+                    row.title
+                        .as_deref()
+                        .is_none_or(|title| title.is_empty() || title == candidate.title)
+                })
                 .map(|c| c.id)
                 .filter(|id| !used.contains(id)),
         );
@@ -119,7 +126,7 @@ fn prepare_app(id: &str, url: &AnyObject, titles: &[Option<&str>]) -> Receiver<b
             let pid: i32 = msg_send![app, processIdentifier];
             let visible = scene_desktops();
             let windows = ax::application_windows(pid);
-            if !prepared && windows.as_ref().is_some_and(HashMap::is_empty) {
+            if windows.as_ref().is_some_and(HashMap::is_empty) {
                 let current: Option<Retained<AnyObject>> = msg_send![app, bundleURL];
                 if let Some(url) = current {
                     // A running app without windows (for instance Finder) can
@@ -152,7 +159,7 @@ fn prepare_app(id: &str, url: &AnyObject, titles: &[Option<&str>]) -> Receiver<b
                 let Some(slot) = exact.or_else(fallback) else {
                     continue;
                 };
-                if ax::restore_minimized_window(window.0) {
+                if ax::restore_minimized_window(window.0, !title.is_empty() && exact.is_some()) {
                     prepared = true;
                     remaining.swap_remove(slot);
                 }
@@ -280,8 +287,16 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
     with_app(|app| {
         app.scene_prompt_open = false;
         match response {
-            Some(Decision::Prepare) => app.resume_scene(entry, &origin, problem.apps, true),
-            Some(Decision::Apply) => app.resume_scene(entry, &origin, Vec::new(), problem.complete),
+            Some(Decision::Prepare) => {
+                app.resume_scene(entry, &origin, &problem.choices, problem.apps, true)
+            }
+            Some(Decision::Apply) => app.resume_scene(
+                entry,
+                &origin,
+                &problem.choices,
+                Vec::new(),
+                problem.complete,
+            ),
             Some(Decision::Review) => app.review_scene_problem(&entry, &problem.detail),
             _ => {}
         }
@@ -959,6 +974,7 @@ impl App {
                 review,
                 SceneProblem {
                     detail,
+                    choices,
                     apps,
                     can_apply,
                     complete,
@@ -1016,6 +1032,7 @@ impl App {
         &mut self,
         entry: scene_library::Entry,
         origin: &SceneReview,
+        previous: &[Option<u32>],
         apps: Vec<(String, Retained<AnyObject>)>,
         require_complete: bool,
     ) {
@@ -1028,9 +1045,8 @@ impl App {
             }
         };
         let choices = self.scene_choices(&entry.id, &review);
-        let previous = self.scene_choices(&entry.id, origin);
         let prepare = !apps.is_empty() && open_missing(defaults);
-        if review.adds_extras(&choices, origin, &previous)
+        if review.adds_extras(&choices, origin, previous)
             || previous
                 .iter()
                 .zip(&choices)
@@ -1085,6 +1101,7 @@ impl App {
                             deadline: Instant::now() + Duration::from_secs(10),
                             pending,
                             reserved,
+                            confirmed: choices,
                         },
                     ),
                     0.25,
@@ -1093,16 +1110,11 @@ impl App {
                 return;
             }
         }
-        if require_complete
-            && self
-                .scene_choices(&entry.id, &review)
-                .iter()
-                .any(Option::is_none)
-        {
+        if require_complete && choices.iter().any(Option::is_none) {
             self.offer_scene_choices(entry, review, false);
             return;
         }
-        if let Err(message) = self.apply_quick_scene(defaults, &entry.id, &review) {
+        if let Err(message) = self.apply_scene_choices(defaults, &review, choices) {
             self.review_scene_problem(&entry, &message);
         }
     }
@@ -1168,7 +1180,7 @@ impl App {
         }
         self.kick_tiling();
         if choices.iter().any(Option::is_none)
-            || review.adds_extras(&choices, &origin, &self.scene_choices(&entry.id, &origin))
+            || review.adds_extras(&choices, &origin, &launch.confirmed)
         {
             self.offer_scene_choices(entry, review, false);
             return;
@@ -1185,15 +1197,6 @@ impl App {
             .and_then(|panel| panel.captured_windows.get(id))
             .map(Vec::as_slice);
         quick_choices(review, remembered)
-    }
-
-    fn apply_quick_scene(
-        &mut self,
-        defaults: Obj,
-        id: &str,
-        review: &SceneReview,
-    ) -> Result<(), String> {
-        self.apply_scene_choices(defaults, review, self.scene_choices(id, review))
     }
 
     fn apply_scene_choices(
@@ -1500,7 +1503,7 @@ fn approve_fixture_scene(app: &mut App) -> Result<(), String> {
     if !plan.complete || !plan.apps.is_empty() {
         return Err("El plan no identificó las ventanas abiertas del fixture.".into());
     }
-    app.resume_scene(entry, &origin, Vec::new(), true);
+    app.resume_scene(entry, &origin, &plan.choices, Vec::new(), true);
     Ok(())
 }
 
@@ -2090,12 +2093,63 @@ pub(crate) fn check_scene_fixture(
                     }
                     super::diagnostics::pump(0.08);
                 }
-                let _ = APP.with(|cell| cell.borrow_mut().take());
+                let mut app = APP.with(|cell| cell.borrow_mut().take()).unwrap();
                 let still_pid: i32 = msg_send![&running_app, processIdentifier];
                 if still_pid != pid || running() != 1 {
                     return Err("La recuperación reemplazó la instancia ya abierta.".into());
                 }
                 println!("PASS: recuperar una app oculta conserva su instancia y sus ventanas.");
+                let last = launched[2];
+                let element =
+                    ax::window_for_id(pid, last).ok_or("Falta la ventana que se minimizará")?;
+                let signal = std::path::Path::new(&path.to_string()).join("minimize");
+                std::fs::File::create_new(signal).map_err(|err| err.to_string())?;
+                let end = Instant::now() + Duration::from_secs(3);
+                while !ax::flag(element.0, "AXMinimized")
+                    || ws::owned_visible_frame(pid, last).is_some()
+                {
+                    if Instant::now() >= end {
+                        return Err("El fixture no minimizó la ventana original.".into());
+                    }
+                    super::diagnostics::pump(0.08);
+                }
+                let mut recovery = entry.displays[0].clone();
+                let g = recovery.geometry.as_mut().unwrap();
+                recovery.bundles = vec![bundle.clone()];
+                recovery.distribution.clear();
+                g.frames = vec![g.frames[3]];
+                g.titles = vec![g.titles[3].clone()];
+                g.tiled = 0;
+                let review = app.tile_manager.review_scene(defaults, &[recovery])?;
+                let choices = quick_choices(&review, None);
+                if choices != [None]
+                    || review.rows[0].candidates.len() != 2
+                    || missing_apps(&review, &choices).collect::<Vec<_>>() != [bundle.as_str()]
+                {
+                    return Err(
+                        "Otras ventanas visibles ocultaron del plan la original minimizada.".into(),
+                    );
+                }
+                println!(
+                    "PASS: la ventana minimizada sigue en el plan aunque la app tenga otras ventanas visibles."
+                );
+                let title = review.rows[0].title.as_deref();
+                let opened = prepare_app(&bundle, &fixture_url, &[title]);
+                if opened.try_recv() != Ok(true) {
+                    return Err("AX no aceptó recuperar la ventana minimizada del fixture.".into());
+                }
+                let end = Instant::now() + Duration::from_secs(2);
+                while ws::owned_visible_frame(pid, last).is_none()
+                    || ax::geometry(element.0).is_none()
+                {
+                    if Instant::now() >= end {
+                        return Err("La solicitud no recuperó la ventana minimizada.".into());
+                    }
+                    super::diagnostics::pump(0.08);
+                }
+                println!(
+                    "PASS: la preparación recupera la ventana original y conserva la instancia."
+                );
                 for &id in &ids[1..] {
                     recover_fixture_window(fixture_pid, id, &mut restore)?;
                 }

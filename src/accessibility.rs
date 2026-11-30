@@ -384,9 +384,14 @@ pub(crate) fn request_minimize(window: Cf) -> bool {
     )
 }
 
-pub(crate) fn restore_minimized_window(window: Cf) -> bool {
+pub(crate) fn restore_minimized_window(window: Cf, identified: bool) -> bool {
     !window.is_null()
-        && attr(window, "AXSubrole").is_some_and(|v| equals_text(v.0, "AXStandardWindow"))
+        && attr(window, "AXRole").is_some_and(|v| equals_text(v.0, "AXWindow"))
+        && attr(window, "AXSubrole").is_none_or(|v| {
+            equals_text(v.0, "AXStandardWindow")
+                || equals_text(v.0, "AXUnknown")
+                || (identified && equals_text(v.0, "AXDialog"))
+        })
         && !flag(window, "AXModal")
         && !flag(window, "AXFullScreen")
         && !system_utility_window(window)

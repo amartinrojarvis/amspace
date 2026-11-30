@@ -38,12 +38,16 @@ int main(void) {
                 [window setFrame:[window frameRectForContentRect:content] display:YES];
             });
         }
-        NSURL *hideRequest = [[NSBundle.mainBundle.bundleURL URLByDeletingLastPathComponent]
-                               URLByAppendingPathComponent:@"hide"];
+        NSURL *directory = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent;
+        NSURL *hideRequest = [directory URLByAppendingPathComponent:@"hide"];
+        NSURL *minimizeRequest = [directory URLByAppendingPathComponent:@"minimize"];
         [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
-            if (![NSFileManager.defaultManager fileExistsAtPath:hideRequest.path]) return;
-            [timer invalidate];
-            [app hide:nil];
+            NSFileManager *files = NSFileManager.defaultManager;
+            if ([files removeItemAtURL:hideRequest error:NULL]) [app hide:nil];
+            if ([files removeItemAtURL:minimizeRequest error:NULL]) {
+                [windows.lastObject miniaturize:nil];
+                [timer invalidate];
+            }
         }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC),
                        dispatch_get_main_queue(), ^{ [app terminate:nil]; });

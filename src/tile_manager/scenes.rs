@@ -1022,7 +1022,7 @@ impl Manager {
             let visible = spaces::visible_desktops();
             for w in minimized.into_iter().rev() {
                 if visible.contains(&w.source) && ax::window_id(w.element.0) == Some(w.id) {
-                    ax::restore_minimized_window(w.element.0);
+                    ax::restore_minimized_window(w.element.0, true);
                 }
             }
             restore_placements(&touched, &chosen);
