@@ -4,6 +4,7 @@
 - En el árbol aislado de `7e4517b6a8`, `./scripts/check.sh` aprobó 324 pruebas (diez ignoradas), formato, Clippy y plist. Pasó [CI de macOS](https://github.com/amartinrojarvis/amspace/actions/runs/46362493950) y se generó el bundle universal arm64/x86_64.
 - Pasaron los 13 diagnósticos nativos y la comprobación de preferencias intactas. Incluyen 246 arrastres y retornos sobre ventanas AX desechables en las ocho plantillas, entrega única del cierre reentrante, caducidad y pausa sin cerrar, ajuste en vivo, atajos y restauración de escenas.
 - Las cinco descargas de [v0.10.4](https://github.com/amartinrojarvis/amspace/releases/tag/v0.10.4) coincidieron con los archivos locales. El ZIP inmutable (`26ed283a27`) y el DMG público pasaron Ed25519; el montaje en solo lectura conservó la disposición del instalador y contenía el ejecutable probado, build 112, con firma ad hoc válida.
+- El catálogo `62fa3904aa` devolvió los mismos bytes firmados desde la URL de Sparkle, tanto sin compresión como con las cabeceras de AMSpace 0.10.3. Las dos respuestas pasaron Ed25519 y anuncian 0.10.4, build 112, con la URL del ZIP comprobado.
 - No se midió la latencia hasta el píxel, el consumo energético ni el comportamiento durante una sesión prolongada. No se probó ejecución en Intel ni la instalación sobre la app en uso.
 
 ## 0.10.3/build 111 — Recuperación de observadores AX
