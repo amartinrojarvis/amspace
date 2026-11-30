@@ -22,8 +22,14 @@ enum RestorePhase {
         deadline: Instant,
         desktops: Vec<(u32, u64)>,
         screens: Vec<crate::native::ScreenGeometry>,
+        confirmed: bool,
     },
     Ask(SceneReview),
+    Navigating {
+        target: u64,
+        desktops: Vec<(u32, u64)>,
+        screens: Vec<crate::native::ScreenGeometry>,
+    },
     Waiting(SceneReview, SceneLaunch),
 }
 
@@ -210,6 +216,7 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
                 deadline,
                 desktops,
                 screens,
+                confirmed,
             } => {
                 let defaults = Retained::as_ptr(&app.defaults) as Obj;
                 let result = app.scene_access(defaults).and_then(|()| {
@@ -230,13 +237,22 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
                             RestorePhase::Settling {
                                 deadline,
                                 desktops,
+                                confirmed,
                                 screens,
                             },
                             0.125,
                         );
                         return Ok(());
                     }
-                    app.begin_scene(defaults, restore.entry)
+                    if confirmed {
+                        let review = app
+                            .tile_manager
+                            .review_scene(defaults, &restore.entry.displays)?;
+                        app.resume_scene(restore.entry, &review);
+                        Ok(())
+                    } else {
+                        app.begin_scene(defaults, restore.entry)
+                    }
                 });
                 if let Err(message) = result {
                     app.show_notice(&message, crate::discovery::NoticeKind::Error);
@@ -244,14 +260,20 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
             }
             RestorePhase::Ask(origin) => {
                 app.scene_prompt_open = true;
-                prompt = Some((restore.entry, origin));
+                let choices = app.scene_choices(&restore.entry.id, &origin);
+                let alternate = scene_desktop_hint(&origin, &choices);
+                prompt = Some((restore.entry, origin, alternate));
+            }
+            RestorePhase::Navigating { .. } => {
+                // Only the native switch completion may release this phase.
+                app.scene_restore = Some(restore);
             }
             RestorePhase::Waiting(origin, launch) => {
                 app.update_scene_launch(restore.entry, origin, launch);
             }
         }
     });
-    let Some((entry, origin)) = prompt else {
+    let Some((entry, origin, alternate)) = prompt else {
         return;
     };
     // The native modal runs its own loop. Do not hold the App borrow while it is up.
@@ -262,10 +284,18 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
             "Load “{}” as saved?",
             entry.name
         );
-        let warning = crate::tr_format!(
-            "Algunas ventanas actuales podrían desaparecer del escritorio. Se minimizarán sin cerrarse.",
-            "Some current windows may disappear from the desktop. They’ll be minimized, not closed."
-        );
+        let warning = if let Some((_, desktop)) = &alternate {
+            crate::tr_format!(
+                "Hay ventanas de la escena en {}. Se cambiará a ese escritorio. Las ventanas que sobren allí se minimizarán sin cerrarse.",
+                "Some scene windows are in {}. AMSpace will switch there and minimize extra windows without closing them.",
+                desktop
+            )
+        } else {
+            crate::tr_format!(
+                "Algunas ventanas actuales podrían desaparecer del escritorio. Se minimizarán sin cerrarse.",
+                "Some current windows may disappear from the desktop. They’ll be minimized, not closed."
+            )
+        };
         let _: () = msg_send![&alert, setMessageText:&*NSString::from_str(&title)];
         let _: () = msg_send![&alert, setInformativeText:&*NSString::from_str(&warning)];
         let _: Obj = msg_send![&alert, addButtonWithTitle:&*NSString::from_str(tr("Cargar"))];
@@ -278,7 +308,11 @@ pub(super) extern "C-unwind" fn launch_progress(target: Obj, _: Sel, _: Obj) {
     with_app(|app| {
         app.scene_prompt_open = false;
         if confirmed {
-            app.resume_scene(entry, &origin);
+            if let Some((id, _)) = alternate {
+                app.navigate_to_scene(entry, &origin, id);
+            } else {
+                app.resume_scene(entry, &origin);
+            }
         }
     });
 }
@@ -287,6 +321,69 @@ fn scene_desktops() -> Vec<(u32, u64)> {
     let mut desktops = crate::spaces::visible_desktops();
     desktops.sort_unstable();
     desktops
+}
+
+// Only use the compositor to propose a desktop. It cannot authorize writing
+// to an offscreen window; the ordinary AX review runs again after arrival.
+fn scene_desktop_hint(review: &SceneReview, choices: &[Option<u32>]) -> Option<(u64, String)> {
+    let missing: Vec<_> = review
+        .rows
+        .iter()
+        .zip(choices)
+        .filter(|(row, choice)| row.available && choice.is_none())
+        .filter_map(|(row, _)| Some((row.bundle.as_str(), ax::integral_frame(row.frame?))))
+        .collect();
+    if missing.is_empty() || review.has_unavailable_destinations() {
+        return None;
+    }
+    let visible = scene_desktops();
+    let desktops = crate::spaces::settings_desktops();
+    let mut bundles = HashMap::new();
+    let mut matches = Vec::new();
+    for window in crate::window_server::transition_windows()? {
+        if window.onscreen || window.layer != 0 {
+            continue;
+        }
+        let Some(frame) = window.frame else { continue };
+        let bundle = bundles
+            .entry(window.pid)
+            .or_insert_with(|| crate::tile_rules::application_id(window.pid));
+        let Some(bundle) = bundle.as_deref() else {
+            continue;
+        };
+        let frame = ax::integral_frame(frame);
+        let Some(slot) = missing.iter().position(|hint| *hint == (bundle, frame)) else {
+            continue;
+        };
+        let Some(space) = crate::spaces::window_space(window.id) else {
+            continue;
+        };
+        if visible.iter().any(|&(_, id)| id == space)
+            || !desktops.iter().any(|desktop| desktop.id == space)
+        {
+            continue;
+        }
+        matches.push((space, slot));
+    }
+    let space = agreed_scene_desktop(&matches)?;
+    let desktop = desktops.iter().find(|desktop| desktop.id == space)?;
+    Some((space, desktop.title()))
+}
+
+fn agreed_scene_desktop(matches: &[(u64, usize)]) -> Option<u64> {
+    let &(space, first) = matches.first()?;
+    // One match could be an unrelated window. Require two distinct saved
+    // slots and never choose between matching windows in competing desktops.
+    (matches.iter().all(|&(id, _)| id == space) && matches.iter().any(|&(_, slot)| slot != first))
+        .then_some(space)
+}
+
+#[cfg(test)]
+#[test]
+fn alternate_desktop_requires_two_distinct_slots_on_one_hidden_space() {
+    assert_eq!(agreed_scene_desktop(&[(1, 0), (1, 2)]), Some(1));
+    assert_eq!(agreed_scene_desktop(&[(1, 0), (1, 0)]), None);
+    assert_eq!(agreed_scene_desktop(&[(1, 0), (1, 2), (5, 0)]), None);
 }
 
 pub(super) struct Panel {
@@ -910,6 +1007,7 @@ impl App {
                         deadline: Instant::now() + Duration::from_secs(3),
                         desktops: scene_desktops(),
                         screens: crate::native::screen_configuration(),
+                        confirmed: false,
                     },
                     0.125,
                 );
@@ -926,6 +1024,93 @@ impl App {
         let review = self.tile_manager.review_scene(defaults, &entry.displays)?;
         self.queue_scene(entry, RestorePhase::Ask(review), 0.);
         Ok(())
+    }
+
+    fn navigate_to_scene(&mut self, entry: scene_library::Entry, origin: &SceneReview, id: u64) {
+        let defaults = Retained::as_ptr(&self.defaults) as Obj;
+        let result = (|| -> Result<(), String> {
+            let fresh = self.scene_after_wait(defaults, &entry, origin)?;
+            let choices = self.scene_choices(&entry.id, &fresh);
+            if scene_desktop_hint(&fresh, &choices).map(|(space, _)| space) != Some(id) {
+                return Err(tr(
+                    "La pantalla o el escritorio han cambiado. Vuelve a cargar la escena.",
+                )
+                .into());
+            }
+            let destination = crate::spaces::destination(id)
+                .ok_or_else(|| tr("Ese escritorio ya no está disponible.").to_owned())?;
+            let mut desktops = scene_desktops();
+            if !desktops.contains(&(destination.display, destination.current)) {
+                return Err(tr("Ese escritorio ya no está disponible.").into());
+            }
+            for (_, current) in &mut desktops {
+                if *current == destination.current {
+                    *current = id;
+                }
+            }
+            if crate::focus::secure_input() {
+                return Err(
+                    tr("Hay una entrada segura activa; termina ese cuadro de diálogo.").into(),
+                );
+            }
+            let switch = crate::space_switch::Switch::start(id).map_err(str::to_owned)?;
+            let screens = crate::native::screen_configuration();
+            self.start_desktop_switch(switch);
+            self.scene_restore = Some(Restore {
+                entry,
+                phase: RestorePhase::Navigating {
+                    target: id,
+                    desktops,
+                    screens,
+                },
+            });
+            Ok(())
+        })();
+        if let Err(message) = result {
+            self.scene_failed(&message);
+        }
+    }
+
+    pub(super) fn scene_switch_finished(&mut self, error: Option<&str>) -> bool {
+        if !matches!(
+            self.scene_restore.as_ref().map(|r| &r.phase),
+            Some(RestorePhase::Navigating { .. })
+        ) {
+            return false;
+        }
+        let Some(Restore {
+            entry,
+            phase:
+                RestorePhase::Navigating {
+                    target,
+                    desktops,
+                    screens,
+                },
+        }) = self.scene_restore.take()
+        else {
+            return false;
+        };
+        if let Some(error) = error {
+            self.scene_failed(error);
+            return true;
+        }
+        if crate::spaces::destination(target).is_none_or(|d| d.current != target) {
+            self.scene_failed(tr(
+                "La pantalla o el escritorio han cambiado. Vuelve a cargar la escena.",
+            ));
+            return true;
+        }
+        self.queue_scene(
+            entry,
+            RestorePhase::Settling {
+                deadline: Instant::now() + Duration::from_secs(3),
+                desktops,
+                screens,
+                confirmed: true,
+            },
+            0.125,
+        );
+        true
     }
 
     fn scene_failed(&mut self, message: &str) {

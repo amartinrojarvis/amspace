@@ -281,6 +281,8 @@ Las escenas aparecen en una fila fija sobre la cuadrícula de plantillas. Sus mi
 
 La carga empareja por bundle: reserva identidades vivas, prefiere un título coincidente y usa pantalla y distancia al marco para resolver los demás puestos. Un título diferente no obliga a lanzar otra ventana. Las peticiones de apertura son temporales y por app: primero recuperan ventanas existentes, luego usan un comando AX inequívoco de nueva ventana o Launch Services. Solo se repite tras progreso observado; no hay reloj en reposo. El orden ordinal de cada grupo conserva los índices de las pestañas de AMSpace y el puesto de la pestaña activa representa la hoja del mosaico. No se controla el contenido de las pestañas internas de las apps.
 
+Si faltan puestos y WindowServer aporta dos coincidencias distintas de aplicación y marco en el mismo Space oculto, la confirmación nombra el escritorio. `ui_scenes` usa el coordinador normal de Spaces y espera tanto su confirmación como la barrera de asentamiento del mosaico; un cambio de topología o de otro escritorio cancela la carga. Las coincidencias fuera de pantalla deciden la navegación, nunca autorizan escrituras: en el destino se reconstruye el inventario AX antes de abrir, mover o minimizar.
+
 Las tarjetas personales y su preview grande se calculan sobre una copia del `PickerContext.desktop`, con identidades, grupos, reserva de cabecera, mínimos de aplicaciones y rejilla del contexto. No se usa el ejemplo ordinal de la biblioteca para decidir si una plantilla cabe. Solo las miniaturas de plantillas rechazadas pueden mostrar ese ejemplo; no habilita aplicar ni dibuja un destino válido.
 
 

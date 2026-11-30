@@ -1,3 +1,8 @@
+## Corrección en desarrollo — Carga desde otro escritorio
+
+- En el caso reportado con 0.10.8, WindowServer confirmó dos puestos de la escena por aplicación y marco exacto en un Space oculto, mientras Accesibilidad devolvía listas vacías para ambas aplicaciones en el escritorio actual. El diagnóstico fue de solo lectura.
+- `./scripts/check.sh`: 325 pruebas aprobadas, diez ignoradas. La regresión no selecciona un destino por un solo puesto repetido ni si hay coincidencias en más de un escritorio. El bundle universal pasó los veinte casos físicos de `check-scene-launch.sh` en dos pantallas; ese diagnóstico comprueba activación del flujo, guardado, restauración y reentrada con ventanas desechables, pero no cambia de escritorio. No se aplicó la escena personal ni se sustituyó la app instalada.
+
 ## 0.10.8/build 116 — Escenas por aplicación y puestos
 
 - `./scripts/check.sh`: 324 pruebas aprobadas, diez ignoradas; formato, Clippy y plist correctos. Bundle universal compilado; las pruebas gráficas se ejecutaron en arm64, no en Intel.

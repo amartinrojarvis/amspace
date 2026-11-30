@@ -1059,18 +1059,19 @@ impl App {
             return;
         }
         match space_switch::Switch::start(id) {
-            Ok(switch) => {
-                self.switching = Some(switch);
-                self.layout_picker = None;
-                self.tile_manager.space_changed();
-                self.pause_border_for_space();
-                self.schedule_switch_step();
-            }
+            Ok(switch) => self.start_desktop_switch(switch),
             Err(error) => {
                 self.show_settings();
                 self.feedback(error);
             }
         }
+    }
+    fn start_desktop_switch(&mut self, switch: space_switch::Switch) {
+        self.switching = Some(switch);
+        self.layout_picker = None;
+        self.tile_manager.space_changed();
+        self.pause_border_for_space();
+        self.schedule_switch_step();
     }
     fn schedule_switch_step(&self) {
         schedule_switch_timer(Retained::as_ptr(&self.target) as Obj);
@@ -1089,7 +1090,10 @@ impl App {
                 self.hover_resume = Instant::now() + Duration::from_millis(400);
                 self.refresh_spaces();
                 self.update_window();
-                if let Err(error) = result {
+                let handled = self.scene_switch_finished(result.as_ref().err().copied());
+                if let Err(error) = result
+                    && !handled
+                {
                     if std::env::var_os("AMSPACE_TRACE_SPACES").is_some() {
                         eprintln!("spaces: {error}");
                     }
@@ -5861,6 +5865,7 @@ extern "C-unwind" fn deliver_power(target: Obj, selector: Sel, _: Obj) {
         if change != PowerChange::Wake {
             a.sleeping = true;
             a.switching = None;
+            a.scene_restore = None;
             a.transfer = None;
             a.desktop_preview.hide();
             a.dismiss_notice();
