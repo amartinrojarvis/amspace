@@ -257,7 +257,7 @@ fn bundle(pid: i32) -> Option<String> {
             return None;
         }
     }
-    crate::tile_rules::application_id(pid)
+    crate::tile_rules::application_id(pid).filter(|id| !ax::transient_system_bundle(id))
 }
 
 pub(crate) fn scene_title(element: ax::Cf) -> String {
@@ -380,7 +380,10 @@ fn translated_frame(frame: NSRect, from: NSRect, to: NSRect) -> NSRect {
     )
 }
 
-fn planned_groups(g: &SceneGeometry, slots: &mut [Option<u32>]) -> Vec<crate::tiling::Group> {
+pub(crate) fn planned_groups(
+    g: &SceneGeometry,
+    slots: &mut [Option<u32>],
+) -> Vec<crate::tiling::Group> {
     let mut groups = Vec::with_capacity(g.groups.len());
     for group in &g.groups {
         let leaf = *group.iter().find(|&&slot| slot < g.tiled).unwrap();
@@ -611,9 +614,14 @@ impl Manager {
                         && !self.windows.get(&id).is_some_and(|w| {
                             ax::flag(w.element.0, "AXMinimized")
                                 || ws::ordered_in(id) == Some(false)
-                                || (ws::owner_pid(id) == Some(w.pid)
-                                    && spaces::window_space(id).is_some_and(|space| space != key.1))
-                                || (ax::destroyed(w.element.0) && ws::owner_pid(id) != Some(w.pid))
+                                || if ws::owner_pid(id) == Some(w.pid) {
+                                    spaces::window_space(id).is_some_and(|space| space != key.1)
+                                        || crate::tile_rules::application_id(w.pid)
+                                            .as_deref()
+                                            .is_some_and(ax::transient_system_bundle)
+                                } else {
+                                    ax::destroyed(w.element.0)
+                                }
                         })
                     {
                         return Err(stale());

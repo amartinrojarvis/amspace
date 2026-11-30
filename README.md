@@ -265,6 +265,8 @@ En **Mosaico → Rejilla y distribución…** puedes activar el ajuste a una rej
 
 Para guardar una escena, abre **Ajustes → Mosaico → Gestionar escenas…**, escribe un nombre y pulsa **Guardar escena actual** (o **Intro**). Guarda por monitor la posición y el tamaño reales de las ventanas visibles compatibles, incluidas las flotantes de pantallas donde no esté activo el mosaico. También guarda la rejilla, el orden de las pestañas de cada grupo de AMSpace y cuál queda al frente.
 
+Los avisos de permisos y otros paneles auxiliares de macOS no forman parte de la escena ni se mueven o minimizan al cargarla. Si una versión anterior guardó uno, AMSpace lo ignora sin que tengas que volver a guardar la escena.
+
 Para cargar una escena, pulsa la letra de su tarjeta o haz clic en el selector; también puedes seleccionar **Cargar** en **Gestionar escenas…** o asignarle un atajo global desde **Atajo de escena…**. Siempre se pide confirmación antes de cambiar la distribución.
 
 Al confirmar, AMSpace reutiliza ventanas de la misma aplicación aunque el título o el contenido hayan cambiado. Prioriza la ventana original, luego el título, la pantalla y el marco guardados. Recupera las minimizadas u ocultas y, si faltan varias, solicita nuevas ventanas a la misma instancia cuando la app lo permite. Solo minimiza las sobrantes de las pantallas incluidas, sin cerrar documentos ni agrupar ventanas independientes.

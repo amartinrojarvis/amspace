@@ -884,11 +884,11 @@ fn excluded_system_window(
     bundle: Option<&str>,
     identifier: impl FnOnce() -> Option<Owned>,
 ) -> bool {
-    always_floating_bundle(bundle)
+    bundle.is_some_and(transient_system_bundle)
         || (bundle == Some("com.apple.finder")
             && identifier().is_some_and(|value| finder_utility_identifier(value.0)))
 }
-fn always_floating_bundle(bundle: Option<&str>) -> bool {
+pub(crate) fn transient_system_bundle(bundle: &str) -> bool {
     // System-owned progress and panel services keep their own geometry: the
     // mosaic must never claim their slots.
     [
@@ -896,9 +896,9 @@ fn always_floating_bundle(bundle: Option<&str>) -> bool {
         "com.apple.CoreServicesUIAgent",
         "com.apple.appkit.xpc.openAndSavePanelService",
         "com.apple.SafariViewService",
+        "com.apple.accessibility.universalAccessAuthWarn",
     ]
-    .iter()
-    .any(|name| bundle.is_some_and(|id| id == *name))
+    .contains(&bundle)
 }
 fn system_utility_window(window: Cf) -> bool {
     let mut pid = 0;
@@ -1393,6 +1393,10 @@ mod placement_tests {
         }));
         assert!(excluded_system_window(
             Some("com.apple.archiveutility"),
+            || None
+        ));
+        assert!(excluded_system_window(
+            Some("com.apple.accessibility.universalAccessAuthWarn"),
             || None
         ));
         assert!(!excluded_system_window(None, || None));

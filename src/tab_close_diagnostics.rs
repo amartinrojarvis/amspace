@@ -397,10 +397,28 @@ fn check_scene_displays(
         let defaults = Retained::as_ptr(&prefs) as Obj;
         save(defaults, "tile.enabled", 1);
         let result: Result<(), String> = (|| {
-            let capture = manager.capture_scene(defaults)?;
+            let mut capture = manager.capture_scene(defaults)?;
             if capture.displays.len() != 2 || capture.windows.len() != 5 {
                 return Err("La escena no capturó los cinco puestos de dos monitores".into());
             }
+            // Reproduce an older capture that treated a macOS authorization
+            // panel on the second display as a required floating window.
+            let second_uuid =
+                spaces::display_uuid(second.0).ok_or("Sin UUID de segunda pantalla")?;
+            let secondary = capture
+                .displays
+                .iter_mut()
+                .find(|d| d.uuid == second_uuid)
+                .ok_or("Falta la segunda pantalla guardada")?;
+            secondary
+                .bundles
+                .push("com.apple.accessibility.universalAccessAuthWarn".into());
+            let geometry = secondary.geometry.as_mut().unwrap();
+            let area = geometry.area;
+            geometry
+                .frames
+                .push(rect(area.origin.x + 80., area.origin.y + 80., 461., 181.));
+            geometry.titles.push("System authorization".into());
             let id = crate::scene_library::save(defaults, "Dos pantallas", &capture.displays)?;
             let scene =
                 crate::scene_library::entry(defaults, &id).ok_or("Falta la escena persistida")?;
@@ -419,6 +437,11 @@ fn check_scene_displays(
             }
             let review = manager.review_scene(defaults, &scene.displays)?;
             let choices = crate::ui::diagnostics::quick_choices(&review, None);
+            if choices.len() != 5 || choices.iter().any(Option::is_none) {
+                return Err(
+                    "El aviso del sistema bloqueó la asignación del segundo monitor".into(),
+                );
+            }
             let absent = choices[0].ok_or("Falta la primera ventana del fixture")?;
             let held = manager.windows.remove(&absent).unwrap();
             let partial = manager.review_scene(defaults, &scene.displays)?;
@@ -482,8 +505,9 @@ fn check_scene_displays(
             println!(
                 "PASS: guardado y carga de cinco ventanas en dos monitores físicos ({first:?}, {second:?}); identidad de los escritorios y restauración exacta tras cruzar una ventana de monitor."
             );
-            let second_uuid =
-                spaces::display_uuid(second.0).ok_or("Sin UUID de segunda pantalla")?;
+            println!(
+                "PASS: una escena antigua ignora el aviso de permisos del segundo monitor sin perder ventanas ni alterar marcos."
+            );
             let first_only = scene
                 .displays
                 .iter()

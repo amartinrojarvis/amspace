@@ -1,12 +1,12 @@
-AMSpace 0.10.13 — Escenas en los escritorios visibles.
+AMSpace 0.10.14 — Escenas sin avisos del sistema.
 
-- Guarda las ventanas de los escritorios visibles de cada pantalla, incluidas la distribución y las pestañas de AMSpace.
-- Carga la escena en los escritorios visibles de las pantallas guardadas, sin volver al escritorio de origen ni traer ventanas de otros Spaces. Si cambia el contexto durante la carga, AMSpace la interrumpe.
+- Los avisos de permisos de macOS y otros paneles auxiliares no forman parte de una escena.
+- Corrige la carga de escenas en varios monitores cuando se había guardado uno de esos paneles por error. No hace falta volver a guardar las escenas existentes.
 
 English
 
-- Save the visible windows on each display, including the layout and AMSpace tab groups.
-- Restore the scene to the visible desktops on the saved displays, without switching back to the original desktop or pulling windows from other Spaces. AMSpace interrupts the restore if the desktop or display setup changes.
+- macOS permission alerts and other system panels are left out of work scenes.
+- Fixes multi-display scene restoration when a system panel was mistakenly captured. Existing scenes do not need to be saved again.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

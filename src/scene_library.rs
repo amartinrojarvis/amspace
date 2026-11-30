@@ -2,7 +2,7 @@
 use crate::{
     i18n::tr,
     native::{Obj, rect},
-    tile_manager::scenes::{SceneDisplay, SceneGeometry},
+    tile_manager::scenes::{SceneDisplay, SceneGeometry, planned_groups},
     tiling::Desktop,
 };
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
@@ -212,14 +212,105 @@ fn parse_display(obj: Obj) -> Option<SceneDisplay> {
     })
 }
 
+// In-memory repair for scenes recorded before auxiliary system applications
+// were excluded. Never rewrite preferences or make a previously occupied
+// display into an empty scene that could minimize unrelated windows.
+fn remove_system_slots(display: &mut SceneDisplay) -> Option<()> {
+    if !display
+        .bundles
+        .iter()
+        .any(|id| crate::accessibility::transient_system_bundle(id))
+    {
+        return Some(());
+    }
+    let mut slots: Vec<_> = display
+        .bundles
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (!crate::accessibility::transient_system_bundle(id)).then_some(i as u32 + 1))
+        .collect();
+    let tiled = display.geometry.as_ref().map_or(slots.len(), |g| g.tiled);
+    let groups = display
+        .geometry
+        .as_ref()
+        .map_or_else(Vec::new, |g| planned_groups(g, &mut slots));
+    let mut order: Vec<_> = slots[..tiled].iter().flatten().copied().collect();
+    let retained_tiled = order.len();
+    if slots[..tiled]
+        .iter()
+        .enumerate()
+        .any(|(i, id)| *id != Some(i as u32 + 1))
+    {
+        let mut desktop = ordinal_desktop(display)?;
+        if !desktop.restore_scene_distribution(&display.distribution, &slots[..tiled]) {
+            return None;
+        }
+        display.distribution = if order.is_empty() {
+            String::new()
+        } else {
+            desktop.save_scene_distribution(
+                display
+                    .geometry
+                    .as_ref()
+                    .map_or(rect(0., 0., 1920., 1080.), |g| g.area),
+            )?
+        };
+    }
+    for &id in slots[tiled..].iter().flatten() {
+        if !order.contains(&id) {
+            order.push(id);
+        }
+    }
+    if let Some(g) = &mut display.geometry {
+        let mut ordinals = [0; 129];
+        for (new, &old) in order.iter().enumerate() {
+            ordinals[old as usize] = new;
+        }
+        g.groups = groups
+            .into_iter()
+            .map(|group| {
+                group
+                    .members
+                    .iter()
+                    .map(|&id| ordinals[id as usize])
+                    .collect()
+            })
+            .collect();
+        g.frames = order.iter().map(|&id| g.frames[id as usize - 1]).collect();
+        g.titles = order
+            .iter()
+            .map(|&id| std::mem::take(&mut g.titles[id as usize - 1]))
+            .collect();
+        g.tiled = retained_tiled;
+    }
+    display.bundles = order
+        .into_iter()
+        .map(|id| std::mem::take(&mut display.bundles[id as usize - 1]))
+        .collect();
+    Some(())
+}
+
 fn parse_entry(dict: Obj, key: Obj, id: String) -> Option<Entry> {
     let obj: Obj = unsafe { msg_send![dict, objectForKey:key] };
     if !valid_text(&id, 80) || !is_dict(obj) {
         return None;
     }
     let name = string(property(obj, ns_string!("name")))?;
-    let displays = array(property(obj, ns_string!("displays")), 32, parse_display)?;
-    (valid_text(&name, 240) && valid(&displays)).then_some(Entry { id, name, displays })
+    let mut displays = array(property(obj, ns_string!("displays")), 32, parse_display)?;
+    if !valid_text(&name, 240) || !valid(&displays) {
+        return None;
+    }
+    displays.retain(|d| {
+        d.bundles.is_empty()
+            || !d
+                .bundles
+                .iter()
+                .all(|id| crate::accessibility::transient_system_bundle(id))
+    });
+    for display in &mut displays {
+        remove_system_slots(display)?;
+    }
+    (!displays.is_empty()).then_some(Entry { id, name, displays })
 }
 
 pub(crate) fn entry(defaults: Obj, id: &str) -> Option<Entry> {
@@ -395,5 +486,39 @@ mod tests {
             assert!(entries(prefs).is_empty());
             let _: () = msg_send![&defaults, removePersistentDomainForName:&*suite];
         });
+    }
+
+    #[test]
+    fn removing_saved_system_panels_promotes_the_real_tab_and_keeps_its_frame() {
+        let panel = "com.apple.accessibility.universalAccessAuthWarn";
+        let real = rect(2570., -187., 1060., 620.);
+        let other = rect(2570., 443., 1060., 615.);
+        let mut display = SceneDisplay {
+            uuid: "second-display".into(),
+            name: "Second display".into(),
+            desktop_uuid: None,
+            distribution: "2 4 2 0 0 h0.5 w0 w1".into(),
+            bundles: [panel, "com.apple.finder", "org.example.editor", panel]
+                .map(str::to_owned)
+                .to_vec(),
+            geometry: Some(SceneGeometry {
+                area: rect(2570., -187., 1060., 1245.),
+                frames: vec![real, other, real, rect(2840., 230., 461., 181.)],
+                titles: ["Permission", "Desktop", "Document", "Permission 2"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                tiled: 2,
+                groups: vec![vec![2, 0]],
+            }),
+        };
+        assert!(valid(std::slice::from_ref(&display)));
+        remove_system_slots(&mut display).unwrap();
+        assert!(valid(std::slice::from_ref(&display)));
+        assert_eq!(display.bundles, ["org.example.editor", "com.apple.finder"]);
+        let geometry = display.geometry.unwrap();
+        assert_eq!(geometry.titles, ["Document", "Desktop"]);
+        assert_eq!(geometry.frames, [real, other]);
+        assert_eq!(geometry.tiled, 2);
+        assert!(geometry.groups.is_empty());
     }
 }
