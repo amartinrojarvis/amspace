@@ -1,19 +1,21 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.6</title><pubDate>Mon, 30 Nov 2026 07:26:34 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.6 — Revisión de la carga de escenas.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.7</title><pubDate>Mon, 30 Nov 2026 07:45:03 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.7 — Carga de escenas con una sola confirmación.
 
-- Las escenas vuelven a recuperar ventanas minimizadas aunque macOS no publique su subrol habitual o la app tenga otras ventanas visibles con títulos distintos.
-- La carga mantiene las identidades del plan que confirmaste. Si aparecen ventanas nuevas que tendrían que minimizarse, vuelve a pedir permiso.
+- El aviso solo ofrece Cargar y Cancelar. Las ventanas sobrantes se minimizan sin cerrar documentos.
+- AMSpace recupera las ventanas abiertas, intenta abrir las que faltan y restaura tamaños, posiciones y grupos por pantalla, incluso con varias ventanas de la misma app.
+- Si falta una pantalla o una ventana no se puede recuperar, avisa sin aplicar un reparto parcial.
 
 English
 
-- Scenes recover minimized windows even when macOS omits their usual subrole or the app has other visible windows with different titles.
-- Loading uses the window identities you confirmed. If new windows would need to be minimized, AMSpace asks again.
+- The prompt now offers only Load and Cancel. Extra windows are minimized without closing documents.
+- AMSpace reuses open windows, tries to open missing ones, and restores sizes, positions and groups per display, including multiple windows from the same app.
+- If a display or window cannot be recovered, AMSpace reports the issue without applying a partial layout.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.6/AMSpace-universal.zip" length="3667047" type="application/octet-stream" sparkle:version="114" sparkle:shortVersionString="0.10.6" sparkle:edSignature="WBaBy9WRk8acVymKOX1s36berIf3E1LO8BBmVq02aLYT9RG+aU40O+AepVeT+ZRNbMw29Xs4Xq/b8JlbsvwaBA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: tKAMe9Ux6idjB6e4YFph/f4vADaAYV/g2EgOsiu3kU2vuTaSEBsOKtvqmMLVfvKCruvSAjXg8Q1ZQh4dfnREBw==
-length: 1971
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.7/AMSpace-universal.zip" length="3654407" type="application/octet-stream" sparkle:version="115" sparkle:shortVersionString="0.10.7" sparkle:edSignature="2fJZ4QtN1jUowewtHJM/MuMnTZB8FbNgCFrsBtcbKinoQMwC+4SnemhFAS/y44Ls96Q57dzswxA+lHAUzeO5Dg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 1DTVN6A5JAwJIncmn9wTL5XSQJ+9k4mOiA3sFsliJPuWJ9btjBXpHjdc+gRPYvmod/xXPPPBJarUEdQbAGG3AA==
+length: 2161
 -->
