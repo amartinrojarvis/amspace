@@ -4,6 +4,8 @@ En Apple Silicon se redimensionaron dos ventanas AppKit desechables con las cuat
 
 El modelo comprueba los tres puntos de encaje por ambos lados, movimiento diagonal, un tirador exterior, escritorio con origen negativo, regreso exacto a la mitad y restricciones reales de tamaño y rejilla. Un mínimo o una rejilla incompatible no producen una señal falsa. El brillo es estático y la detección usa las muestras del gesto, sin un temporizador de animación. Se verificó la llamada de alineación de AppKit, no la sensación táctil en un trackpad, el gasto energético ni una sesión de ocho horas.
 
+El bundle final (`29e9fa3bc8`, sin el arrastre experimental de archivos) pasó `./scripts/check.sh`: 344 pruebas correctas, 11 ignoradas, formato, Clippy y plist. Contiene `arm64` y `x86_64`; en Apple Silicon pasaron los 15 escenarios gráficos, incluidos selección, apilado y cierre de pestañas, escenas y redimensionado. Las preferencias persistentes quedaron idénticas. Las cuatro combinaciones de redimensionado confirmaron el marco en AX y WindowServer entre 29,18 y 43,27 ms después de soltar; son observaciones de la prueba, no una garantía de latencia. No se ejecutó el binario en un Mac Intel.
+
 ## Desarrollo — primera respuesta del motor y colores de Ajustes
 
 En un MacBook Pro M1 Max se alternaron referencia y candidata (`A/B/B/A`, binarios `--release`). Mismo escritorio de modelo, cinco ventanas; cada proceso publica la mediana de siete lotes de 4.000 primeras propuestas sin caché. Los intervalos son las dos medianas observadas por binario, no percentiles del gesto.
