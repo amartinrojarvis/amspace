@@ -36,7 +36,13 @@ fn axis(r: NSRect, i: usize) -> (f64, f64) {
         (r.origin.y, r.size.height)
     }
 }
-fn pull(old: (f64, f64), new: (f64, f64), area: (f64, f64), held: Option<Stop>) -> Option<Pull> {
+fn pull(
+    old: (f64, f64),
+    new: (f64, f64),
+    area: (f64, f64),
+    held: Option<Stop>,
+    last_handle: &mut Option<bool>,
+) -> Option<Pull> {
     let (a, span) = old;
     let (b, len) = new;
     let (base, total) = area;
@@ -44,10 +50,15 @@ fn pull(old: (f64, f64), new: (f64, f64), area: (f64, f64), held: Option<Stop>) 
         return None;
     }
     let (dlo, dhi) = (b - a, b + len - a - span);
-    if dlo.abs().max(dhi.abs()) < 0.01 {
-        return None;
-    }
-    let move_high = dhi.abs() > dlo.abs();
+    let move_high = if dlo.abs().max(dhi.abs()) < 0.01 {
+        // Returning exactly to the original split is still part of the gesture.
+        // A perpendicular axis that never moved must not light up.
+        (*last_handle)?
+    } else {
+        let high = dhi.abs() > dlo.abs();
+        *last_handle = Some(high);
+        high
+    };
     let delta = if move_high { dhi } else { dlo };
     // Desktop::resize maps a screen-edge handle onto its opposite interior split.
     let mirrored = if move_high {
@@ -93,6 +104,7 @@ fn apply(mut r: NSRect, pulls: [Option<Pull>; 2]) -> NSRect {
 #[derive(Clone, Default)]
 pub(super) struct Capture {
     from: Option<NSRect>,
+    last_handle: [Option<bool>; 2],
     held: [Option<Stop>; 2],
 }
 impl Drag {
@@ -144,6 +156,7 @@ impl Drag {
                 axis(requested, i),
                 axis(self.area, i),
                 self.magnet.held[i],
+                &mut self.magnet.last_handle[i],
             )
         });
         self.magnet.held = [None; 2];
@@ -326,6 +339,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn pull(
+        old: (f64, f64),
+        new: (f64, f64),
+        area: (f64, f64),
+        held: Option<Stop>,
+    ) -> Option<Pull> {
+        super::pull(old, new, area, held, &mut None)
+    }
+
+    #[test]
+    fn exact_return_to_initial_half_magnetizes_only_the_axis_previously_moved() {
+        let area = (0., 1200.);
+        let from = (0., 595.);
+        let mut handle = None;
+        assert!(super::pull(from, from, area, None, &mut handle).is_none());
+        assert!(super::pull(from, (0., 530.), area, None, &mut handle).is_none());
+        let center = super::pull(from, from, area, None, &mut handle).unwrap();
+        assert_eq!(
+            center.stop,
+            Stop {
+                high: true,
+                sixth: 3
+            }
+        );
+        assert_eq!(center.correction, 0.);
     }
 
     #[test]

@@ -15,7 +15,6 @@ pub(super) fn check(
     };
     let prefs = Retained::as_ptr(&defaults) as Obj;
     let result = (|| {
-        save(prefs, "tile.resize.preview", 1);
         save(prefs, "tile.animate", 1);
         manager.active_areas = spaces::visible_desktops()
             .into_iter()
@@ -66,7 +65,8 @@ pub(super) fn check(
         let (past, past_pointer) = target_at(start_seam - third + 27.);
         let (hand, pointer) = target_at(start_seam - third + 3.);
         let mut final_layout = None;
-        for enabled in [false, true] {
+        for (preview, enabled) in [(true, false), (true, true), (false, false), (false, true)] {
+            save(prefs, "tile.resize.preview", isize::from(preview));
             save(prefs, "tile.resize.live", isize::from(enabled));
             manager.cancel_drag();
             manager.desktops.insert(key, baseline.clone());
@@ -132,9 +132,9 @@ pub(super) fn check(
                 .preview
                 .iter()
                 .any(|p| unsafe { msg_send![&**p, isVisible] });
-            if !guide_visible {
+            if guide_visible != preview {
                 return Err(format!(
-                    "Sin guía al primer movimiento elegible: en vivo={enabled}, captura={:?}, marco nativo={:?}, Space real={:?}, destino={key:?}.",
+                    "Guía al primer movimiento={guide_visible}, esperada={preview}; en vivo={enabled}, captura={:?}, marco nativo={:?}, Space real={:?}, destino={key:?}.",
                     manager
                         .drag
                         .as_ref()
@@ -243,7 +243,7 @@ pub(super) fn check(
             }
             final_layout = Some(actual);
             println!(
-                "PASS: guía y brillo en el tercio, sobrepaso libre y reentrada; en vivo={enabled}, vecina cambió antes del up={changed}, agarrada intacta; tercio final AX y WindowServer tras el up en {:.2} ms, sin brillo residual.",
+                "PASS: brillo en el tercio, sobrepaso libre y reentrada; guía={preview}, en vivo={enabled}, vecina cambió antes del up={changed}, agarrada intacta; tercio final AX y WindowServer tras el up en {:.2} ms, sin brillo residual.",
                 started.elapsed().as_secs_f64() * 1000.
             );
         }
