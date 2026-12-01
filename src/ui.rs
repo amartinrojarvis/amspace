@@ -27,6 +27,8 @@ mod motion_delivery;
 mod mouse_delivery;
 #[path = "ui_scenes.rs"]
 mod scenes;
+#[path = "ui_colors.rs"]
+mod settings_colors;
 #[path = "ui_tabs.rs"]
 mod tab_delivery;
 #[path = "ui_tiling.rs"]
@@ -54,6 +56,7 @@ const SETTINGS_COLLECTION_BEHAVIOR: usize = (1 << 1) | (1 << 8); // MoveToActive
 // mutation returns. It must not schedule itself while the borrow is live.
 const PARKED_MOUSE: u8 = 1;
 const PARKED_TAB: u8 = 2;
+const PARKED_COLOR: u8 = 4;
 thread_local! { static PARKED_INPUT: Cell<u8> = const { Cell::new(0) }; }
 
 fn resume_parked_input(target: Obj) {
@@ -63,6 +66,9 @@ fn resume_parked_input(target: Obj) {
     }
     if pending & PARKED_TAB != 0 {
         schedule_app_callback(target, sel!(tileTabClick:), 0.);
+    }
+    if pending & PARKED_COLOR != 0 {
+        schedule_app_callback(target, sel!(applySettingsColors:), 0.);
     }
 }
 
@@ -427,26 +433,6 @@ pub(crate) unsafe fn card(parent: Obj, frame: NSRect) {
         let _: () = msg_send![parent, addSubview:&*b];
     }
 }
-unsafe fn color_picker(
-    parent: Obj,
-    target: Obj,
-    x: f64,
-    y: f64,
-    tag: isize,
-    title: &str,
-    rgb: [f64; 3],
-) -> Obj {
-    unsafe {
-        let well = alloc_view(class!(NSColorWell), rect(x, y, 48., 30.));
-        let _: () = msg_send![&well, setColor:color(rgb[0],rgb[1],rgb[2],1.)];
-        let _: () = msg_send![&well, setTarget:target];
-        let _: () = msg_send![&well, setAction:sel!(change:)];
-        let _: () = msg_send![&well, setTag:tag];
-        let _: () = msg_send![&well, setAccessibilityLabel:&*NSString::from_str(title)];
-        let _: () = msg_send![parent, addSubview:&*well];
-        Retained::as_ptr(&well) as Obj
-    }
-}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsPage {
     General,
@@ -558,6 +544,9 @@ extern "C-unwind" fn navigation_selected(_: Obj, _: Sel, notification: Obj) {
             with_app(|a| {
                 if a.tabs.is_null() {
                     return;
+                }
+                if let Some(settings) = &a.settings {
+                    settings_colors::dismiss(Retained::as_ptr(settings) as Obj);
                 }
                 let _: () = msg_send![a.tabs, selectTabViewItemAtIndex:row];
                 let (page, title, _) = SETTINGS_SECTIONS[row as usize];
@@ -677,7 +666,7 @@ impl App {
             crate::desktop_mode::refresh();
             app.tile_manager
                 .set_presentation(crate::desktop_mode::current());
-            app.apply_bar_background();
+            app.paint_bar_background(app.bar_background());
             app.refresh_spaces();
             app.update_window();
             app.configure_hover();
@@ -871,14 +860,7 @@ impl App {
             ] {
                 let _: () = msg_send![&self.defaults, setBool:v, forKey:&*NSString::from_str(k)];
             }
-            for (k, v) in [
-                ("width", self.width),
-                ("red", self.rgb[0]),
-                ("green", self.rgb[1]),
-                ("blue", self.rgb[2]),
-            ] {
-                let _: () = msg_send![&self.defaults, setDouble:v, forKey:&*NSString::from_str(k)];
-            }
+            let _: () = msg_send![&self.defaults, setDouble:self.width, forKey:ns_string!("width")];
         }
     }
     fn ensure_desktop_observer(&mut self) {
@@ -1382,11 +1364,19 @@ impl App {
             self.hide_border();
             return;
         }
-        if self
-            .settings
-            .as_ref()
-            .is_some_and(|panel| unsafe { msg_send![panel, isKeyWindow] })
-        {
+        if self.settings.as_ref().is_some_and(|host| unsafe {
+            if !msg_send![host, isVisible] {
+                return false;
+            }
+            let app: Obj = msg_send![class!(NSApplication), sharedApplication];
+            let key: Obj = msg_send![app, keyWindow];
+            let own = Retained::as_ptr(host) as Obj;
+            if key.is_null() || key == own {
+                return key == own;
+            }
+            let parent: Obj = msg_send![key, parentWindow];
+            parent == own
+        }) {
             self.hide_border();
             return;
         }
@@ -2009,12 +1999,12 @@ impl App {
                 0.,
                 false,
             );
-            color_picker(
+            settings_colors::picker(
                 root,
                 target,
                 width - 67.,
                 260.,
-                3,
+                settings_colors::BORDER,
                 crate::i18n::tr("Color del borde"),
                 self.rgb,
             );
@@ -3941,18 +3931,17 @@ impl App {
             finish_settings_scroll(Retained::as_ptr(&scroll) as Obj, root);
         }
     }
-    fn apply_bar_background(&self) {
+    fn bar_background(&self) -> Option<[f64; 3]> {
+        crate::bar_background::decode(crate::tile_manager::pref(
+            Retained::as_ptr(&self.defaults) as Obj,
+            "barBackground",
+        ))
+    }
+
+    fn paint_bar_background(&self, rgb: Option<[f64; 3]>) {
         unsafe {
-            let rgb = crate::bar_background::decode(crate::tile_manager::pref(
-                Retained::as_ptr(&self.defaults) as Obj,
-                "barBackground",
-            ));
-            let parent: Obj = msg_send![&self.status, button];
-            crate::bar_background::apply(parent, rgb);
-            if !self.bar_color_well.is_null() {
-                let [r, g, b] = rgb.unwrap_or([0.; 3]);
-                let _: () = msg_send![self.bar_color_well,setColor:color(r,g,b,1.)];
-            }
+            let button: Obj = msg_send![&self.status, button];
+            crate::bar_background::apply(button, rgb);
         }
     }
     unsafe fn build_space_page(&mut self, root: Obj, target: Obj) {
@@ -3970,23 +3959,23 @@ impl App {
                 0.3,
                 false,
             );
-            self.bar_color_well = color_picker(
+            self.bar_color_well = settings_colors::picker(
                 root,
                 target,
                 width - 67.,
                 height - 90.,
-                71,
+                settings_colors::WIDGET,
                 crate::i18n::tr("Fondo del widget"),
-                [0.; 3],
+                self.bar_background().unwrap_or([0.; 3]),
             );
-            button(
+            let clear = button(
                 root,
                 rect(16., height - 90., 110., 30.),
                 crate::i18n::tr("Sin color"),
                 target,
-                70,
+                settings_colors::CLEAR,
             );
-            self.apply_bar_background();
+            let _: () = msg_send![clear, setAction:sel!(settingsColorChanged:)];
             label(
                 root,
                 rect(18., height - 189., width - 210., 22.),
@@ -4571,28 +4560,6 @@ impl App {
                     self.configure_hover();
                     let _: () = msg_send![self.raise_switch, setEnabled:self.hover_enabled];
                 }
-                3 | 71 => {
-                    let c: Obj = msg_send![sender, color];
-                    let space: Obj = msg_send![class!(NSColorSpace), sRGBColorSpace];
-                    let c: Obj = msg_send![c,colorUsingColorSpace:space];
-                    if !c.is_null() {
-                        let rgb = [
-                            msg_send![c, redComponent],
-                            msg_send![c, greenComponent],
-                            msg_send![c, blueComponent],
-                        ];
-                        if tag == 3 {
-                            self.rgb = rgb;
-                        } else {
-                            crate::tile_manager::save(
-                                Retained::as_ptr(&self.defaults) as Obj,
-                                "barBackground",
-                                crate::bar_background::encode(rgb),
-                            );
-                            self.apply_bar_background();
-                        }
-                    }
-                }
                 4 => {
                     let n: f64 = msg_send![sender, doubleValue];
                     self.width = model::thickness((n * 2.).round() / 2.);
@@ -4636,14 +4603,6 @@ impl App {
                         let _: () = msg_send![*control, setEnabled:selected == 2];
                     }
                     self.refresh_spaces();
-                }
-                70 => {
-                    crate::tile_manager::save(
-                        Retained::as_ptr(&self.defaults) as Obj,
-                        "barBackground",
-                        0,
-                    );
-                    self.apply_bar_background();
                 }
                 77 | 78 => {
                     let defaults = Retained::as_ptr(&self.defaults) as Obj;
@@ -5032,10 +4991,6 @@ impl App {
             }
             self.refresh_shortcut_fields();
             self.save();
-            // One shared source of truth: the tabs follow the border's own color
-            // at once, whether it came from the well or a preset, and even while
-            // the border layer itself is switched off.
-            self.tile_manager.set_tab_accent(self.rgb);
             self.update_window();
             self.refresh_permission();
             if (tag == 1 || tag == 2) && !ax::trusted() {
@@ -6130,6 +6085,9 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(about:), about),
                 (sel!(checkUpdates:), check_updates),
                 (sel!(change:), change),
+                (sel!(openSettingsColor:), settings_colors::open),
+                (sel!(settingsColorChanged:), settings_colors::changed),
+                (sel!(applySettingsColors:), settings_colors::drain),
                 (sel!(windowWillClose:), scenes::will_close),
                 (sel!(sceneLaunchProgress:), scenes::launch_progress),
                 (sel!(hover:), hover),

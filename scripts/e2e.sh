@@ -90,6 +90,7 @@ cases = [
     ("tab-controls", ["--check-tab-controls"]),
     ("localizations-es", ["-app.language", "es", "--check-localizations"]),
     ("localizations-en", ["-app.language", "en", "--check-localizations"]),
+    ("settings-colors", ["--check-settings-colors"]),
     ("notice-es", ["-app.language", "es", "--check-notice"]),
     ("notice-en", ["-app.language", "en", "--check-notice"]),
     ("tab-workflows-and-close", ["--check-tab-close"]),

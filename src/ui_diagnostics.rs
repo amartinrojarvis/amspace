@@ -444,6 +444,160 @@ pub(crate) fn check_localizations() -> Result<(), String> {
     }
 }
 
+/// Click the real controls in a nonactivating Settings window, not their controller actions.
+pub(crate) fn check_settings_colors() -> Result<(), String> {
+    unsafe {
+        let application: Obj = msg_send![class!(NSApplication), sharedApplication];
+        let _: bool = msg_send![application, setActivationPolicy:1isize];
+        let _: () = msg_send![application, finishLaunching];
+        let suite = NSString::from_str(&format!("amspace.fixture.colors.{}", std::process::id()));
+        let alloc: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+        let defaults: Retained<AnyObject> = msg_send![alloc, initWithSuiteName:&*suite];
+        let prefs = Retained::as_ptr(&defaults) as Obj;
+        let target = controller();
+        let mut app = App::build(target.clone(), defaults.clone());
+        app.sleeping = true;
+        app.build_settings_for_screen(App::settings_screen());
+        let host = app.settings.as_ref().unwrap().clone();
+        let _: () = msg_send![&host, setLevel:3isize];
+        let _: () = msg_send![&host, makeKeyAndOrderFront:ptr::null::<AnyObject>()];
+        let _: () = msg_send![&host, orderFrontRegardless];
+        let nav = app.settings_navigation;
+        let root: Obj = msg_send![&host, contentView];
+        APP.with(|cell| *cell.borrow_mut() = Some(app));
+        let page = |index: usize| {
+            let indexes: Obj = msg_send![class!(NSIndexSet), indexSetWithIndex:index];
+            let _: () = msg_send![nav, selectRowIndexes:indexes, byExtendingSelection:false];
+            pump(0.06);
+        };
+        let click = |tag: isize| -> Result<Obj, String> {
+            let control: Obj = msg_send![root, viewWithTag:tag];
+            if control.is_null() {
+                return Err(format!("Falta el control de color {tag}."));
+            }
+            let bounds: NSRect = msg_send![control, bounds];
+            let point: NSPoint = msg_send![control, convertPoint:NSPoint::new(bounds.size.width / 2., bounds.size.height / 2.), toView:ptr::null::<AnyObject>()];
+            let number: isize = msg_send![&host, windowNumber];
+            let process: Obj = msg_send![class!(NSProcessInfo), processInfo];
+            let uptime: f64 = msg_send![process, systemUptime];
+            for kind in [1usize, 2] {
+                let event: Option<Retained<AnyObject>> = msg_send![class!(NSEvent), mouseEventWithType:kind, location:point, modifierFlags:0usize, timestamp:uptime, windowNumber:number, context:ptr::null::<AnyObject>(), eventNumber:kind as isize, clickCount:1isize, pressure:if kind == 1 { 1f32 } else { 0f32 }];
+                let event = event.ok_or("AppKit no creó el clic local.")?;
+                let _: () = msg_send![application, postEvent:&*event, atStart:false];
+            }
+            pump(0.12);
+            Ok(control)
+        };
+        let result = (|| -> Result<(), String> {
+            use settings_colors::{BORDER, CLEAR, WIDGET};
+            let panel: Retained<AnyObject> = msg_send![class!(NSColorPanel), sharedColorPanel];
+            let initial = APP.with_borrow(|a| a.as_ref().unwrap().rgb);
+            let painted_widget = || {
+                APP.with_borrow(|a| {
+                    let button: Obj = msg_send![&a.as_ref().unwrap().status, button];
+                    let layer: Obj = msg_send![button, layer];
+                    let cg: *const CgColor = msg_send![layer, backgroundColor];
+                    if cg.is_null() {
+                        return None;
+                    }
+                    let ns: Obj = msg_send![class!(NSColor), colorWithCGColor:cg];
+                    let rgb: [f64; 3] = [
+                        msg_send![ns, redComponent],
+                        msg_send![ns, greenComponent],
+                        msg_send![ns, blueComponent],
+                    ];
+                    Some(crate::bar_background::encode(rgb))
+                })
+            };
+            let widget = [18u8, 118, 212].map(|v| f64::from(v) / 255.);
+            let accent = [221u8, 76, 35].map(|v| f64::from(v) / 255.);
+            let packed = crate::bar_background::encode(widget);
+            for (index, tag, rgb) in [(1, WIDGET, widget), (2, BORDER, accent)] {
+                page(index);
+                if msg_send![&panel, isVisible] {
+                    return Err(
+                        "El editor de color anterior siguió abierto al cambiar de sección.".into(),
+                    );
+                }
+                let well = click(tag)?;
+                let parent: Obj = msg_send![&panel, parentWindow];
+                let home: Obj = msg_send![&host, screen];
+                let screen: Obj = msg_send![&panel, screen];
+                let editor_id: isize = msg_send![&panel, windowNumber];
+                let host_id: isize = msg_send![&host, windowNumber];
+                if parent != Retained::as_ptr(&host) as Obj
+                    || screen != home
+                    || !msg_send![&panel, isVisible]
+                    || !msg_send![well, isActive]
+                    || msg_send![&panel, showsAlpha]
+                    || ws::window_above(editor_id as u32, host_id as u32) != Some(true)
+                {
+                    return Err(format!(
+                        "El clic {tag} no presentó un editor activo junto a Ajustes."
+                    ));
+                }
+                // Change the shared editor, never the well. AppKit must route to
+                // the correct owner, including delivery inside a borrowed App.
+                with_app(|_| {
+                    let _: () = msg_send![&panel, setColor:color(rgb[0], rgb[1], rgb[2], 1.)];
+                });
+                pump(0.08);
+                let saved = APP.with_borrow(|a| a.as_ref().unwrap().rgb);
+                let border = if tag == BORDER { accent } else { initial };
+                if crate::bar_background::encode(saved) != crate::bar_background::encode(border)
+                    || crate::tile_manager::pref(prefs, "barBackground") != packed
+                    || painted_widget() != Some(packed)
+                {
+                    return Err(format!("El editor {tag} no cambió su color en exclusiva."));
+                }
+            }
+            let _: () = msg_send![&host, close];
+            if msg_send![&panel, isVisible] {
+                return Err("Quedó un editor de color huérfano al cerrar Ajustes.".into());
+            }
+            let _: () = msg_send![&host, makeKeyAndOrderFront:ptr::null::<AnyObject>()];
+            page(1);
+            let well = click(WIDGET)?;
+            let expected = color(widget[0], widget[1], widget[2], 1.);
+            let displayed: Obj = msg_send![well, color];
+            if !msg_send![displayed, isEqual:expected] {
+                return Err("El widget no recuperó su muestra al volver a abrir Ajustes.".into());
+            }
+            capture_window(&panel, ".cache/settings-colors.png")?;
+            let _: () = msg_send![&panel, setColor:color(0., 0., 0., 1.)];
+            pump(0.06);
+            if crate::tile_manager::pref(prefs, "barBackground")
+                != crate::bar_background::encode([0.; 3])
+            {
+                return Err("El negro opaco del widget se confundió con «Sin color».".into());
+            }
+            click(CLEAR)?;
+            let saved = ["red", "green", "blue"].map(|k| super::number(prefs, k));
+            if crate::tile_manager::pref(prefs, "barBackground") != 0
+                || painted_widget().is_some()
+                || crate::bar_background::encode(saved) != crate::bar_background::encode(accent)
+                || msg_send![&panel, isVisible]
+            {
+                return Err(
+                    "Sin color no restauró la transparencia de forma independiente.".into(),
+                );
+            }
+            println!(
+                "PASS: clic local en ambos selectores, editor visible en el mismo monitor, sRGB independiente, cierre/reapertura y transparencia."
+            );
+            Ok(())
+        })();
+        let _: () = msg_send![&host, close];
+        let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget:&*target];
+        if let Some(app) = APP.with(|cell| cell.borrow_mut().take()) {
+            let bar: Obj = msg_send![class!(NSStatusBar), systemStatusBar];
+            let _: () = msg_send![bar, removeStatusItem:&*app.status];
+        }
+        let _: () = msg_send![&defaults, removePersistentDomainForName:&*suite];
+        result
+    }
+}
+
 /// Reproduce the hidden Space case without moving the user's desktop or input.
 pub(crate) fn check_settings_space() -> Result<(), String> {
     unsafe {

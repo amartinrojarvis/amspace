@@ -610,6 +610,7 @@ unsafe fn slot_preview(root: Obj, y: f64, slot: NSRect, available: bool) {
 
 pub(super) extern "C-unwind" fn will_close(_: Obj, _: Sel, notice: Obj) {
     let closed: Obj = unsafe { msg_send![notice, object] };
+    unsafe { settings_colors::dismiss(closed) };
     with_app(|app| {
         if let Some(panel) = app
             .scenes

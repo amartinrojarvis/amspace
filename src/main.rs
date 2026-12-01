@@ -73,6 +73,12 @@ fn main() {
             eprintln!("{error}");
             std::process::exit(1);
         }
+    } else if std::env::args().any(|a| a == "--check-settings-colors") {
+        let result = objc2::rc::autoreleasepool(|_| ui::diagnostics::check_settings_colors());
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
     } else if std::env::args().any(|a| a == "--check-settings-space") {
         let result = objc2::rc::autoreleasepool(|_| ui::diagnostics::check_settings_space());
         if let Err(error) = result {
