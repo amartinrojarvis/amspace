@@ -117,7 +117,7 @@ El borde sigue la ventana enfocada por AMSpace y respeta su posición en la pila
 
 Los ajustes admiten navegación con teclado y etiquetas de Accesibilidad. Con la app activa: `⌘,` abre ajustes, `⌘W` cierra su ventana y `⌘Q` sale. Cerrar los ajustes deja el indicador en funcionamiento.
 
-Al abrir Ajustes, el panel aparece en primer plano en el escritorio actual, sin quedar fijado encima de las demás ventanas. Tanto el borde como el fondo del widget utilizan el selector nativo de colores de macOS.
+Al abrir Ajustes, el panel aparece en primer plano en el escritorio actual, sin quedar fijado encima de las demás ventanas. En **Ventanas → Color** y **Barra de menús → Fondo del widget**, el menú ofrece diez tonos, incluido el **naranja (ámbar)** original. Elegir un tono lo aplica directamente. **Personalizado…** o un clic en la muestra abre la paleta nativa de macOS; cerrarla sin elegir no cambia la preferencia.
 
 En **Ajustes → Mosaico → Distribuciones predeterminadas** puedes elegir una de las ocho plantillas para las pantallas apaisadas y otra para las verticales. Se utiliza la orientación del área útil de cada pantalla, también al trasladar una ventana a otro escritorio o monitor. Sin configurar, ambas usan Espiral. Las plantillas elegidas expresamente por escritorio/pantalla, incluidas las distribuciones guardadas que hayas aplicado, tienen prioridad y no se sustituyen al cambiar estos valores. Los cambios se aplican a los escritorios sin plantilla propia mediante la reconciliación existente; con Mosaico desactivado o pausado, no mueven ventanas.
 
@@ -299,7 +299,7 @@ Al cambiar de Space, el gestor conserva el mosaico y pausa las consultas y escri
 
 En Espiral, las ventanas nuevas continúan el giro de la última división, aunque otra ventana tenga el foco. Se conservan los tamaños ajustados y el sentido del giro después de cerrar ventanas. La aplicación no sustituye automáticamente Espiral por Cuadrícula: si no caben los mínimos, muestra un aviso. Puedes reconstruir la forma inicial volviendo a elegir **Espiral** en el selector de plantilla.
 
-En **Barra de menús** puedes elegir cualquier color para el fondo del widget o pulsar «Sin color» para dejarlo transparente. Se conservan los colores de la paleta anterior. El fondo se guarda por usuario y utiliza una capa nativa estática, sin temporizadores ni imágenes adicionales.
+En **Barra de menús**, elige **Sin color** para dejar transparente el fondo del widget. El fondo es independiente del borde; se respetan tanto las preferencias de la paleta anterior como los colores personalizados. Se dibuja con una capa nativa estática, sin temporizadores.
 
 Todas las plantillas permiten ajustar las divisiones compartidas arrastrando bordes y esquinas. Las posiciones conservan los tamaños ajustados cuando intercambias las ventanas. En Centrada, Centrada XL y Principal vertical, las divisiones que delimitan a la principal se mueven simétricamente para mantenerla en el centro. Se respetan los mínimos de las aplicaciones y, si está activada, la rejilla de ajuste.
 

@@ -266,7 +266,6 @@ struct App {
     tabs: Obj,
     settings_navigation: Obj,
     page_title: Obj,
-    bar_color_well: Obj,
     space_page: Obj,
     space_scroll: Obj,
     space_rows: Vec<spaces::SettingsDesktop>,
@@ -813,7 +812,6 @@ impl App {
                 tabs: ptr::null_mut(),
                 settings_navigation: ptr::null_mut(),
                 page_title: ptr::null_mut(),
-                bar_color_well: ptr::null_mut(),
                 space_page: ptr::null_mut(),
                 space_scroll: ptr::null_mut(),
                 space_rows: vec![],
@@ -2006,7 +2004,7 @@ impl App {
                 260.,
                 settings_colors::BORDER,
                 crate::i18n::tr("Color del borde"),
-                self.rgb,
+                Some(self.rgb),
             );
             label(
                 root,
@@ -3959,23 +3957,23 @@ impl App {
                 0.3,
                 false,
             );
-            self.bar_color_well = settings_colors::picker(
+            label(
+                root,
+                rect(18., height - 85., 90., 22.),
+                crate::i18n::tr("Color"),
+                13.,
+                0.,
+                false,
+            );
+            settings_colors::picker(
                 root,
                 target,
                 width - 67.,
                 height - 90.,
                 settings_colors::WIDGET,
                 crate::i18n::tr("Fondo del widget"),
-                self.bar_background().unwrap_or([0.; 3]),
+                self.bar_background(),
             );
-            let clear = button(
-                root,
-                rect(16., height - 90., 110., 30.),
-                crate::i18n::tr("Sin color"),
-                target,
-                settings_colors::CLEAR,
-            );
-            let _: () = msg_send![clear, setAction:sel!(settingsColorChanged:)];
             label(
                 root,
                 rect(18., height - 189., width - 210., 22.),
@@ -6086,6 +6084,7 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(checkUpdates:), check_updates),
                 (sel!(change:), change),
                 (sel!(openSettingsColor:), settings_colors::open),
+                (sel!(chooseSettingsColor:), settings_colors::choose),
                 (sel!(settingsColorChanged:), settings_colors::changed),
                 (sel!(applySettingsColors:), settings_colors::drain),
                 (sel!(windowWillClose:), scenes::will_close),

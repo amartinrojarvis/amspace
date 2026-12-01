@@ -65,6 +65,9 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Arena" => "Sand",
         "Rosa" => "Rose",
         "Gris" => "Gray",
+        "Naranja (ámbar)" => "Orange (amber)",
+        "Rosa suave" => "Soft rose",
+        "Personalizado…" => "Custom…",
         _ => return None,
     })
 }

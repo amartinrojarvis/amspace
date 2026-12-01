@@ -454,6 +454,7 @@ pub(crate) fn check_settings_colors() -> Result<(), String> {
         let alloc: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
         let defaults: Retained<AnyObject> = msg_send![alloc, initWithSuiteName:&*suite];
         let prefs = Retained::as_ptr(&defaults) as Obj;
+        crate::tile_manager::save(prefs, "barBackground", 6); // Historical Gray.
         let target = controller();
         let mut app = App::build(target.clone(), defaults.clone());
         app.sleeping = true;
@@ -489,7 +490,21 @@ pub(crate) fn check_settings_colors() -> Result<(), String> {
             Ok(control)
         };
         let result = (|| -> Result<(), String> {
-            use settings_colors::{BORDER, CLEAR, WIDGET};
+            use settings_colors::{BORDER, CHOICES, CUSTOM, NONE, WIDGET};
+            let menu_for = |tag: isize| -> Obj { msg_send![root, viewWithTag:CHOICES + tag] };
+            let select = |tag: isize, choice: isize| -> Result<(), String> {
+                let menu = menu_for(tag);
+                if menu.is_null() || !msg_send![menu, selectItemWithTag:choice] {
+                    return Err(format!("Falta el color {choice} del menú {tag}."));
+                }
+                let action: Sel = msg_send![menu, action];
+                let to: Obj = msg_send![menu, target];
+                if !msg_send![application, sendAction:action, to:to, from:menu] {
+                    return Err("AppKit no entregó la selección de paleta.".into());
+                }
+                pump(0.06);
+                Ok(())
+            };
             let panel: Retained<AnyObject> = msg_send![class!(NSColorPanel), sharedColorPanel];
             let initial = APP.with_borrow(|a| a.as_ref().unwrap().rgb);
             let painted_widget = || {
@@ -512,12 +527,32 @@ pub(crate) fn check_settings_colors() -> Result<(), String> {
             let widget = [18u8, 118, 212].map(|v| f64::from(v) / 255.);
             let accent = [221u8, 76, 35].map(|v| f64::from(v) / 255.);
             let packed = crate::bar_background::encode(widget);
+            page(1);
+            let historical: isize = msg_send![menu_for(WIDGET), selectedTag];
+            if historical != 6 || crate::tile_manager::pref(prefs, "barBackground") != 6 {
+                return Err("Abrir Ajustes modificó o no reconoció un color histórico.".into());
+            }
             for (index, tag, rgb) in [(1, WIDGET, widget), (2, BORDER, accent)] {
                 page(index);
                 if msg_send![&panel, isVisible] {
                     return Err(
                         "El editor de color anterior siguió abierto al cambiar de sección.".into(),
                     );
+                }
+                // The old amber is not systemOrange or the default indigo.
+                select(tag, 9)?;
+                let amber = [0.94, 0.65, 0.27];
+                if msg_send![&panel, isVisible]
+                    || (tag == WIDGET
+                        && painted_widget() != Some(crate::bar_background::encode(amber)))
+                    || (tag == BORDER && APP.with_borrow(|a| a.as_ref().unwrap().rgb) != amber)
+                {
+                    return Err(format!(
+                        "El predefinido naranja del control {tag} no se aplicó."
+                    ));
+                }
+                if tag == BORDER {
+                    capture_window(&host, ".cache/settings-colors-presets.png")?;
                 }
                 let well = click(tag)?;
                 let parent: Obj = msg_send![&panel, parentWindow];
@@ -571,7 +606,20 @@ pub(crate) fn check_settings_colors() -> Result<(), String> {
             {
                 return Err("El negro opaco del widget se confundió con «Sin color».".into());
             }
-            click(CLEAR)?;
+            select(WIDGET, 1)?;
+            if crate::tile_manager::pref(prefs, "barBackground") != 1 {
+                return Err("El azul histórico perdió su identificador de preferencia.".into());
+            }
+            select(WIDGET, CUSTOM)?;
+            let previous: isize = msg_send![menu_for(WIDGET), selectedTag];
+            let visible: bool = msg_send![&panel, isVisible];
+            let stored = crate::tile_manager::pref(prefs, "barBackground");
+            if !visible || previous != 1 || stored != 1 {
+                return Err(format!(
+                    "Personalizado tras azul: editor visible={visible}, selección={previous}, preferencia={stored}; se esperaba true/1/1."
+                ));
+            }
+            select(WIDGET, NONE)?;
             let saved = ["red", "green", "blue"].map(|k| super::number(prefs, k));
             if crate::tile_manager::pref(prefs, "barBackground") != 0
                 || painted_widget().is_some()
@@ -583,7 +631,7 @@ pub(crate) fn check_settings_colors() -> Result<(), String> {
                 );
             }
             println!(
-                "PASS: clic local en ambos selectores, editor visible en el mismo monitor, sRGB independiente, cierre/reapertura y transparencia."
+                "PASS: paleta compartida, naranja histórico, índices heredados, Personalizado, clic en ambos selectores, colores independientes, reapertura y transparencia."
             );
             Ok(())
         })();

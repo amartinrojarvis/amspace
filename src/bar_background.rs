@@ -2,7 +2,14 @@
 use crate::native::{Obj, color};
 use objc2::msg_send;
 
-const LEGACY: [u32; 6] = [0x86ACCF, 0x95B49B, 0xADA0C9, 0xC5B18B, 0xC79EA8, 0xA7ADB5];
+const LEGACY: [(&str, u32); 6] = [
+    ("Azul", 0x86ACCF),
+    ("Salvia", 0x95B49B),
+    ("Lavanda", 0xADA0C9),
+    ("Arena", 0xC5B18B),
+    ("Rosa suave", 0xC79EA8),
+    ("Gris", 0xA7ADB5),
+];
 const CUSTOM: isize = 1 << 24;
 
 pub fn encode(rgb: [f64; 3]) -> isize {
@@ -13,11 +20,22 @@ pub fn encode(rgb: [f64; 3]) -> isize {
 
 pub fn decode(value: isize) -> Option<[f64; 3]> {
     let bits = match value {
-        1..=6 => LEGACY[value as usize - 1],
+        1..=6 => LEGACY[value as usize - 1].1,
         0x1000000..=0x1ffffff => value as u32,
         _ => return None,
     };
-    Some([16, 8, 0].map(|shift| ((bits >> shift) & 255u32) as f64 / 255.))
+    Some(unpack(bits))
+}
+
+fn unpack(bits: u32) -> [f64; 3] {
+    [16, 8, 0].map(|shift| ((bits >> shift) & 255u32) as f64 / 255.)
+}
+
+pub(crate) fn legacy_colors() -> impl Iterator<Item = (isize, &'static str, [f64; 3])> {
+    LEGACY
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, bits))| (i as isize + 1, name, unpack(bits)))
 }
 
 pub unsafe fn apply(button: Obj, rgb: Option<[f64; 3]>) {
