@@ -1509,14 +1509,22 @@ impl Manager {
             let front: Obj = msg_send![workspace, frontmostApplication];
             msg_send![front, processIdentifier]
         };
-        (front_pid == window.pid || crate::focus::activate(window.pid, id, false))
-            && ax::focus_only_window(window.element.0)
+        let activated = front_pid == window.pid
+            || if crate::focus::secure_input() {
+                // Explicit selection: use AppKit, never post input records during secure entry.
+                unsafe {
+                    let app: Obj = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier:window.pid];
+                    !app.is_null() && msg_send![app, activateWithOptions:0usize]
+                }
+            } else {
+                crate::focus::activate(window.pid, id, false)
+            };
+        activated && ax::focus_only_window(window.element.0)
     }
 
     fn tab_input_blocked(&mut self) -> bool {
         self.presentation_blocks_input()
             || !ax::trusted()
-            || crate::focus::secure_input()
             || self.drag.is_some()
             || self.tab_drag.is_some()
             || self.pending_drop.is_some()
@@ -1566,6 +1574,7 @@ impl Manager {
         let dialog = crate::i18n::tr("Un cuadro de diálogo de la aplicación tiene el foco.");
         if self.space_quiet_until.is_some()
             || self.space_reentry.is_some()
+            || crate::focus::secure_input()
             || self.tab_input_blocked()
         {
             return Err(not_ready);
@@ -1582,7 +1591,7 @@ impl Manager {
                 "La aplicación no ha aceptado activar esta ventana.",
             ));
         }
-        if self.tab_input_blocked() {
+        if self.tab_input_blocked() || crate::focus::secure_input() {
             return Err(not_ready);
         }
         let window = &self.windows[&id];
