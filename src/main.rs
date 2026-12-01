@@ -61,6 +61,12 @@ fn main() {
             eprintln!("{error}");
             std::process::exit(1);
         }
+    } else if std::env::args().any(|a| a == "--check-tab-file-drag") {
+        let result = objc2::rc::autoreleasepool(|_| tile_manager::diagnostics::file_drag::check());
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
     } else if std::env::args().any(|a| a == "--check-tab-controls") {
         let result = objc2::rc::autoreleasepool(|_| tile_manager::diagnostics::check_controls());
         if let Err(error) = result {
