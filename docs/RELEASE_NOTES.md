@@ -1,14 +1,14 @@
-AMSpace 0.10.20 — Selección de pestañas, colores y Ajustes
+AMSpace 0.10.21 — Entrada al mosaico y primer arrastre
 
-El borde de foco y el fondo del widget utilizan el mismo selector de color de macOS. Ajustes aparece delante de la ventana activa sin cambiar de escritorio. El borde sigue la ventana sin rebote ni un segundo contorno.
+Las ventanas que macOS muestra antes de que su aplicación permita colocarlas vuelven a comprobarse durante el arranque. La comprobación termina cuando la ventana entra en el mosaico o desaparece; no añade sondeo permanente.
 
-Pulsar una pestaña de un apilamiento vuelve a mostrar su ventana aunque otra aplicación mantenga activa la Entrada segura de macOS. El cierre y los arrastres conservan sus protecciones.
+El primer arrastre conserva su ventana de origen aunque el inventario aún esté arrancando. La selección de pestañas consulta la ventana elegida; las escenas verifican la distribución antes de minimizar sobrantes.
 
 English
 
-The focus border and the menu bar widget background now use the same macOS color picker. Settings opens in front of the active window without switching Spaces. The focus border follows the window without a bounce or a second animated outline.
+AMSpace retries windows that appear before their app exposes them to Accessibility. Discovery is bounded and stops when the window is admitted or disappears; there is no new idle polling.
 
-Clicking a stacked tab now reveals its window even while another application holds macOS Secure Input. Closing and dragging keep their existing safeguards.
+The first drag retains its source while discovery is starting. Tab selection looks up the chosen window directly, and scenes verify placement before minimizing extra windows.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

@@ -58,8 +58,15 @@ impl Work {
         if self.admissions.len() < 32 {
             self.admissions.entry((pid, id)).or_insert(Admission {
                 at: now + Duration::from_millis(80),
-                expires: now + FALLBACK,
-                remaining: 2,
+                // Only an identified window warrants delayed owner-local AX
+                // discovery. Never extend a full-desktop wake for a vague hint.
+                expires: now
+                    + if pid > 0 && id.is_some() {
+                        Duration::from_secs(8)
+                    } else {
+                        FALLBACK
+                    },
+                remaining: if pid > 0 && id.is_some() { 6 } else { 2 },
             });
         }
     }
@@ -80,7 +87,15 @@ impl Work {
                     self.full = true;
                 }
                 entry.remaining -= 1;
-                entry.at = now + Duration::from_millis(180);
+                let delay = match entry.remaining {
+                    1 if entry.expires <= now + FALLBACK => 180,
+                    5 => 180,
+                    4 => 400,
+                    3 => 800,
+                    2 => 1600,
+                    _ => 2400,
+                };
+                entry.at = now + Duration::from_millis(delay);
             }
             entry.remaining != 0
         });
@@ -345,5 +360,20 @@ mod tests {
         work.inventory = false;
         work.due(now + Duration::from_millis(260));
         assert!(!work.inventory);
+    }
+
+    #[test]
+    fn late_ax_window_wakes_just_its_owner_after_one_second() {
+        let mut work = Work::default();
+        let now = Instant::now();
+        work.changes(&[(101, 9, rect(0., 0., 800., 500.))], now);
+        for ms in [80, 260, 660, 1460] {
+            work.owners.clear();
+            work.due(now + Duration::from_millis(ms));
+            assert_eq!(work.owners, HashSet::from([101]));
+            assert!(!work.full);
+        }
+        work.admitted(101, 9);
+        assert!(work.admissions.is_empty());
     }
 }
