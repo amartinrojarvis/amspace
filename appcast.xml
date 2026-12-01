@@ -1,17 +1,21 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.19</title><pubDate>Mon, 30 Nov 2026 20:40:16 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.19 — Movimiento líquido
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.20</title><pubDate>Tue, 01 Dec 2026 06:50:43 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.20 — Selección de pestañas, colores y Ajustes
 
-Con «Animar colocaciones» y «Efecto líquido» activados en Ajustes → Mosaico, un contorno acompaña la transición desde el marco anterior al nuevo, rebota suavemente y se desvanece. No captura el contenido de la ventana ni añade escrituras de geometría. Respeta Reducir movimiento.
+El borde de foco y el fondo del widget utilizan el mismo selector de color de macOS. Ajustes aparece delante de la ventana activa sin cambiar de escritorio. El borde sigue la ventana sin rebote ni un segundo contorno.
+
+Pulsar una pestaña de un apilamiento vuelve a mostrar su ventana aunque otra aplicación mantenga activa la Entrada segura de macOS. El cierre y los arrastres conservan sus protecciones.
 
 English
 
-With placement animations and Liquid Effect enabled in Settings → Tiling, a continuous outline follows the layout change, gently overshoots, then fades. It never captures window contents or adds geometry writes, and respects Reduce Motion.
+The focus border and the menu bar widget background now use the same macOS color picker. Settings opens in front of the active window without switching Spaces. The focus border follows the window without a bounce or a second animated outline.
+
+Clicking a stacked tab now reveals its window even while another application holds macOS Secure Input. Closing and dragging keep their existing safeguards.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.19/AMSpace-universal.zip" length="3834500" type="application/octet-stream" sparkle:version="127" sparkle:shortVersionString="0.10.19" sparkle:edSignature="H+lwoH35MCA5Lmalm4toTLsy3Azlkc3GLMxiHRLn4+CAoywYhoOBGNWTAVTwJUR68mjjcEshceuekwNX27lmAQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: TDy7Fuzh6E5Ol5YWIZidEirONSNJPTRhdnx6UeBVJQKoDvFb6xb1Kz6eqwViQNPjBXTpScEhxuwh6gtLwfMuCw==
-length: 1935
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.20/AMSpace-universal.zip" length="3810090" type="application/octet-stream" sparkle:version="128" sparkle:shortVersionString="0.10.20" sparkle:edSignature="qi46h14i6vENjfxxhsoPiz46grxKdE2TO8uYTCyhvdKxuEZXtniDBMmhujdV+96nwu9neDp0KDZ81QYyD7ECCA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 6U5pdiXZNLCcNENsjT6tLfGLYfwhhzSuHYkBxfrwqAL/jfrwe3ALve3+Agw6kwW1NJeNrdYbWfMZM8Z3CMipCA==
+length: 2232
 -->
