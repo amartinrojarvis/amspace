@@ -1,3 +1,9 @@
+## 0.10.21/build 129 — Admisión tardía sin sondeo permanente
+
+333 pruebas correctas (10 ignoradas), Clippy, formato, plist y compilación universal. La regresión simula un ID de WindowServer visible antes de AX: sigue despertando solo al propietario después de 1,46 s y deja de programar trabajo al admitirlo. No demuestra el tiempo real de apertura de Finder o Resolve ni el consumo de batería en un Air.
+
+En el bundle final pasaron 13 de los 14 escenarios gráficos en la misma pasada; las preferencias persistentes quedaron idénticas. El escenario restante falló al preparar el fixture AX, antes del gesto. Aislado, pasó con redimensionado en vivo activado y desactivado; AX y WindowServer confirmaron los marcos finales. En la primera pasada también se observó un fallo intermitente al deshacer una escena vacía; la prueba pasó en el bundle final, sin concluir que se haya eliminado la intermitencia.
+
 ## Desarrollo — selección de pestañas y coste de identificación
 
 En Apple Silicon se alternaron 200 pares de consultas `CGWindowListCopyWindowInfo` por carga: inventario sin elementos de escritorio frente a consulta por ID de la misma ventana visible. Se añadieron 5, 30 y 80 ventanas desechables sin activar. La consulta dirigida devolvió una fila en los tres casos.
