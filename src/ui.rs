@@ -5704,6 +5704,20 @@ fn show_tab_menu(button: Obj, event: Obj) {
     }
 }
 
+extern "C-unwind" fn reveal_file_tab(_: Obj, _: Sel, button: Obj, owner: i32) {
+    // A drag activation is useful only during this AppKit callback. Never park
+    // it like an explicit click or let it steal keyboard focus from the source.
+    with_app(|a| {
+        if !geometry_barrier_pending()
+            && a.tab_menu.is_none()
+            && a.tab_block_reason().is_none()
+            && a.tile_manager.reveal_file_tab(button, owner)
+        {
+            a.update_tile_timer();
+        }
+    });
+}
+
 extern "C-unwind" fn select_tile_tab(target: Obj, _: Sel, sender: Obj) {
     tab_delivery::enqueue(target, sender, tab_delivery::Action::Select);
 }
@@ -6139,6 +6153,10 @@ unsafe fn controller() -> Retained<AnyObject> {
             ] {
                 builder.add_method(s, f);
             }
+            builder.add_method(
+                sel!(revealFileTab:owner:),
+                reveal_file_tab as extern "C-unwind" fn(Obj, Sel, Obj, i32),
+            );
             builder.add_method(
                 sel!(showTileTabMenu:event:),
                 show_tile_tab_menu as extern "C-unwind" fn(Obj, Sel, Obj, Obj),

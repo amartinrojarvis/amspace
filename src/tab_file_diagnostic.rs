@@ -36,6 +36,20 @@ fn wait_for(mut condition: impl FnMut() -> bool, why: &str) -> Result<(), String
     Ok(())
 }
 
+// AppKit transfers a newly created NSDraggingSession to the WindowServer
+// asynchronously. Deliver genuine motion across each boundary, not a cursor warp.
+fn drag_to(from: NSPoint, to: NSPoint) -> Result<(), String> {
+    for step in 1..=12 {
+        let t = f64::from(step) / 12.;
+        post_mouse(
+            6,
+            NSPoint::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t),
+        )?;
+        pump(0.012);
+    }
+    Ok(())
+}
+
 fn hit(point: NSPoint) -> u32 {
     let screen = NSPoint::new(point.x, primary_height() - point.y);
     let number: isize = unsafe {
@@ -56,6 +70,17 @@ fn cancel_source(pid: i32) {
             }
         }
     }
+}
+
+extern "C-unwind" fn reveal_tab(_: Obj, _: Sel, button: Obj, owner: i32) {
+    STATE.with_borrow_mut(|state| {
+        if let Some(manager) = state {
+            let accepted = manager.reveal_file_tab(button, owner);
+            if trace_tiling() {
+                eprintln!("spring native reveal accepted={accepted}");
+            }
+        }
+    });
 }
 
 // A failure must not release a test document over somebody else's window.
@@ -130,6 +155,10 @@ pub(crate) fn check() -> Result<(), String> {
         b.add_method(
             sel!(selectTileTab:),
             select as extern "C-unwind" fn(Obj, Sel, Obj),
+        );
+        b.add_method(
+            sel!(revealFileTab:owner:),
+            reveal_tab as extern "C-unwind" fn(Obj, Sel, Obj, i32),
         );
         msg_send![b.register(), new]
     };
@@ -213,14 +242,20 @@ pub(crate) fn check() -> Result<(), String> {
         || dir.join("started").exists(),
         "AppKit no inició el arrastre de archivos",
     )?;
-    post_mouse(6, tab)?;
+    drag_to(near_source, dest)?;
+    let front = cover.to_string();
+    wait_for(
+        || fs::read_to_string(dir.join("over")).as_deref().ok() == Some(&front),
+        "AppKit no anunció la entrada en el receptor previo a la pestaña",
+    )?;
+    drag_to(dest, tab)?;
     pump(0.04);
-    post_mouse(6, near_source)?;
+    drag_to(tab, near_source)?;
     pump(0.85);
     if ws::window_above(cover, wanted) != Some(true) {
         return Err("Pasar de largo abrió una pestaña".into());
     }
-    post_mouse(6, tab)?;
+    drag_to(near_source, tab)?;
     if cancel {
         pump(0.035);
         cancel_source(release.pid);
@@ -244,7 +279,7 @@ pub(crate) fn check() -> Result<(), String> {
         || ws::window_above(wanted, cover) == Some(true),
         "La permanencia no reveló la ventana receptora",
     )?;
-    post_mouse(6, dest)?;
+    drag_to(tab, dest)?;
     // The drag image can cover the cursor in WindowServer. Ask the actual
     // receiving NSView, not the image, before releasing the file.
     let receiver = wanted.to_string();

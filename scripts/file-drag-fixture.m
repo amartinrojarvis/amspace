@@ -42,9 +42,10 @@ static void record(NSString *name, NSString *value) {
 }
 - (void)draggingExited:(id<NSDraggingInfo>)sender { record(@"over", @"none"); }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    NSArray *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+    NSArray<NSURL *> *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class]
         options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
-    if (urls.count != 1 || ![[urls.firstObject path] isEqualToString:marker(@"payload.txt")]) return NO;
+    NSURL *expected = [NSURL fileURLWithPath:marker(@"payload.txt")].URLByResolvingSymlinksInPath;
+    if (urls.count != 1 || ![urls.firstObject.URLByResolvingSymlinksInPath isEqual:expected]) return NO;
     self.deliveries++;
     record(@"receipt", [NSString stringWithFormat:@"%ld %lu", (long)self.window.windowNumber, (unsigned long)self.deliveries]);
     return YES;
