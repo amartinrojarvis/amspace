@@ -2815,6 +2815,11 @@ pub(crate) fn check_scene_fixture(
             g.titles.clear();
             g.tiled = 0;
             let empty_id = scene_library::save(defaults, "Pantalla vacía", &[empty])?;
+            if ws::unconfirmed_offscreen(ids.iter().map(|&id| (fixture_pid, id))).is_none() {
+                return Err(
+                    "Quartz confundió las ventanas visibles con ventanas minimizadas.".into(),
+                );
+            }
             std::mem::swap(&mut app.tile_manager, &mut manager);
             restore_fixture_scene(&mut app, &empty_id)?;
             for &id in ids {

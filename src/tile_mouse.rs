@@ -44,9 +44,9 @@ impl Grab {
                 return Some(Self { pid, id, frame });
             }
         }
-        // Older or synthetic events can omit recipient metadata.
-        let (pid, id) = crate::window_server::window_at(point)?;
-        let frame = crate::window_server::bounds(id)?;
+        // Without recipient metadata, take identity and frame from the same
+        // compositor row. A second bounds read could describe a later move.
+        let (pid, id, frame) = crate::window_server::pointer_hits(point, None)?.next()?;
         Some(Self { pid, id, frame })
     }
 }

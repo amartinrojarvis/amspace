@@ -72,14 +72,19 @@ pub fn in_visible_space(window_space: Option<u64>, visible: &[u64]) -> bool {
 }
 /// AX decides which surface receives input, but only a currently visible native
 /// hit corroborates its window identity. A stale sibling falls back to geometry.
-pub fn pointer_target(
-    hits: &[(i32, u32)],
+pub(crate) fn pointer_target(
+    first: (i32, u32),
+    mut behind: impl Iterator<Item = (i32, u32)>,
     ax_pid: i32,
     ax_window: Option<u32>,
-) -> Option<(i32, u32)> {
-    ax_window
-        .and_then(|id| hits.iter().copied().find(|hit| *hit == (ax_pid, id)))
-        .or_else(|| hits.first().copied())
+) -> (i32, u32) {
+    if let Some(id) = ax_window {
+        let exact = (ax_pid, id);
+        if first != exact && behind.any(|hit| hit == exact) {
+            return exact;
+        }
+    }
+    first
 }
 #[derive(Default)]
 pub struct ProbeBudget(u8);
@@ -177,7 +182,7 @@ mod tests {
                     return;
                 };
                 let point = unsafe { CGEventGetLocation(event.0) };
-                let native = ws::window_at(point);
+                let native = ws::pointer_hits(point, None).and_then(|mut hits| hits.next());
                 let selected = ax::window_at(point, front_pid)
                     .and_then(|(window, pid)| ax::window_id(window.0).map(|id| (pid, id)));
                 let reported_focus = selected.and_then(|(pid, _)| ax::focused_id(pid));
@@ -201,18 +206,23 @@ mod tests {
     }
     #[test]
     fn floating_window_does_not_steal_a_corroborated_tile_hit() {
-        let hits = [(7, 100), (7, 200)];
-        assert_eq!(super::pointer_target(&hits, 7, Some(200)), Some((7, 200)));
-        // The AX sibling is stale and not under the cursor: native geometry wins.
+        let first = (7, 100);
+        let behind = [(7, 200), (8, 201)];
         assert_eq!(
-            super::pointer_target(&[(7, 200)], 7, Some(100)),
-            Some((7, 200))
+            super::pointer_target(first, behind.into_iter(), 7, Some(200)),
+            (7, 200)
         );
-        assert_eq!(
-            super::pointer_target(&[(8, 200)], 7, Some(100)),
-            Some((8, 200))
-        );
-        assert_eq!(super::pointer_target(&[], 7, Some(100)), None);
+        for (pid, id) in [(7, Some(100)), (7, None)] {
+            let deeper = std::iter::from_fn(|| panic!("top hit already resolved"));
+            assert_eq!(super::pointer_target(first, deeper, pid, id), first);
+        }
+        // Same id with a different owner, or a stale AX sibling, isn't a match.
+        for (pid, id) in [(7, 201), (7, 300)] {
+            assert_eq!(
+                super::pointer_target(first, behind.into_iter(), pid, Some(id)),
+                first
+            );
+        }
     }
     #[test]
     fn transient_hit_failures_have_three_attempts_then_stop_until_pointer_moves() {

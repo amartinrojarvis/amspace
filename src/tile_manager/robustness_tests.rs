@@ -1195,3 +1195,43 @@ fn grouped_workspace_matrix_selects_transfers_promotes_and_reuses_window_ids() {
     }
     eprintln!("GROUPED_WORKSPACE_MATRIX cases={cases}");
 }
+
+/// Cost of entering a new drop zone, not replaying an already painted guide.
+#[test]
+#[ignore = "CPU-only first-proposal benchmark; run in release on the same host"]
+fn benchmark_first_drop_solution() {
+    let area = rect(0., 32., 2560., 1400.);
+    let mut desktop = Desktop::configured(Layout::Spiral, None);
+    desktop.reconcile_at(&[1, 2, 3, 4, 5], area, 10., None);
+    for (name, intent, rejected) in [
+        ("swap", DropIntent::Window(2, Zone::Center), false),
+        ("group", DropIntent::Group(2), false),
+        ("minimum", DropIntent::Group(2), true),
+    ] {
+        let minimums = if rejected {
+            HashMap::from([(1, NSSize::new(5000., 5000.))])
+        } else {
+            HashMap::new()
+        };
+        let mut cache = DropPreviewCache::default();
+        let context = cache.context(DropContext {
+            workspace: (1, 7),
+            id: 1,
+            area,
+            desktop: &desktop,
+            minimums: &minimums,
+        });
+        assert_eq!(context.solve(intent).0.is_some(), !rejected);
+        let mut batches = [Duration::ZERO; 7];
+        for batch in &mut batches {
+            let start = Instant::now();
+            for _ in 0..4000 {
+                context.proposals.clear();
+                std::hint::black_box(context.solve(std::hint::black_box(intent)));
+            }
+            *batch = start.elapsed() / 4000;
+        }
+        batches.sort_unstable();
+        println!("first_drop case={name} median_ns={}", batches[3].as_nanos());
+    }
+}

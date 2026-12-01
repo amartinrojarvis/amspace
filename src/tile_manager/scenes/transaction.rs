@@ -40,6 +40,7 @@ impl SceneApply {
             ApplyPhase::Verify(_) => "verify",
             ApplyPhase::Drain(_)
             | ApplyPhase::Undo
+            | ApplyPhase::RestoreExtras { .. }
             | ApplyPhase::UndoOrder(_)
             | ApplyPhase::VerifyUndo(_) => "rollback",
         }
@@ -92,19 +93,18 @@ impl SceneApply {
         }
     }
 
-    fn undo_minimizes(&self) {
-        for w in self.extras[..self.minimizes].iter().rev() {
-            if ax::window_id(w.element.0) == Some(w.id)
-                && ws::owner_pid(w.id).is_none_or(|pid| pid == w.pid)
-                && spaces::window_space(w.id).is_none_or(|space| space == w.source.1)
-                && scene_element_frame(w.id, w.element.0)
-                    .is_some_and(|f| f == w.frame && self.context.main_owns_rect(f))
-                && ax::flag(w.element.0, "AXMinimized")
-                && allowed()
-            {
-                ax::restore_minimized_window(w.element.0, true);
-            }
-        }
+    fn can_restore_extra(&self, w: &InventoryWindow) -> bool {
+        ws::confirmed_offscreen(w.pid, w.id)
+            && spaces::window_space(w.id).is_none_or(|space| space == w.source.1)
+            && scene_element_frame(w.id, w.element.0)
+                .is_some_and(|f| f == w.frame && self.context.main_owns_rect(f))
+            && ax::flag(w.element.0, "AXMinimized")
+            && allowed()
+    }
+
+    fn extra_restored(&self, w: &InventoryWindow) -> bool {
+        ws::owned_visible_frame(w.pid, w.id) == Some(w.frame)
+            && scene_live_frame(w.id, w.element.0, &self.areas) == Some((w.source, w.frame))
     }
 
     fn original_frames_confirmed(&self) -> bool {
@@ -112,11 +112,9 @@ impl SceneApply {
             let p = &self.writes[i];
             let w = &self.chosen[&p.id].0;
             confirmed_frame(w, w.source, p.before, &self.areas)
-        }) && self.extras[..self.minimizes].iter().all(|w| {
-            !ax::flag(w.element.0, "AXMinimized")
-                && scene_live_frame(w.id, w.element.0, &self.areas) == Some((w.source, w.frame))
-                && ws::owned_visible_frame(w.pid, w.id) == Some(w.frame)
-        })
+        }) && self.extras[..self.minimizes]
+            .iter()
+            .all(|w| self.extra_restored(w))
     }
 
     fn undo_order(&self) {
@@ -197,20 +195,19 @@ fn confirmed_frame(
     frame: NSRect,
     areas: &[(Workspace, NSRect)],
 ) -> bool {
-    ws::owner_pid(w.id) == Some(w.pid)
-        && compositor_frame(w.id, w.pid) == Some(frame)
+    ws::owned_visible_frame(w.pid, w.id) == Some(frame)
         && scene_live_frame(w.id, w.element.0, areas) == Some((key, frame))
 }
 
-fn confirmed_minimized(window: &InventoryWindow, snapshot: &[ws::TransitionWindow]) -> bool {
-    // An AppKit window can go away from Quartz entirely while it is in the
-    // Dock. The retained AX element and disappearance of the preflight ID
-    // are the two authorities; a positive conflicting owner still aborts.
-    ax::window_id(window.element.0) == Some(window.id)
-        && ax::flag(window.element.0, "AXMinimized")
-        && !snapshot
-            .iter()
-            .any(|w| w.id == window.id && (w.pid != window.pid || w.onscreen))
+fn extra_not_minimized(extras: &[InventoryWindow]) -> Option<&InventoryWindow> {
+    if let Some(window) = extras
+        .iter()
+        .find(|w| ax::window_id(w.element.0) != Some(w.id) || !ax::flag(w.element.0, "AXMinimized"))
+    {
+        return Some(window);
+    }
+    let id = ws::unconfirmed_offscreen(extras.iter().map(|w| (w.pid, w.id)))?;
+    extras.iter().find(|w| w.id == id)
 }
 
 fn order_error(w: &SceneCandidate) -> String {
@@ -241,17 +238,14 @@ impl Manager {
                     "Deshacer: no coincide ventana {} (AX {:?}, WS {:?}, Space {:?}; destino {:?})",
                     w.id,
                     ax::geometry(w.element.0),
-                    compositor_frame(w.id, w.pid),
+                    ws::owned_visible_frame(w.pid, w.id),
                     spaces::window_space(w.id),
                     apply.writes.iter().find(|p| p.id == w.id).map(|p| p.after)
                 );
             }
             return false;
         }
-        if !apply.extras.is_empty()
-            && !ws::transition_windows()
-                .is_some_and(|rows| apply.extras.iter().all(|w| confirmed_minimized(w, &rows)))
-        {
+        if extra_not_minimized(&apply.extras).is_some() {
             return false;
         }
         if !apply.groups.is_empty()
@@ -292,6 +286,7 @@ impl Manager {
             // main-loop turn. Never write through the barrier, even for undo.
             let deadline = match apply.phase {
                 ApplyPhase::Drain(until)
+                | ApplyPhase::RestoreExtras { until, .. }
                 | ApplyPhase::UndoOrder(until)
                 | ApplyPhase::VerifyUndo(until) => until,
                 _ => Instant::now(),
@@ -369,9 +364,7 @@ impl Manager {
                 }
                 ApplyPhase::Minimized(i, until) => {
                     let w = &apply.extras[i];
-                    if ws::transition_windows()
-                        .is_some_and(|snapshot| confirmed_minimized(w, &snapshot))
-                    {
+                    if extra_not_minimized(std::slice::from_ref(w)).is_none() {
                         apply.phase = ApplyPhase::Minimize(i + 1);
                     } else if now < until {
                         return check_again(until);
@@ -420,20 +413,9 @@ impl Manager {
                     }
                 }
                 ApplyPhase::Verify(until) => {
-                    let extra_not_minimized = || {
-                        if apply.extras.is_empty() {
-                            return None;
-                        }
-                        let snapshot = ws::transition_windows();
-                        apply.extras.iter().find(|w| {
-                            !snapshot
-                                .as_ref()
-                                .is_some_and(|list| confirmed_minimized(w, list))
-                        })
-                    };
                     let failed = if let Some(w) = apply.frame_missing() {
                         Some(placement_error(w))
-                    } else if let Some(w) = extra_not_minimized() {
+                    } else if let Some(w) = extra_not_minimized(&apply.extras) {
                         Some(extra_error(w))
                     } else {
                         apply.stack_error()
@@ -488,10 +470,56 @@ impl Manager {
                     if apply.reverting && !self.scene_can_revert(apply) {
                         return Err(stale());
                     }
-                    apply.undo_minimizes();
-                    apply.undo_frames();
-                    apply.phase = ApplyPhase::UndoOrder(Instant::now() + FRAME_DEADLINE);
-                    return Ok(Some(Duration::ZERO));
+                    // A large empty scene can legitimately need several Dock
+                    // transitions. Bound rollback as a whole just like apply.
+                    apply.deadline = now + TRANSACTION_LIMIT;
+                    apply.phase = ApplyPhase::RestoreExtras {
+                        remaining: apply.minimizes,
+                        requested: false,
+                        until: now + MINIMIZE_DEADLINE,
+                    };
+                }
+                ApplyPhase::RestoreExtras {
+                    remaining,
+                    requested,
+                    until,
+                } => {
+                    if remaining == 0 || now >= apply.deadline {
+                        apply.undo_frames();
+                        apply.phase = ApplyPhase::UndoOrder(Instant::now() + FRAME_DEADLINE);
+                        return Ok(Some(Duration::ZERO));
+                    }
+                    let w = &apply.extras[remaining - 1];
+                    if apply.extra_restored(w) || now >= until {
+                        if self.scene_fixture_only && now >= until {
+                            eprintln!(
+                                "Desminimizar {}: petición={}, Space={:?}, marco Dock={:?}, AX={:?}, esperado={:?}",
+                                w.id,
+                                requested,
+                                spaces::window_space(w.id),
+                                ws::bounds(w.id),
+                                ax::reported_position_size(w.element.0),
+                                w.frame
+                            );
+                        }
+                        apply.phase = ApplyPhase::RestoreExtras {
+                            remaining: remaining - 1,
+                            requested: false,
+                            until: apply.deadline.min(now + MINIMIZE_DEADLINE),
+                        };
+                        continue;
+                    }
+                    // Dock transitions can overlap. Do not send the next restore
+                    // until BOTH native sources have observed the preceding one.
+                    if !requested && apply.can_restore_extra(w) {
+                        ax::restore_minimized_window(w.element.0, true);
+                        apply.phase = ApplyPhase::RestoreExtras {
+                            remaining,
+                            requested: true,
+                            until,
+                        };
+                    }
+                    return check_again(until);
                 }
                 ApplyPhase::UndoOrder(until) => {
                     if !apply.original_frames_confirmed() && now < until {

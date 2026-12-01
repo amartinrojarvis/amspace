@@ -267,9 +267,8 @@ impl SceneContext {
     }
 }
 
-// AX deliberately withholds usable geometry for a minimized window. Its
-// retained AX identity still owns a native ID; read that exact ID's last
-// compositor frame, never the application's focused window or its old screen.
+// A minimized window has no writable geometry. Ask for the restore rectangle
+// of the exact retained element if its window no longer has compositor bounds.
 fn scene_element_frame(id: u32, window: ax::Cf) -> Option<NSRect> {
     if ax::window_id(window) != Some(id) {
         return None;
@@ -278,7 +277,11 @@ fn scene_element_frame(id: u32, window: ax::Cf) -> Option<NSRect> {
         .map(|(p, s)| NSRect::new(p, s))
         .or_else(|| {
             ax::flag(window, "AXMinimized")
-                .then(|| ws::bounds(id))
+                .then(|| {
+                    ws::bounds(id).or_else(|| {
+                        ax::reported_position_size(window).map(|(p, s)| NSRect::new(p, s))
+                    })
+                })
                 .flatten()
         })
 }
@@ -424,6 +427,8 @@ struct SceneGroup {
     requested: bool,
 }
 
+const TRANSACTION_LIMIT: Duration = Duration::from_secs(30);
+
 enum ApplyPhase {
     Place(usize),
     Frames(usize, Instant),
@@ -434,6 +439,11 @@ enum ApplyPhase {
     Verify(Instant),
     Drain(Instant),
     Undo,
+    RestoreExtras {
+        remaining: usize,
+        requested: bool,
+        until: Instant,
+    },
     UndoOrder(Instant),
     VerifyUndo(Instant),
 }
@@ -487,15 +497,6 @@ pub(crate) fn planned_groups(
         }
     }
     groups
-}
-
-fn compositor_frame(id: u32, pid: i32) -> Option<NSRect> {
-    ws::bounds(id).or_else(|| {
-        ws::transition_windows()?
-            .into_iter()
-            .find(|w| w.id == id && w.pid == pid && w.onscreen)?
-            .frame
-    })
 }
 
 fn group_front(stack: &[(i32, u32)], members: &[u32]) -> Option<u32> {
@@ -1158,7 +1159,7 @@ impl Manager {
         }
         Ok(SceneApply {
             phase: ApplyPhase::Place(0),
-            deadline: Instant::now() + Duration::from_secs(30),
+            deadline: Instant::now() + TRANSACTION_LIMIT,
             context: fresh.context,
             previous: destinations
                 .iter()

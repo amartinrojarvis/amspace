@@ -98,6 +98,18 @@ extern "C-unwind" fn command(_: Obj, _: Sel, value: Obj) {
     });
 }
 
+extern "C-unwind" fn fixture_ready(_: Obj, _: Sel, _: Obj) {
+    WINDOWS.with_borrow(|windows| unsafe {
+        let mut output = std::io::stdout().lock();
+        for window in windows {
+            let id: isize = msg_send![window, windowNumber];
+            let _ = write!(output, "{id} ");
+        }
+        let _ = writeln!(output);
+        let _ = output.flush();
+    });
+}
+
 pub(crate) fn scene_fixture_desktops() -> Vec<Workspace> {
     let mut desktops = spaces::visible_desktops();
     let screens: Obj = unsafe { msg_send![class!(NSScreen), screens] };
@@ -138,6 +150,10 @@ pub fn run_fixture() {
         builder.add_method(
             sel!(fixtureCommand:),
             command as extern "C-unwind" fn(Obj, Sel, Obj),
+        );
+        builder.add_method(
+            sel!(fixtureReady:),
+            fixture_ready as extern "C-unwind" fn(Obj, Sel, Obj),
         );
         let delegate: Retained<AnyObject> = msg_send![builder.register(), new];
         // The primary monitor may be occupied by a fullscreen app. Put the
@@ -190,12 +206,6 @@ pub fn run_fixture() {
                 }
                 windows.push(window);
             }
-            let ids: Vec<String> = windows.iter().map(|window| {
-                let id: isize = msg_send![&**window, windowNumber];
-                id.to_string()
-            }).collect();
-            println!("{}", ids.join(" "));
-            let _ = std::io::stdout().flush();
         });
         let target = Retained::as_ptr(&delegate) as usize;
         std::thread::spawn(move || {
@@ -206,6 +216,9 @@ pub fn run_fixture() {
                 });
             }
         });
+        // Signal after AppKit has entered its event loop, not as soon as the
+        // windows have numbers: AX requests need a serviceable owner.
+        let _: () = msg_send![&delegate, performSelector:sel!(fixtureReady:), withObject:ptr::null::<AnyObject>(), afterDelay:0f64];
         let _: () = msg_send![app, run];
     }
 }

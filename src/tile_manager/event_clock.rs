@@ -2,6 +2,13 @@
 use super::*;
 const FALLBACK: Duration = Duration::from_millis(500);
 const FRAME: Duration = Duration::from_nanos(16_666_667);
+const FIRST_SAMPLE: Duration = Duration::from_millis(80);
+/// Owner budget for an identified window; a vague hint only waits out the
+/// coverage recheck.
+const IDENTIFIED_BUDGET: Duration = Duration::from_secs(8);
+/// Separate cap for notices with no live row behind them (id-less lifecycle
+/// or an id the last snapshot never listed).
+const VAGUE_SLOTS: usize = 32;
 
 struct Admission {
     at: Instant,
@@ -21,6 +28,7 @@ pub(super) struct Work {
     epoch: u64,
     rows: HashMap<u32, (i32, NSRect, u64)>,
     admissions: HashMap<(i32, Option<u32>), Admission>,
+    hints: HashMap<(i32, Option<u32>), Admission>,
 }
 impl Work {
     pub(super) fn changes(&mut self, rows: &[(i32, u32, NSRect)], now: Instant) {
@@ -55,27 +63,37 @@ impl Work {
         });
     }
     pub(super) fn admit_later(&mut self, pid: i32, id: Option<u32>, now: Instant) {
-        if self.admissions.len() < 32 {
-            self.admissions.entry((pid, id)).or_insert(Admission {
-                at: now + Duration::from_millis(80),
-                // Only an identified window warrants delayed owner-local AX
-                // discovery. Never extend a full-desktop wake for a vague hint.
-                expires: now
-                    + if pid > 0 && id.is_some() {
-                        Duration::from_secs(8)
-                    } else {
-                        FALLBACK
-                    },
-                remaining: if pid > 0 && id.is_some() { 6 } else { 2 },
-            });
-        }
+        let key = (pid, id);
+        let observed = id.is_some_and(|id| self.rows.get(&id).is_some_and(|row| row.0 == pid));
+        let pending = if observed {
+            // A real row gets its own finite budget even after an event flood.
+            self.hints.remove(&key);
+            &mut self.admissions
+        } else if self.hints.len() < VAGUE_SLOTS {
+            &mut self.hints
+        } else {
+            return;
+        };
+        pending.entry(key).or_insert_with(|| Admission {
+            at: now + FIRST_SAMPLE,
+            // Only an identified window warrants delayed owner-local AX
+            // discovery. Never extend a full-desktop wake for a vague hint.
+            expires: now
+                + if observed {
+                    IDENTIFIED_BUDGET
+                } else {
+                    FALLBACK
+                },
+            remaining: if observed { 6 } else { 2 },
+        });
     }
     pub(super) fn admitted(&mut self, pid: i32, id: u32) {
         // An AX sibling can arrive before this one, even in the same scan.
         self.admissions.remove(&(pid, Some(id)));
+        self.hints.remove(&(pid, Some(id)));
     }
     pub(super) fn due(&mut self, now: Instant) {
-        self.admissions.retain(|&(pid, _), entry| {
+        let mut keep = |&(pid, _): &(i32, Option<u32>), entry: &mut Admission| {
             if now >= entry.expires {
                 return false;
             }
@@ -98,12 +116,20 @@ impl Work {
                 entry.at = now + Duration::from_millis(delay);
             }
             entry.remaining != 0
-        });
+        };
+        self.admissions.retain(&mut keep);
+        self.hints.retain(keep);
     }
     pub(super) fn reset_pending(&mut self) {
         self.owners.clear();
         self.reflow.clear();
+        // Only interrupted admissions must look new on resume. Settled rows
+        // remain valid diff baselines; cancelling a drag need not scan every app.
+        for id in self.admissions.keys().filter_map(|&(_, id)| id) {
+            self.rows.remove(&id);
+        }
         self.admissions.clear();
+        self.hints.clear();
         self.inventory = false;
         self.grace_at = None;
     }
@@ -202,6 +228,7 @@ impl Manager {
                 self.events
                     .admissions
                     .values()
+                    .chain(self.events.hints.values())
                     .map(|entry| entry.at.min(entry.expires)),
             )
             .chain(
@@ -308,7 +335,7 @@ mod tests {
         m.events.owners.clear();
 
         assert!(m.native_change(None, None, true));
-        let at = m.events.admissions[&(0, None)].at;
+        let at = m.events.hints[&(0, None)].at;
         m.events.changes(&rows, now);
         assert!(m.events.owners.is_empty());
         assert!(m.events.full);
@@ -374,6 +401,73 @@ mod tests {
             assert!(!work.full);
         }
         work.admitted(101, 9);
+        assert!(work.admissions.is_empty());
+    }
+
+    #[test]
+    fn late_window_after_forty_ready_siblings_still_wakes_its_own_process() {
+        let mut manager = Manager::default();
+        let now = Instant::now();
+        let frame = rect(0., 0., 800., 500.);
+        let mut rows: Vec<_> = (1..=40).map(|id| (101, id, frame)).collect();
+        rows.push((202, 41, frame));
+        manager.events.changes(&rows, now);
+        for id in 1..=40 {
+            manager.events.admitted(101, id);
+        }
+        manager.events.owners.clear();
+        manager.events.due(now + FIRST_SAMPLE);
+        assert_eq!(manager.events.owners, HashSet::from([202]));
+        assert!(!manager.events.full);
+        manager.events.admitted(202, 41);
+        manager.events.inventory = false;
+        manager.events.owners.clear();
+        manager.events.changes(&rows, now + FIRST_SAMPLE);
+        assert!(manager.events.owners.is_empty());
+        assert_eq!(manager.next_wake(now + FIRST_SAMPLE, true), None);
+    }
+
+    #[test]
+    fn pause_and_resume_reconsiders_the_same_unresolved_row_once() {
+        let mut manager = Manager::default();
+        let now = Instant::now();
+        let frame = rect(0., 0., 400., 300.);
+        let rows = [(101, 9, frame), (202, 10, frame)];
+        manager.events.changes(&rows, now);
+        manager.events.admitted(101, 9);
+        manager.events.reset_pending();
+        assert_eq!(manager.next_wake(now, true), None);
+        manager.events.changes(&rows, now);
+        assert_eq!(manager.events.owners, HashSet::from([202]));
+        manager.events.owners.clear();
+        manager.events.due(now + FIRST_SAMPLE);
+        assert_eq!(manager.events.owners, HashSet::from([202]));
+        manager.events.admitted(202, 10);
+        manager.events.inventory = false;
+        manager.events.changes(&rows, now + FIRST_SAMPLE);
+        assert_eq!(manager.next_wake(now + FIRST_SAMPLE, true), None);
+    }
+
+    #[test]
+    fn a_flood_of_unlisted_ids_neither_displaces_nor_shortens_a_real_admission() {
+        let mut work = Work::default();
+        let now = Instant::now();
+        for id in 1..=1000 {
+            work.admit_later(101, Some(id), now);
+        }
+        assert_eq!(work.hints.len(), VAGUE_SLOTS);
+        let frame = rect(0., 0., 800., 500.);
+        // Promote a prior hint and discover an entirely new owner while saturated.
+        work.changes(&[(101, 2, frame), (202, 1001, frame)], now);
+        work.changes(&[(202, 1001, frame)], now); // first owner disappears
+        work.owners.clear();
+        work.due(now + Duration::from_secs(1));
+        assert!(work.hints.is_empty());
+        assert_eq!(work.owners, HashSet::from([202]));
+        assert!(!work.full);
+        work.owners.clear();
+        work.due(now + IDENTIFIED_BUDGET);
+        assert!(work.owners.is_empty());
         assert!(work.admissions.is_empty());
     }
 }

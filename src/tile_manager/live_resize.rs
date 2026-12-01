@@ -2,10 +2,18 @@
 //! of this gesture to macOS. No backlog and no provisional state in Desktop.
 use super::*;
 
-#[derive(Default)]
+#[derive(Debug)]
+enum Stop {
+    Boundary,
+    PreflightBudget,
+    WriteBudget,
+    WriteRefused,
+}
+#[derive(Default, Debug)]
 pub(super) struct Live {
     enabled: bool,
-    halted: bool,
+    stopped: Option<Stop>,
+    deferred_preflight: bool,
     last_batch: Option<Instant>,
     sent: HashMap<u32, NSRect>,
     touched: Option<Workspace>,
@@ -14,14 +22,15 @@ pub(super) struct Live {
 impl Live {
     pub(super) fn begin(&mut self, enabled: bool) {
         self.enabled = enabled;
-        self.halted = false;
+        self.stopped = None;
+        self.deferred_preflight = false;
         self.last_batch = None;
         self.sent.clear();
         self.touched = None;
         self.period = None;
     }
     pub(super) fn wanted(&self) -> bool {
-        self.enabled && !self.halted
+        self.enabled && self.stopped.is_none()
     }
     pub(super) fn clock(&mut self, period: Duration) {
         self.period = Some(period);
@@ -42,6 +51,19 @@ impl Live {
         }
         self.last_batch = Some(now);
         Some(now + (period / 2).min(Duration::from_millis(4)))
+    }
+    fn ready_to_write(&mut self, now: Instant, until: Instant, boundary: bool) -> bool {
+        if boundary {
+            self.stopped = Some(Stop::Boundary);
+        } else if now < until {
+            return true;
+        } else if self.deferred_preflight || self.touched.is_some() {
+            self.stopped = Some(Stop::PreflightBudget);
+        } else {
+            // No write issued: allow one more real input sample, not a timer.
+            self.deferred_preflight = true;
+        }
+        false
     }
     fn finish(&mut self) -> Option<Workspace> {
         let scope = self.touched.take();
@@ -80,7 +102,7 @@ impl Manager {
             || crate::focus::secure_input()
             || crate::ui::input_boundary_pending()
         {
-            self.live.halted = true;
+            self.live.stopped = Some(Stop::Boundary);
             return;
         }
         for &(id, desired) in frames {
@@ -98,9 +120,10 @@ impl Manager {
             let Some(w) = self.windows.get(&id).filter(|w| w.space == key) else {
                 continue;
             };
-            let allowed = || Instant::now() < until && !crate::ui::input_boundary_pending();
-            if !allowed() {
-                self.live.halted = true;
+            if !self
+                .live
+                .ready_to_write(Instant::now(), until, crate::ui::input_boundary_pending())
+            {
                 break;
             }
             let Some(from) = ws::owned_visible_frame(w.pid, id) else {
@@ -112,14 +135,23 @@ impl Manager {
             if spaces::window_space(id) != Some(key.1) || ax::window_id(w.element.0) != Some(id) {
                 continue;
             }
-            if !allowed() {
-                self.live.halted = true;
+            if !self
+                .live
+                .ready_to_write(Instant::now(), until, crate::ui::input_boundary_pending())
+            {
                 break;
             }
             self.live.touched = Some(key);
+            let allowed = || Instant::now() < until && !crate::ui::input_boundary_pending();
             let accepted = ax::set_frame_step_while(w.element.0, from, target, allowed);
             if !accepted || !allowed() {
-                self.live.halted = true;
+                self.live.stopped = Some(if crate::ui::input_boundary_pending() {
+                    Stop::Boundary
+                } else if Instant::now() >= until {
+                    Stop::WriteBudget
+                } else {
+                    Stop::WriteRefused
+                });
                 break;
             }
             self.live.sent.insert(id, target);
@@ -130,6 +162,28 @@ impl Manager {
 mod tests {
     use super::*;
     #[test]
+    fn a_late_preflight_gets_one_real_sample_but_never_retries_a_write_or_boundary() {
+        let mut live = Live::default();
+        let now = Instant::now();
+        let period = Duration::from_millis(16);
+        live.begin(true);
+        let first = live.open(now).unwrap();
+        assert!(!live.ready_to_write(first, first, false));
+        assert!(live.open(first).is_none());
+        let next = now + period * 2;
+        let second = live.open(next).unwrap();
+        assert!(live.ready_to_write(next, second, false));
+        assert!(!live.ready_to_write(second, second, false));
+        assert!(live.open(next + period * 2).is_none());
+        live.begin(true);
+        live.touched = Some((1, 7));
+        assert!(!live.ready_to_write(first, first, false));
+        assert!(!live.wanted());
+        live.begin(true);
+        assert!(!live.ready_to_write(now, first, true));
+        assert!(!live.wanted());
+    }
+    #[test]
     fn slow_provider_cannot_build_a_backlog_or_leak_into_a_new_gesture() {
         let mut live = Live::default();
         let now = Instant::now();
@@ -138,7 +192,7 @@ mod tests {
         live.clock(period);
         assert_eq!(live.open(now), Some(now + period / 2));
         assert_eq!(live.open(now + Duration::from_millis(2)), None);
-        live.halted = true;
+        live.stopped = Some(Stop::WriteBudget);
         live.touched = Some((1, 7));
         assert_eq!(live.open(now + period), None);
         assert_eq!(live.finish(), Some((1, 7)));

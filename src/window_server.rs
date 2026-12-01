@@ -23,11 +23,17 @@ use crate::interaction_trace::{self as trace, Counter};
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> Cf;
+    fn CGWindowListCreateDescriptionFromArray(ids: Cf) -> Cf;
     fn CGRectMakeWithDictionaryRepresentation(dict: Cf, result: *mut NSRect) -> bool;
     fn CGWindowLevelForKey(key: i32) -> i32;
     fn CGMainDisplayID() -> u32;
     fn CGDisplayBounds(display: u32) -> NSRect;
     fn CGGetDisplaysWithPoint(point: NSPoint, max: u32, ids: *mut u32, count: *mut u32) -> i32;
+}
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFArrayCreateMutable(allocator: Cf, capacity: isize, callbacks: Cf) -> Cf;
+    fn CFArrayAppendValue(array: Cf, value: Cf);
 }
 unsafe extern "C" {
     static _dispatch_main_q: c_void;
@@ -212,17 +218,12 @@ fn visit_focus_windows(
         if !(0..=3).contains(&layer) {
             continue;
         }
-        let Some(id) = number(get(info, ns_string!("kCGWindowNumber"))).map(|n| n as u32) else {
+        let Some(id) = window_id(info) else {
             continue;
         };
-        let mut frame = NSRect::ZERO;
-        let dictionary = get(info, ns_string!("kCGWindowBounds"));
-        if dictionary.is_null()
-            || !unsafe { CGRectMakeWithDictionaryRepresentation(dictionary, &mut frame) }
-            || !valid(frame)
-        {
+        let Some(frame) = row_bounds(info).filter(|r| valid(*r)) else {
             continue;
-        }
+        };
         if let Some(ids) = &mut watched {
             ids.push(id);
         }
@@ -251,79 +252,74 @@ fn visit_focus_windows(
 pub fn track_target(id: u32) {
     TARGET.store(id, Ordering::Release);
 }
-/// Find the visible window at the pointer, independently of stale AX hit tests.
-/// Our click-through border is ignored; menus and own settings block targeting.
-pub fn window_at(point: NSPoint) -> Option<(i32, u32)> {
-    hit_windows_at(point, None).first().copied()
-}
-pub fn hit_windows_at(point: NSPoint, protect_front: Option<i32>) -> Vec<(i32, u32)> {
+/// One retained front-to-back snapshot. A press needs only the first hit;
+/// pointer focus may need to corroborate a deeper sibling reported by AX.
+pub(crate) fn pointer_hits(
+    point: NSPoint,
+    protect_front: Option<i32>,
+) -> Option<impl Iterator<Item = (i32, u32, NSRect)>> {
     let desktops = crate::spaces::visible_desktops();
     if protect_front.is_some()
         && !display_at(point).is_some_and(|display| desktops.iter().any(|&(id, _)| id == display))
     {
-        return Vec::new(); // No normal desktop under the cursor (e.g. native fullscreen).
+        return None; // No normal desktop under the cursor (e.g. native fullscreen).
     }
     if desktops.is_empty() {
-        return Vec::new();
+        return None;
     }
-    let Some(list) = compositor_list(1 | 16, 0) else {
-        return Vec::new();
-    };
+    let list = compositor_list(1 | 16, 0)?;
     observe_presentation(list.0);
     if crate::desktop_mode::active() || contains_menu(list.0) {
-        return Vec::new(); // Menus own keyboard tracking even outside their frame.
+        return None; // Menus own keyboard tracking even outside their frame.
     }
     if let Some(pid) = protect_front
         && front_has_fullscreen_surface(list.0, pid)
     {
-        return Vec::new();
+        return None;
     }
-    let mut hits = Vec::new();
-    for info in array(list.0) {
-        let Some(id) = number(get(info, ns_string!("kCGWindowNumber"))).map(|id| id as u32) else {
-            continue;
-        };
-        if id == BORDER.load(Ordering::Acquire) {
-            continue;
-        }
-        if number(get(info, ns_string!("kCGWindowLayer"))) != Some(0) {
-            continue;
-        }
-        let mut frame = NSRect::ZERO;
-        if !unsafe {
-            CGRectMakeWithDictionaryRepresentation(
-                get(info, ns_string!("kCGWindowBounds")),
-                &mut frame,
-            )
-        } || point.x < frame.origin.x
-            || point.y < frame.origin.y
-            || point.x >= frame.origin.x + frame.size.width
-            || point.y >= frame.origin.y + frame.size.height
-        {
-            continue;
-        }
-        if crate::accessibility::decimal(get(info, ns_string!("kCGWindowAlpha")))
-            .is_some_and(|alpha| alpha <= 0.)
-            || crate::spaces::window_space(id)
-                .is_some_and(|space| !desktops.iter().any(|&(_, visible)| visible == space))
-        {
-            continue;
-        }
-        let Some(pid) = number(get(info, ns_string!("kCGWindowOwnerPID"))).map(|pid| pid as i32)
-        else {
-            continue;
-        };
-        if pid == std::process::id() as i32 {
-            if hits.is_empty() {
-                return Vec::new();
+    Some(pointer_rows(
+        list.0,
+        point,
+        BORDER.load(Ordering::Acquire),
+        move |id| {
+            crate::spaces::window_space(id)
+                .is_none_or(|space| desktops.iter().any(|&(_, visible)| visible == space))
+        },
+    ))
+}
+
+fn pointer_rows(
+    list: Cf,
+    point: NSPoint,
+    border: u32,
+    mut visible: impl FnMut(u32) -> bool,
+) -> impl Iterator<Item = (i32, u32, NSRect)> {
+    let own = std::process::id() as i32;
+    array(list)
+        .filter_map(move |info| {
+            if number(get(info, ns_string!("kCGWindowLayer"))) != Some(0) {
+                return None;
             }
-            break; // Our window behind a real hit cannot block that foreground hit.
-        }
-        if valid(frame) {
-            hits.push((pid, id));
-        }
-    }
-    hits
+            let (pid, id) = compositor_identity(info)?;
+            if pid == 0 || id == border {
+                return None;
+            }
+            let frame = row_bounds(info)?;
+            if !(point.x >= frame.origin.x
+                && point.y >= frame.origin.y
+                && point.x < frame.origin.x + frame.size.width
+                && point.y < frame.origin.y + frame.size.height)
+                || (pid != own && !valid(frame))
+                || crate::accessibility::decimal(get(info, ns_string!("kCGWindowAlpha")))
+                    .is_some_and(|alpha| alpha <= 0.)
+                || !visible(id)
+            {
+                return None;
+            }
+            Some((pid, id, frame))
+        })
+        // Even a small settings panel blocks windows behind it, not those above.
+        .take_while(move |&(pid, _, _)| pid != own)
 }
 fn display_at(point: NSPoint) -> Option<u32> {
     let (mut id, mut count) = (0, 0);
@@ -350,16 +346,9 @@ fn front_has_fullscreen_surface(list: Cf, pid: i32) -> bool {
         {
             return false;
         }
-        let mut frame = NSRect::ZERO;
-        if !unsafe {
-            CGRectMakeWithDictionaryRepresentation(
-                get(info, ns_string!("kCGWindowBounds")),
-                &mut frame,
-            )
-        } || !valid(frame)
-        {
+        let Some(frame) = row_bounds(info).filter(|r| valid(*r)) else {
             return false;
-        }
+        };
         let center = NSPoint::new(
             frame.origin.x + frame.size.width / 2.,
             frame.origin.y + frame.size.height / 2.,
@@ -410,6 +399,72 @@ pub(super) fn owned_visible_frame(pid: i32, id: u32) -> Option<NSRect> {
     }
     visible_window_frame(info).filter(|r| valid(*r))
 }
+/// An empty *successful* per-ID query is valid for a window in the Dock.
+/// A failed query, ID reuse, or unknown visibility must never confirm minimization.
+pub(crate) fn confirmed_offscreen(pid: i32, id: u32) -> bool {
+    pid > 0
+        && id != 0
+        && compositor_list(1 << 3, id).is_some_and(|list| offscreen_row(list.0, pid, id))
+}
+
+fn offscreen_row(list: Cf, pid: i32, id: u32) -> bool {
+    let Some(mut rows) = crate::accessibility::checked_array(list) else {
+        return false;
+    };
+    match rows.next() {
+        None => true,
+        Some(info) => {
+            rows.len() == 0
+                && compositor_identity(info) == Some((pid, id))
+                && snapshot_onscreen(get(info, ns_string!("kCGWindowIsOnscreen"))) == Some(false)
+        }
+    }
+}
+
+/// Verify all extras in one Quartz request, even for an empty saved desktop.
+/// Quartz takes raw CGWindowIDs (not CFNumbers) and can omit windows in the Dock.
+pub(crate) fn unconfirmed_offscreen(
+    mut targets: impl ExactSizeIterator<Item = (i32, u32)>,
+) -> Option<u32> {
+    let count = targets.len();
+    let first = targets.next()?;
+    if count == 1 {
+        return (!confirmed_offscreen(first.0, first.1)).then_some(first.1);
+    }
+    let Some(ids) =
+        Owned::new(unsafe { CFArrayCreateMutable(ptr::null(), count as isize, ptr::null()) })
+    else {
+        return Some(first.1);
+    };
+    let mut owners = std::collections::HashMap::with_capacity(count);
+    for (pid, id) in std::iter::once(first).chain(targets) {
+        if id == 0 || pid <= 0 || owners.insert(id, pid).is_some() {
+            return Some(id);
+        }
+        unsafe { CFArrayAppendValue(ids.0, id as usize as Cf) };
+    }
+    let Some(list) = Owned::new(unsafe { CGWindowListCreateDescriptionFromArray(ids.0) }) else {
+        return Some(first.1);
+    };
+    let Some(rows) = crate::accessibility::checked_array(list.0) else {
+        return Some(first.1);
+    };
+    for info in rows {
+        let Some((pid, id)) = compositor_identity(info) else {
+            return Some(first.1);
+        };
+        match owners.remove(&id) {
+            Some(owner)
+                if owner == pid
+                    && snapshot_onscreen(get(info, ns_string!("kCGWindowIsOnscreen")))
+                        == Some(false) => {}
+            Some(_) => return Some(id),
+            None => return Some(first.1), // Unexpected or duplicate row.
+        }
+    }
+    None
+}
+
 /// Ordered-in is distinct from onscreen: a window on another Space remains
 /// ordered-in, while an application's orderOut really withdraws its window.
 pub fn ordered_in(id: u32) -> Option<bool> {
@@ -546,16 +601,7 @@ fn move_border(target: u32) -> bool {
 
 pub(crate) fn visible_stack() -> Option<Vec<(i32, u32)>> {
     let list = compositor_list(1 | 16, 0)?;
-    Some(
-        array(list.0)
-            .filter_map(|info| {
-                Some((
-                    number(get(info, ns_string!("kCGWindowOwnerPID")))? as i32,
-                    window_id(info)?,
-                ))
-            })
-            .collect(),
-    )
+    Some(array(list.0).filter_map(compositor_identity).collect())
 }
 
 pub(crate) fn window_above(front: u32, back: u32) -> Option<bool> {
@@ -635,7 +681,9 @@ fn regions_from_list(
 }
 
 fn window_id(info: Cf) -> Option<u32> {
-    number(get(info, ns_string!("kCGWindowNumber"))).map(|id| id as u32)
+    u32::try_from(number(get(info, ns_string!("kCGWindowNumber")))?)
+        .ok()
+        .filter(|&id| id != 0)
 }
 fn visible_window_frame(info: Cf) -> Option<NSRect> {
     if crate::accessibility::decimal(get(info, ns_string!("kCGWindowAlpha")))
@@ -643,11 +691,7 @@ fn visible_window_frame(info: Cf) -> Option<NSRect> {
     {
         return None;
     }
-    let mut frame = NSRect::ZERO;
-    unsafe {
-        CGRectMakeWithDictionaryRepresentation(get(info, ns_string!("kCGWindowBounds")), &mut frame)
-    }
-    .then_some(frame)
+    row_bounds(info)
 }
 extern "C" fn deliver(_: *mut c_void) {
     let flags = PENDING.swap(0, Ordering::AcqRel);
@@ -714,14 +758,14 @@ pub fn try_tile_windows() -> Option<Vec<(i32, u32, NSRect)>> {
 
 fn compositor_identity(info: Cf) -> Option<(i32, u32)> {
     let pid = i32::try_from(number(get(info, ns_string!("kCGWindowOwnerPID")))?).ok()?;
-    let id = u32::try_from(number(get(info, ns_string!("kCGWindowNumber")))?).ok()?;
-    (pid >= 0 && id != 0).then_some((pid, id))
+    let id = window_id(info)?;
+    (pid >= 0).then_some((pid, id))
 }
 
 /// Read one row's bounds dictionary; None means this row published no geometry.
 fn row_bounds(info: Cf) -> Option<NSRect> {
     let dictionary = get(info, ns_string!("kCGWindowBounds"));
-    if dictionary.is_null() {
+    if !crate::accessibility::is_dictionary(dictionary) {
         return None;
     }
     let mut frame = NSRect::ZERO;
@@ -753,7 +797,9 @@ fn tiling_rows(list: Cf) -> Vec<(i32, u32, NSRect)> {
 /// AX calls into background apps just to discover that their windows still exist.
 pub fn all_window_ids() -> Option<std::collections::HashSet<(i32, u32)>> {
     let list = compositor_list(16, 0)?;
-    array(list.0).map(compositor_identity).collect()
+    crate::accessibility::checked_array(list.0)?
+        .map(compositor_identity)
+        .collect()
 }
 pub struct TransitionWindow {
     pub pid: i32,
@@ -769,19 +815,11 @@ pub fn transition_windows() -> Option<Vec<TransitionWindow>> {
     Some(
         array(list.0)
             .filter_map(|info| {
-                let pid = number(get(info, ns_string!("kCGWindowOwnerPID")))? as i32;
-                let id = number(get(info, ns_string!("kCGWindowNumber")))? as u32;
+                let (pid, id) = compositor_identity(info)?;
                 let layer = number(get(info, ns_string!("kCGWindowLayer")))?;
                 // WindowServer omits this optional key for offscreen windows.
                 let onscreen = snapshot_onscreen(get(info, ns_string!("kCGWindowIsOnscreen")))?;
-                let mut frame = NSRect::ZERO;
-                let frame = (unsafe {
-                    CGRectMakeWithDictionaryRepresentation(
-                        get(info, ns_string!("kCGWindowBounds")),
-                        &mut frame,
-                    )
-                } && valid(frame))
-                .then_some(frame);
+                let frame = row_bounds(info).filter(|r| valid(*r));
                 Some(TransitionWindow {
                     pid,
                     id,
@@ -860,15 +898,9 @@ fn presentation_from_list(list: Cf) -> crate::desktop_mode::Mode {
         if !crate::accessibility::equals_text(owner, "WindowManager") {
             continue;
         }
-        let mut frame = NSRect::ZERO;
-        if !unsafe {
-            CGRectMakeWithDictionaryRepresentation(
-                get(info, ns_string!("kCGWindowBounds")),
-                &mut frame,
-            )
-        } {
+        let Some(frame) = row_bounds(info) else {
             continue;
-        }
+        };
         let screens = screens.get_or_insert_with(|| {
             presentation_screen_bounds(&crate::native::screen_configuration(), unsafe {
                 CGMainDisplayID()
@@ -905,10 +937,7 @@ pub fn visible_normal_window_ids() -> Option<std::collections::HashSet<(i32, u32
                 if number(get(info, ns_string!("kCGWindowLayer"))) != Some(0) {
                     return None;
                 }
-                Some((
-                    number(get(info, ns_string!("kCGWindowOwnerPID")))? as i32,
-                    number(get(info, ns_string!("kCGWindowNumber")))? as u32,
-                ))
+                compositor_identity(info)
             })
             .collect(),
     )
@@ -939,12 +968,77 @@ mod tests {
         {"kCGWindowNumber":-1,"kCGWindowOwnerPID":9,"kCGWindowLayer":0,
          "kCGWindowBounds":{"X":0,"Y":0,"Width":100,"Height":100}},
         {"kCGWindowNumber":22,"kCGWindowOwnerPID":10,"kCGWindowLayer":0,"kCGWindowIsOnscreen":true},
+        {"kCGWindowNumber":26,"kCGWindowOwnerPID":9,"kCGWindowLayer":0,"kCGWindowBounds":"missing"},
+        {"kCGWindowNumber":20,"kCGWindowOwnerPID":4294967303,"kCGWindowLayer":0,
+         "kCGWindowBounds":{"X":0,"Y":0,"Width":100,"Height":100}},
         {"kCGWindowNumber":23,"kCGWindowOwnerPID":0,"kCGWindowLayer":0,
          "kCGWindowBounds":{"X":0,"Y":0,"Width":100,"Height":100}},
         {"kCGWindowNumber":4294967296,"kCGWindowOwnerPID":12,"kCGWindowLayer":0,
          "kCGWindowBounds":{"X":0,"Y":0,"Width":100,"Height":100}},
         {"kCGWindowNumber":24,"kCGWindowOwnerPID":11,"kCGWindowLayer":0,"kCGWindowIsOnscreen":false,
          "kCGWindowBounds":{"X":0,"Y":0,"Width":1280,"Height":800}}]"#;
+
+    #[test]
+    fn overlapping_pointer_hits_stop_at_the_corroborated_window() {
+        objc2::rc::autoreleasepool(|_| {
+            let pid = std::process::id() as i32 + 1;
+            let rows: Vec<_> = (1..=64)
+                .map(|id| format!(r#"{{"kCGWindowNumber":{id},"kCGWindowOwnerPID":{pid},"kCGWindowLayer":0,"kCGWindowBounds":{{"X":0,"Y":0,"Width":160,"Height":90}}}}"#))
+                .collect();
+            let fixture = fixture_list(&format!("[{}]", rows.join(",")));
+            let list = Retained::as_ptr(&fixture).cast();
+            let point = NSPoint::new(10., 10.);
+            let reads = std::cell::Cell::new(0);
+            let hits = || {
+                pointer_rows(list, point, 0, |_| {
+                    reads.set(reads.get() + 1);
+                    true
+                })
+            };
+            assert_eq!(hits().count(), 64);
+            assert_eq!(reads.replace(0), 64);
+            let mut rows = hits();
+            let (owner, id, frame) = rows.next().unwrap();
+            assert_eq!(
+                (owner, id, frame),
+                (pid, 1, crate::native::rect(0., 0., 160., 90.))
+            );
+            assert_eq!(reads.get(), 1);
+            let target = crate::focus::pointer_target(
+                (owner, id),
+                rows.map(|(p, i, _)| (p, i)),
+                pid,
+                Some(3),
+            );
+            assert_eq!(target, (pid, 3));
+            assert_eq!(reads.get(), 3);
+        });
+    }
+
+    #[test]
+    fn pointer_skips_other_spaces_and_never_targets_through_our_panels() {
+        objc2::rc::autoreleasepool(|_| {
+            let own = std::process::id();
+            let pid = own + 1;
+            let rows = fixture_list(&format!(
+                r#"[
+                {{"kCGWindowNumber":1,"kCGWindowOwnerPID":{pid},"kCGWindowLayer":0,"kCGWindowBounds":{{"X":0,"Y":0,"Width":100,"Height":100}}}},
+                {{"kCGWindowNumber":2,"kCGWindowOwnerPID":{own},"kCGWindowLayer":0,"kCGWindowBounds":{{"X":0,"Y":0,"Width":30,"Height":30}}}},
+                {{"kCGWindowNumber":3,"kCGWindowOwnerPID":{pid},"kCGWindowLayer":0,"kCGWindowBounds":{{"X":0,"Y":0,"Width":100,"Height":100}}}}
+            ]"#
+            ));
+            let list = Retained::as_ptr(&rows).cast();
+            let point = NSPoint::new(10., 10.);
+            let hits = |border, hidden| {
+                pointer_rows(list, point, border, move |id| id != hidden)
+                    .map(|(_, id, _)| id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(hits(0, 0), [1]);
+            assert!(hits(0, 1).is_empty());
+            assert_eq!(hits(2, 1), [3]); // Click-through border, not settings.
+        });
+    }
 
     #[test]
     fn malformed_compositor_rows_do_not_suppress_valid_tiles() {
@@ -995,6 +1089,40 @@ mod tests {
         super::update_subscription(&mut confirmed, vec![1, 2], |ids| ids == [1, 2]);
         assert_eq!(confirmed.as_deref(), Some([1, 2].as_slice()));
         super::update_subscription(&mut confirmed, vec![1, 2], |_| panic!("already subscribed"));
+    }
+
+    #[test]
+    fn minimization_needs_a_valid_empty_or_owned_offscreen_row() {
+        objc2::rc::autoreleasepool(|_| {
+            assert!(!offscreen_row(ptr::null(), 7, 42));
+            for (json, confirmed) in [
+                (r#"{}"#, false),
+                (r#"[]"#, true),
+                (r#"[{}]"#, false),
+                (r#"[{"kCGWindowNumber":42,"kCGWindowOwnerPID":7}]"#, true),
+                (r#"[{"kCGWindowNumber":42,"kCGWindowOwnerPID":8}]"#, false),
+                (r#"[{"kCGWindowNumber":43,"kCGWindowOwnerPID":7}]"#, false),
+                (
+                    r#"[{"kCGWindowNumber":42,"kCGWindowOwnerPID":7},{}]"#,
+                    false,
+                ),
+                (
+                    r#"[{"kCGWindowNumber":42,"kCGWindowOwnerPID":7,"kCGWindowIsOnscreen":1}]"#,
+                    false,
+                ),
+                (
+                    r#"[{"kCGWindowNumber":42,"kCGWindowOwnerPID":7,"kCGWindowIsOnscreen":true,"kCGWindowAlpha":0}]"#,
+                    false,
+                ),
+            ] {
+                let fixture = fixture_list(json);
+                assert_eq!(
+                    offscreen_row(Retained::as_ptr(&fixture).cast(), 7, 42),
+                    confirmed,
+                    "{json}"
+                );
+            }
+        });
     }
 
     #[test]

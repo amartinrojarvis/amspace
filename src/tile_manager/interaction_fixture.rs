@@ -39,15 +39,19 @@ pub(super) fn check(
                 source.origin.y + source.size.height - 1.,
             )
         };
-        let mut hand = source;
-        let mut pointer = point;
-        if vertical {
-            hand.size.width -= 84.;
-            pointer.x -= 84.;
-        } else {
-            hand.size.height -= 84.;
-            pointer.y -= 84.;
-        }
+        let target_at = |delta| {
+            let (mut frame, mut cursor) = (source, point);
+            if vertical {
+                frame.size.width -= delta;
+                cursor.x -= delta;
+            } else {
+                frame.size.height -= delta;
+                cursor.y -= delta;
+            }
+            (frame, cursor)
+        };
+        let (first, first_pointer) = target_at(42.);
+        let (hand, pointer) = target_at(84.);
         let mut final_layout = None;
         for enabled in [false, true] {
             save(prefs, "tile.resize.live", isize::from(enabled));
@@ -107,22 +111,7 @@ pub(super) fn check(
             }
             // Represents the external owner's geometry change; does not pretend
             // to measure a physical gesture or the asynchronous global monitor.
-            if !ax::set_frame(manager.windows[&grab].element.0, hand) {
-                return Err("El propietario no aceptó su cambio de tamaño.".into());
-            }
-            let settle = Instant::now() + Duration::from_millis(400);
-            while !ws::bounds(grab).is_some_and(|frame| near(frame, hand)) {
-                if Instant::now() >= settle {
-                    return Err("El compositor no confirmó el resize externo.".into());
-                }
-                diagnostics::pump(0.002);
-            }
-            let cause = timing::begin(timing::Source::Motion, None);
-            {
-                let _scope = timing::enter(cause);
-                timing::mark(Effect::Delivered);
-                manager.mouse_motion(prefs, pointer, Duration::from_nanos(16_666_667));
-            }
+            deliver_motion(manager, prefs, grab, first, first_pointer)?;
             let guide_visible = manager
                 .preview
                 .iter()
@@ -138,6 +127,15 @@ pub(super) fn check(
                     spaces::window_space(grab)
                 ));
             }
+            if !ws::bounds(grab).is_some_and(|r| near(r, first))
+                || (!enabled && !ws::bounds(other).is_some_and(|r| near(r, neighbour)))
+            {
+                return Err("La primera muestra movió una ventana sin permiso.".into());
+            }
+            // A second distinct pointer/geometry sample, not a synthetic timer
+            // that keeps resizing after the user's hand has stopped.
+            diagnostics::pump(1. / 60.);
+            deliver_motion(manager, prefs, grab, hand, pointer)?;
             let deadline = Instant::now() + Duration::from_millis(300);
             let changed = loop {
                 let frame = ws::bounds(other).ok_or("Desapareció la vecina")?;
@@ -152,7 +150,8 @@ pub(super) fn check(
             let untouched = ws::bounds(grab).is_some_and(|r| near(r, hand));
             if !untouched || changed != enabled {
                 return Err(format!(
-                    "Antes de soltar: modo en vivo={enabled}, vecina cambió={changed}, ventana agarrada intacta={untouched}."
+                    "Antes de soltar: modo en vivo={enabled}, vecina cambió={changed}, ventana agarrada intacta={untouched}, lote={:?}.",
+                    manager.live
                 ));
             }
             let started = Instant::now();
@@ -213,4 +212,28 @@ pub(super) fn check(
         let _: () = msg_send![&defaults,removePersistentDomainForName:&*suite];
     }
     result
+}
+
+fn deliver_motion(
+    manager: &mut Manager,
+    prefs: Obj,
+    grab: u32,
+    hand: NSRect,
+    pointer: NSPoint,
+) -> Result<(), String> {
+    if !ax::set_frame(manager.windows[&grab].element.0, hand) {
+        return Err("El propietario no aceptó su cambio de tamaño.".into());
+    }
+    let settle = Instant::now() + Duration::from_millis(400);
+    while !ws::bounds(grab).is_some_and(|frame| near(frame, hand)) {
+        if Instant::now() >= settle {
+            return Err("El compositor no confirmó el resize externo.".into());
+        }
+        diagnostics::pump(0.002);
+    }
+    let cause = timing::begin(timing::Source::Motion, None);
+    let _scope = timing::enter(cause);
+    timing::mark(Effect::Delivered);
+    manager.mouse_motion(prefs, pointer, Duration::from_nanos(16_666_667));
+    Ok(())
 }

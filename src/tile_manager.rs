@@ -385,23 +385,15 @@ impl TabDrag {
         });
         true
     }
-    /// The concrete limit the shared solver hit for the hovered intent, or
-    /// `None` when it accepts. Same desktop, minima and area the gesture
-    /// commits with, so the badge and the commit can never disagree.
-    fn rejection(&self, minimums: &HashMap<u32, objc2_foundation::NSSize>) -> Option<&'static str> {
+    /// Explain an already rejected proposal using its original destination.
+    fn rejection(&self) -> Option<&'static str> {
         let intent = self.intent?;
         let desktop = match intent {
             // The provisional independent tile does not exist yet.
             DropIntent::Group(_) => &self.baseline,
             _ => self.destination.as_ref()?,
         };
-        Some(drop_rejection(
-            desktop,
-            minimums,
-            self.id,
-            Some(intent),
-            self.area,
-        ))
+        Some(drop_rejection(desktop, self.id, Some(intent)))
     }
 
     /// The virtual hit box the hovered intent was resolved against, so a
@@ -578,30 +570,21 @@ impl PreviewContext {
         if let Some((_, frame, reason)) = self.proposals.iter().find(|(key, _, _)| *key == intent) {
             return (*frame, *reason);
         }
-        let proposed = arrival_proposal(
+        let frame = fitted_arrival(
             &self.desktop,
             self.id,
             Some(intent),
             self.area,
             Some(&self.minimums),
-        );
-        let frame = proposed.as_ref().and_then(|desktop| {
-            desktop
-                .window_frames(self.area, 10.)
+        )
+        .and_then(|(_, frames)| {
+            frames
                 .into_iter()
-                .find(|(id, _)| *id == self.id)
-                .map(|(_, r)| r)
+                .find_map(|(id, frame)| (id == self.id).then_some(frame))
         });
-        // The same solver the gesture commits with names the limit.
-        let reason = frame.is_none().then(|| {
-            drop_rejection(
-                &self.desktop,
-                &self.minimums,
-                self.id,
-                Some(intent),
-                self.area,
-            )
-        });
+        let reason = frame
+            .is_none()
+            .then(|| drop_rejection(&self.desktop, self.id, Some(intent)));
         if self.proposals.len() == 32 {
             self.proposals.remove(0);
         }
@@ -630,6 +613,17 @@ fn arrival_proposal(
     area: NSRect,
     minimums: Option<&HashMap<u32, objc2_foundation::NSSize>>,
 ) -> Option<Desktop> {
+    fitted_arrival(desktop, id, intent, area, minimums).map(|(desktop, _)| desktop)
+}
+
+/// Keep the exact frames that passed admission, including the tab-strip inset.
+fn fitted_arrival(
+    desktop: &Desktop,
+    id: u32,
+    intent: Option<DropIntent>,
+    area: NSRect,
+    minimums: Option<&HashMap<u32, objc2_foundation::NSSize>>,
+) -> Option<(Desktop, TileFrames)> {
     let mut proposed = if let Some(intent) = intent {
         desktop.proposed_drop(id, intent, area, 10.)?
     } else {
@@ -650,7 +644,7 @@ fn arrival_proposal(
         && frames
             .iter()
             .all(|(_, r)| r.size.width >= 120. && r.size.height >= 90.))
-    .then_some(proposed)
+    .then_some((proposed, frames))
 }
 
 type TileFrames = Vec<(u32, NSRect)>;
@@ -1406,12 +1400,8 @@ impl KeyboardTransfer {
         minimums: &HashMap<u32, objc2_foundation::NSSize>,
     ) {
         let area = self.destination_area;
-        let proposed = arrival_proposal(base, id, None, area, Some(minimums));
-        if let Some(desktop) = proposed
-            && let Some((_, frame)) = desktop
-                .window_frames(area, 10.)
-                .into_iter()
-                .find(|(window, _)| *window == id)
+        if let Some((desktop, frames)) = fitted_arrival(base, id, None, area, Some(minimums))
+            && let Some((_, frame)) = frames.into_iter().find(|(window, _)| *window == id)
         {
             self.target = frame;
             self.desktop = Some(desktop);
@@ -1822,16 +1812,8 @@ impl Manager {
                 }
                 if drag.proposed.is_none() {
                     if drag.intent.is_some() {
-                        self.interaction_error = Some(
-                            drop_rejection(
-                                &drag.baseline,
-                                &self.minimum_sizes,
-                                id,
-                                drag.intent,
-                                drag.area,
-                            )
-                            .to_string(),
-                        );
+                        self.interaction_error =
+                            Some(drop_rejection(&drag.baseline, id, drag.intent).to_string());
                     }
                     return Rejected;
                 }
@@ -1883,7 +1865,7 @@ impl Manager {
         // The badge is only rebuilt by `show_badge` when kind, availability or
         // size actually differ, so an unchanged hover stays allocation-free.
         let rejection = if changed && drag.proposed.is_none() {
-            drag.rejection(&self.minimum_sizes)
+            drag.rejection()
         } else {
             None
         };
@@ -5455,16 +5437,8 @@ impl Manager {
                         } else {
                             // A rejected gesture reports itself once; the next
                             // tick consumes it, so no frame repeats the notice.
-                            self.interaction_error = Some(
-                                drop_rejection(
-                                    &d,
-                                    &self.minimum_sizes,
-                                    drop.id,
-                                    drop.intent,
-                                    *area,
-                                )
-                                .to_string(),
-                            );
+                            self.interaction_error =
+                                Some(drop_rejection(&d, drop.id, drop.intent).to_string());
                         }
                     }
                 } else {
@@ -6296,13 +6270,7 @@ fn group_rejection(
     tab_group_proposal(desktop, minimums, id, leaf, area).err()
 }
 
-fn tab_group_proposal(
-    desktop: &Desktop,
-    minimums: &HashMap<u32, objc2_foundation::NSSize>,
-    id: u32,
-    leaf: u32,
-    area: NSRect,
-) -> Result<Desktop, &'static str> {
+fn group_target(desktop: &Desktop, id: u32, leaf: u32) -> Result<(), &'static str> {
     if leaf == id {
         return Err(crate::i18n::tr(SAME_TAB));
     }
@@ -6319,6 +6287,17 @@ fn tab_group_proposal(
     if !members.contains(&id) && members.len().max(1) >= desktop.max_group_tabs {
         return Err(crate::i18n::tr(GROUP_FULL));
     }
+    Ok(())
+}
+
+fn tab_group_proposal(
+    desktop: &Desktop,
+    minimums: &HashMap<u32, objc2_foundation::NSSize>,
+    id: u32,
+    leaf: u32,
+    area: NSRect,
+) -> Result<Desktop, &'static str> {
+    group_target(desktop, id, leaf)?;
     arrival_proposal(
         desktop,
         id,
@@ -6329,17 +6308,11 @@ fn tab_group_proposal(
     .ok_or(crate::i18n::tr(MINIMUM_CAPACITY))
 }
 
-/// Why the released gesture did not change the tree. The same solver answered
-/// `None`, so the message names the actual limit instead of a generic failure.
-fn drop_rejection(
-    desktop: &Desktop,
-    minimums: &HashMap<u32, objc2_foundation::NSSize>,
-    id: u32,
-    intent: Option<DropIntent>,
-    area: NSRect,
-) -> &'static str {
+/// Classify an already rejected drop without fitting the same geometry again.
+fn drop_rejection(desktop: &Desktop, id: u32, intent: Option<DropIntent>) -> &'static str {
     match intent {
-        Some(DropIntent::Group(leaf)) => group_rejection(desktop, minimums, id, leaf, area)
+        Some(DropIntent::Group(leaf)) => group_target(desktop, id, leaf)
+            .err()
             .unwrap_or(crate::i18n::tr(MINIMUM_CAPACITY)),
         Some(_) => crate::i18n::tr(MINIMUM_CAPACITY),
         None => crate::i18n::tr(DETACH_CAPACITY),
@@ -11704,13 +11677,10 @@ mod tests {
             Some(MINIMUM_CAPACITY)
         );
         assert_eq!(
-            drop_rejection(&desktop, &tight, 1, Some(DropIntent::Group(4)), area),
+            drop_rejection(&desktop, 1, Some(DropIntent::Group(4))),
             MINIMUM_CAPACITY
         );
-        assert_eq!(
-            drop_rejection(&desktop, &minimums, 1, None, area),
-            DETACH_CAPACITY
-        );
+        assert_eq!(drop_rejection(&desktop, 1, None), DETACH_CAPACITY);
     }
 
     #[test]

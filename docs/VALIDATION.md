@@ -1,3 +1,29 @@
+## Desarrollo — primera respuesta del motor y colores de Ajustes
+
+En un MacBook Pro M1 Max se alternaron referencia y candidata (`A/B/B/A`, binarios `--release`). Mismo escritorio de modelo, cinco ventanas; cada proceso publica la mediana de siete lotes de 4.000 primeras propuestas sin caché. Los intervalos son las dos medianas observadas por binario, no percentiles del gesto.
+
+| Primera propuesta | Referencia (µs) | Candidata (µs) |
+|---|---:|---:|
+| Intercambiar | 1,420–1,780 | 1,161–1,200 |
+| Apilar | 1,709–1,728 | 1,436–1,445 |
+| Rechazar por tamaño mínimo | 2,457–2,461 | 1,226–1,244 |
+
+Con 64 filas superpuestas de Quartz válidas, la regresión de foco consulta pertenencia solo para la primera si basta y para tres si AX identifica la tercera. Cuando AX no acredita el destino se conserva el frente válido. Es una cuenta de consultas con un inventario de prueba: no es una medición de despertares, latencia hasta el píxel ni energía.
+
+Las regresiones de admisión reproducen una ventana cuyo AX llega tarde detrás de otras 40 y una pausa mientras sigue pendiente. En ambos casos solo se reactiva el propietario que falta. Una ráfaga de 1.000 avisos sin fila no desplaza IDs observados; se prueba también la promoción de un aviso corroborado, la reutilización del ID por otro PID y la vuelta a reposo sin un temporizador pendiente.
+
+Con el borde apagado se recibieron los avisos AX de cambio de título, tamaño, minimización, restauración y creación desde el PID desechable. Tras forzar un primer fallo de alta, el observador se recuperó y no dejó ningún plazo pendiente. Ajustes pasó en español e inglés en cinco páginas y cuatro tamaños de área útil por idioma, incluido el acceso a ambos extremos cuando era necesario desplazar.
+
+En una pasada con ajuste en vivo apareció la guía, pero la vecina no cambió antes de soltar. El resultado original no distinguía agotar el presupuesto al validar de una escritura AX lenta. La regresión fuerza ambos límites y comprueba que solo el primero, sin ninguna escritura previa, admite otro movimiento. Con el bundle corregido y dos movimientos distintos, la guía apareció desde el primero; la vecina cambió antes de soltar solo en modo en vivo y la ventana agarrada mantuvo el marco del propietario. AX y WindowServer confirmaron los destinos a 18,20 ms de soltar con ajuste apagado y a 16,33 ms con ajuste activo. Son dos observaciones, no una garantía de latencia.
+
+Resultado final en un árbol aislado: `./scripts/check.sh` pasó formato, Clippy sin avisos, 340 pruebas (11 ignoradas) y plist. `./scripts/bundle.sh --universal` produjo `x86_64` y `arm64`; los diagnósticos gráficos se ejecutaron en Apple Silicon. No se midieron vatios, autonomía en un MacBook Air ni memoria tras ocho horas, y no se ejecutó el binario en hardware Intel.
+
+Se reprodujo el fallo al deshacer una escena vacía: de tres ventanas del mismo PID, dos recuperaron el marco y una siguió en el Dock. Con recuperación por turnos se confirmó la restauración de las tres por AX y WindowServer. El diagnóstico también ejercitó una pila de tres pestañas, flotantes, interrupción, edición posterior y dos ventanas de la misma app en una segunda pantalla real; esas dos conservaron marco y escritorio. Una ejecución intermedia ni siquiera alcanzó la escena: la ventana del fixture ya tenía ID pero AX no la encontró a tiempo. El fixture ahora anuncia sus IDs desde el run loop que atiende AX, no antes de iniciarlo.
+
+El diagnóstico de colores abrió Ajustes en una suite aislada. Verificó en ambos controles el naranja histórico (`0.94, 0.65, 0.27`); el editor personalizado quedó por encima de Ajustes en el mismo monitor. Confirmó el color pintado en el widget, la distinción entre negro y transparencia, el cierre y reapertura y que abrir «Personalizado…» no reescribe un índice histórico. También pasaron el primer arrastre sin inventario, las dos propuestas visibles antes de soltar, los 20 ciclos del tap con entrega Carbon local, el borde bajo una cubierta y la recuperación de Ajustes desde otro Space sin cambiar de escritorio.
+
+AppKit guarda la geometría y la configuración de su paleta en el dominio del ejecutable, no en la suite que recibe el modelo. El diagnóstico de color ahora arranca el mismo binario con una identidad temporal fuera del bundle. Se comparó el plist completo del dominio de producción inmediatamente antes y después de ese diagnóstico: cero claves modificadas. No se restauró ni se borró ninguna preferencia del usuario.
+
 ## 0.10.21/build 129 — Admisión tardía sin sondeo permanente
 
 333 pruebas correctas (10 ignoradas), Clippy, formato, plist y compilación universal. La regresión simula un ID de WindowServer visible antes de AX: sigue despertando solo al propietario después de 1,46 s y deja de programar trabajo al admitirlo. No demuestra el tiempo real de apertura de Finder o Resolve ni el consumo de batería en un Air.

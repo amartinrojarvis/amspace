@@ -80,8 +80,11 @@ impl Drop for Owned {
 fn cf(s: &NSString) -> Cf {
     (s as *const NSString).cast()
 }
+pub(crate) fn is_dictionary(value: Cf) -> bool {
+    !value.is_null() && unsafe { CFGetTypeID(value) == CFDictionaryGetTypeID() }
+}
 pub fn get(dict: Cf, key: &NSString) -> Cf {
-    if dict.is_null() || unsafe { CFGetTypeID(dict) != CFDictionaryGetTypeID() } {
+    if !is_dictionary(dict) {
         return ptr::null();
     }
     unsafe { CFDictionaryGetValue(dict, cf(key)) }
@@ -103,7 +106,7 @@ pub fn decimal(value: Cf) -> Option<f64> {
     (copied && value_out.is_finite()).then_some(value_out)
 }
 /// Retain the source while traversing it, without allocating a temporary Vec.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Array {
     owner: Option<Owned>,
     indices: std::ops::Range<isize>,
@@ -121,15 +124,17 @@ impl Iterator for Array {
 }
 impl ExactSizeIterator for Array {}
 pub fn array(value: Cf) -> Array {
-    let valid = !value.is_null() && unsafe { CFGetTypeID(value) == CFArrayGetTypeID() };
-    Array {
-        owner: valid.then(|| Owned(unsafe { CFRetain(value) })),
-        indices: 0..if valid {
-            unsafe { CFArrayGetCount(value) }
-        } else {
-            0
-        },
+    checked_array(value).unwrap_or_default()
+}
+/// An unavailable array is not an authoritative empty inventory.
+pub(crate) fn checked_array(value: Cf) -> Option<Array> {
+    if value.is_null() || unsafe { CFGetTypeID(value) != CFArrayGetTypeID() } {
+        return None;
     }
+    Some(Array {
+        owner: Some(Owned(unsafe { CFRetain(value) })),
+        indices: 0..unsafe { CFArrayGetCount(value) },
+    })
 }
 pub fn attr(element: Cf, key: &str) -> Option<Owned> {
     if element.is_null() {
@@ -615,6 +620,12 @@ fn geometry_individual(window: Cf) -> Option<(NSPoint, NSSize)> {
     {
         return None;
     }
+    reported_position_size(window)
+}
+
+/// Read-only observation, not placement authority. AppKit can expose the
+/// restore rectangle of a minimized window even when Quartz drops its row.
+pub(crate) fn reported_position_size(window: Cf) -> Option<(NSPoint, NSSize)> {
     let p = attr(window, "AXPosition")?;
     let s = attr(window, "AXSize")?;
     decode_geometry(p.0, s.0)
@@ -641,10 +652,9 @@ fn decode_geometry(p: Cf, s: Cf) -> Option<(NSPoint, NSSize)> {
         .then_some((point, size))
 }
 pub fn window_at(point: NSPoint, front_pid: i32) -> Option<(Owned, i32)> {
-    let hits = crate::window_server::hit_windows_at(point, Some(front_pid));
-    if hits.is_empty() {
-        return None;
-    }
+    let mut hits =
+        crate::window_server::pointer_hits(point, Some(front_pid))?.map(|(pid, id, _)| (pid, id));
+    let first = hits.next()?;
     let NSPoint { x, y } = point;
     // AX knows which overlays actually receive input (the Dock also publishes
     // a transparent full-screen window). Use it to reject menus/Mission Control,
@@ -679,9 +689,7 @@ pub fn window_at(point: NSPoint, front_pid: i32) -> Option<(Owned, i32)> {
         return None;
     }
     let hit_id = window_id(hit_window.0);
-    #[cfg(test)]
-    eprintln!("AX-pointer pid={hit_pid} window={hit_id:?} native-hits={hits:?}");
-    let (owner, id) = crate::focus::pointer_target(&hits, hit_pid, hit_id)?;
+    let (owner, id) = crate::focus::pointer_target(first, hits, hit_pid, hit_id);
     if hit_pid == owner && hit_id == Some(id) {
         return Some((hit_window, hit_pid));
     }

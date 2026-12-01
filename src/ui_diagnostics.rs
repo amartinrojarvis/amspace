@@ -446,6 +446,34 @@ pub(crate) fn check_localizations() -> Result<(), String> {
 
 /// Click the real controls in a nonactivating Settings window, not their controller actions.
 pub(crate) fn check_settings_colors() -> Result<(), String> {
+    // AppKit itself autosaves the shared color panel in the main executable's
+    // defaults domain, independent of the suite passed to App. Give it its own
+    // process name outside the production bundle, including for manual checks.
+    const PREFIX: &str = "amspace.fixture.colorpanel.";
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let name = exe.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if !name.starts_with(PREFIX) {
+        let name = format!("{PREFIX}{}", std::process::id());
+        let dir = std::env::temp_dir().join(&name);
+        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        let copy = dir.join(name);
+        let result = (|| {
+            std::fs::hard_link(&exe, &copy)
+                .or_else(|_| std::fs::copy(&exe, &copy).map(|_| ()))
+                .map_err(|e| e.to_string())?;
+            let status = std::process::Command::new(&copy)
+                .args(std::env::args_os().skip(1))
+                .status()
+                .map_err(|e| e.to_string())?;
+            status
+                .success()
+                .then_some(())
+                .ok_or_else(|| format!("Fixture de colores: {status}"))
+        })();
+        let _ = std::fs::remove_file(copy);
+        let _ = std::fs::remove_dir(dir);
+        return result;
+    }
     unsafe {
         let application: Obj = msg_send![class!(NSApplication), sharedApplication];
         let _: bool = msg_send![application, setActivationPolicy:1isize];
@@ -560,7 +588,7 @@ pub(crate) fn check_settings_colors() -> Result<(), String> {
                 let screen: Obj = msg_send![&panel, screen];
                 let editor_id: isize = msg_send![&panel, windowNumber];
                 let host_id: isize = msg_send![&host, windowNumber];
-                if parent != Retained::as_ptr(&host) as Obj
+                if !ptr::eq(parent, Retained::as_ptr(&host))
                     || screen != home
                     || !msg_send![&panel, isVisible]
                     || !msg_send![well, isActive]
@@ -642,6 +670,8 @@ pub(crate) fn check_settings_colors() -> Result<(), String> {
             let _: () = msg_send![bar, removeStatusItem:&*app.status];
         }
         let _: () = msg_send![&defaults, removePersistentDomainForName:&*suite];
+        let standard: Obj = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let _: () = msg_send![standard, removePersistentDomainForName:&*NSString::from_str(name)];
         result
     }
 }
