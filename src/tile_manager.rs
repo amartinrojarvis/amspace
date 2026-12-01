@@ -31,7 +31,6 @@ pub mod close_diagnostics;
 pub mod diagnostics;
 #[path = "tab_drag_diagnostics.rs"]
 mod drag_diagnostics;
-mod liquid;
 pub(crate) mod organization;
 pub(crate) mod scenes;
 pub(crate) mod window_diagnosis;
@@ -1362,7 +1361,6 @@ pub struct Manager {
     /// `Some(false)` selects the single-write commit; `None`/`Some(true)` keeps
     /// the eased 160 ms batch. `tick_mode_input` refreshes it from preferences.
     animated: Option<bool>,
-    liquid: liquid::Liquid,
     history: organization::History,
     pub last_error: Option<String>,
     /// One-shot notice for the gesture that just ended. The parent consumes it
@@ -2682,7 +2680,6 @@ impl Manager {
         self.space_changed_with_visible_at(now, &[]);
     }
     fn space_changed_with_visible_at(&mut self, now: Instant, visible: &[Workspace]) {
-        self.liquid.cancel();
         self.history = Default::default();
         self.direct.clear();
         self.end_live_resize();
@@ -2996,7 +2993,6 @@ impl Manager {
         true
     }
     fn cancel_placements(&mut self) {
-        self.liquid.cancel();
         self.history = Default::default();
         // Cached destinations are not evidence that cancelled animations arrived.
         for id in self.transitions.keys().chain(self.verifications.keys()) {
@@ -3953,17 +3949,6 @@ impl Manager {
                 self.verifications.insert(id, verification);
             }
             return;
-        }
-        if self.liquid.enabled()
-            && let Some(w) = self.windows.get(&id)
-            && !self.inactive_tabs.contains(&id)
-            && !self
-                .desktops
-                .get(&w.space)
-                .is_some_and(|d| d.is_hidden_tab(id))
-            && let Some((_, area)) = self.active_areas.iter().find(|(key, _)| *key == w.space)
-        {
-            self.liquid.settle(id, to, *area, || Some(from));
         }
         self.transitions.insert(
             id,

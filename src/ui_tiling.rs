@@ -240,15 +240,7 @@ impl App {
             msg_send![workspace, accessibilityDisplayShouldReduceMotion]
         };
         self.tile_manager.set_reduce_motion(reduced);
-        self.sync_liquid_motion();
         self.update_tile_timer();
-    }
-    pub(super) fn sync_liquid_motion(&mut self) {
-        let defaults = Retained::as_ptr(&self.defaults) as Obj;
-        self.tile_manager.set_liquid_motion(
-            crate::tile_manager::pref(defaults, "tile.liquid") != 0
-                && crate::tile_manager::pref_or(defaults, "tile.animate", 1) != 0,
-        );
     }
     fn tile_runnable(&self) -> bool {
         self.tile_active

@@ -1380,6 +1380,14 @@ impl App {
             self.hide_border();
             return;
         }
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|panel| unsafe { msg_send![panel, isKeyWindow] })
+        {
+            self.hide_border();
+            return;
+        }
         if self.border_suppressed || self.border_space_pause.pending(Instant::now()) {
             self.hide_border();
             return;
@@ -1775,6 +1783,7 @@ impl App {
                     msg_send![panel, setFrameOrigin:Self::center_settings(visible, frame.size)];
             }
             let _: () = msg_send![panel, makeKeyAndOrderFront:ptr::null::<AnyObject>()];
+            self.hide_border();
         }
     }
     fn start_settings_refresh(&mut self) {
@@ -1835,6 +1844,7 @@ impl App {
             let _: () = msg_send![&w, setHidesOnDeactivate:false];
             let _: () = msg_send![&w, setCollectionBehavior:SETTINGS_COLLECTION_BEHAVIOR];
             let _: () = msg_send![&w, setBecomesKeyOnlyIfNeeded:false];
+            let _: () = msg_send![&w, setDelegate:&*self.target];
             let frame: NSRect = msg_send![&w, frame];
             let _: () = msg_send![&w, setFrameOrigin:Self::center_settings(visible, frame.size)];
             let root: Obj = msg_send![&w, contentView];
@@ -2909,8 +2919,7 @@ impl App {
             );
             let simple_row = gestures_top - 72.;
             let animation_row = simple_row - 34.;
-            let liquid_row = animation_row - 34.;
-            let preview_row = liquid_row - 34.;
+            let preview_row = animation_row - 34.;
             let live_row = preview_row - 34.;
             let float_drop_row = live_row - 34.;
             let groups_row = tabs_top - 72.;
@@ -2933,27 +2942,6 @@ impl App {
                 63,
                 crate::tile_manager::pref_or(defaults, "tile.animate", 1) != 0,
             );
-            let liquid_title = crate::i18n::tr("Efecto líquido");
-            label(
-                root,
-                rect(32., liquid_row, width - 104., 22.),
-                liquid_title,
-                13.,
-                0.,
-                false,
-            );
-            let liquid = toggle(
-                root,
-                width - 58.,
-                liquid_row,
-                liquid_title,
-                target,
-                121,
-                crate::tile_manager::pref(defaults, "tile.liquid") != 0,
-            );
-            let animated: isize = msg_send![self.animate_switch, state];
-            let _: () = msg_send![liquid, setEnabled:animated != 0];
-            let _: () = msg_send![liquid, setToolTip:&*NSString::from_str(crate::i18n::tr("Solo durante la colocación. Respeta Reducir movimiento."))];
             let float_drop_label = label(
                 root,
                 rect(18., float_drop_row, width - 90., 22.),
@@ -4770,10 +4758,6 @@ impl App {
                         "tile.animate",
                         state,
                     );
-                    let parent: Obj = msg_send![sender, superview];
-                    let liquid: Obj = msg_send![parent, viewWithTag:121isize];
-                    let _: () = msg_send![liquid, setEnabled:(state != 0)];
-                    self.sync_liquid_motion();
                     // The next tick re-reads the flag and picks its own cadence.
                     self.tile_manager.invalidate();
                     self.update_tile_timer();
@@ -4785,15 +4769,6 @@ impl App {
                 }
                 124 => self.undo_organization(),
                 122 => self.diagnose_window(),
-                121 => {
-                    let state: isize = msg_send![sender, state];
-                    crate::tile_manager::save(
-                        Retained::as_ptr(&self.defaults) as Obj,
-                        "tile.liquid",
-                        state,
-                    );
-                    self.sync_liquid_motion();
-                }
                 65 => {
                     let state: isize = msg_send![sender, state];
                     crate::tile_manager::save(
@@ -6209,6 +6184,8 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(presentationTick:), presentation_tick),
                 (sel!(resumeDesktop:), resume_desktop),
                 (sel!(focusPending:), focus_pending),
+                (sel!(windowDidBecomeKey:), settle),
+                (sel!(windowDidResignKey:), settle),
                 (sel!(settle:), settle),
                 (sel!(workspace:), workspace),
                 (sel!(spaceChanged:), space_changed),

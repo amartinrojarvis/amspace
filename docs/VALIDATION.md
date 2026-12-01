@@ -1,3 +1,7 @@
+## Después de 0.10.19 — Borde fijo
+
+Se retiró el contorno decorativo independiente. El diagnóstico `--check-settings-space` parte con el borde visible y exige que desaparezca al abrir Ajustes mediante la acción real del widget.
+
 ## 0.10.19/build 127 — Movimiento líquido
 
 En Apple Silicon, `--check-tab-controls` sobre el bundle universal midió la capa de presentación del contorno de un panel propio: posición intermedia, tamaño que sobrepasa el destino y opacidad decreciente. Tras el reposo, el panel estaba oculto y no conservaba animaciones. Reducir movimiento canceló el efecto sin mover la ventana. Se capturó el contorno, no el escritorio. Sin medición de energía ni prueba física en Intel.

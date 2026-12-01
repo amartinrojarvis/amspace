@@ -501,7 +501,12 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
                 pump(0.12);
                 Ok(())
             };
+            let border = APP.with(|cell| cell.borrow().as_ref().unwrap().border.clone());
+            let _: () = msg_send![&border, orderFrontRegardless];
             show()?;
+            if msg_send![&border, isVisible] {
+                return Err("El borde externo siguió visible al abrir Ajustes.".into());
+            }
             let id: isize = msg_send![&panel, windowNumber];
             let id = u32::try_from(id).map_err(|_| "Ajustes no obtuvo ventana nativa.")?;
             let source = spaces::window_space(id).ok_or("Ajustes no obtuvo un Space inicial.")?;
@@ -875,33 +880,6 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
                     );
                 }
             }
-            let motion: Obj = msg_send![view, viewWithTag:63isize];
-            let liquid: Obj = msg_send![view, viewWithTag:121isize];
-            if motion.is_null() || liquid.is_null() {
-                return Err("No aparecen los controles de animación.".into());
-            }
-            let initial: isize = msg_send![liquid, state];
-            if initial != 0 {
-                return Err("El efecto líquido debe estar desactivado por defecto.".into());
-            }
-            for (button, state) in [(liquid, 1isize), (motion, 0), (motion, 1), (liquid, 0)] {
-                let _: () = msg_send![button, setState:state];
-                let sent: bool = msg_send![button, sendAction:sel!(change:), to:target_ptr];
-                let enabled: bool = msg_send![liquid, isEnabled];
-                let animated: isize = msg_send![motion, state];
-                let checked: isize = msg_send![liquid, state];
-                if !sent
-                    || enabled != (animated != 0)
-                    || crate::tile_manager::pref(Retained::as_ptr(&defaults) as Obj, "tile.liquid")
-                        != checked
-                    || APP.with(|c| c.borrow().as_ref().unwrap().tile_clock.armed())
-                {
-                    return Err(
-                        "Cambiar la animación perdió la preferencia líquida o activó el reloj."
-                            .into(),
-                    );
-                }
-            }
             let live: Obj = msg_send![view, viewWithTag:69isize];
             let preview: Obj = msg_send![view, viewWithTag:61isize];
             if live.is_null() || preview.is_null() {
@@ -927,7 +905,6 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
             }
             let _: () = msg_send![&*panel, orderFrontRegardless];
             pump(0.06);
-            crate::tile_manager::Manager::check_liquid_panel(&panel)?;
             let capture = capture_window(&panel, ".cache/float-drop-settings.png");
             let inspect: Obj = msg_send![view, viewWithTag:122isize];
             if inspect.is_null() {
