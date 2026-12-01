@@ -249,7 +249,7 @@ impl Manager {
             return false;
         };
         let strip = self.strips.iter().find(|s| {
-            Retained::as_ptr(&s.panel) as Obj == panel
+            ptr::eq(Retained::as_ptr(&s.panel), panel)
                 && s.space == space
                 && s.active == active
                 && s.members == members
