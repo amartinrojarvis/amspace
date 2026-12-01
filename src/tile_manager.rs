@@ -4188,11 +4188,9 @@ impl Manager {
         // disabled resize preview must never hide an active move destination.
         let drag = self.drag.as_mut().filter(|d| d.resized)?;
         let (space, id) = (drag.space, drag.id);
-        let Some(frame) = ws::bounds(id).filter(|_| {
-            pointer_workspace == Some(space)
-                && !self.floating.contains(&id)
-                && spaces::window_space(id) == Some(space.1)
-        }) else {
+        let Some(frame) = ws::bounds(id)
+            .filter(|_| pointer_workspace == Some(space) && !self.floating.contains(&id))
+        else {
             self.magnet_glow.hide();
             drag.magnet = magnets::Capture::default();
             self.resize_guide = None;
@@ -4228,6 +4226,13 @@ impl Manager {
                 }
             }
         };
+        // Off-notch samples without preview/live work return above. Query the
+        // native Space only when we would show feedback, place, or commit.
+        if spaces::window_space(id) != Some(space.1) {
+            self.magnet_glow.hide();
+            drag.magnet = magnets::Capture::default();
+            return None;
+        }
         if !final_sample {
             let work_area = drag.area;
             self.magnet_glow

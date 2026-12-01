@@ -61,6 +61,7 @@ fn cancel_source(pid: i32) {
 // A failure must not release a test document over somebody else's window.
 struct ReleaseSource {
     pid: i32,
+    id: u32,
     down: bool,
     origin: NSPoint,
 }
@@ -82,6 +83,12 @@ impl Drop for ReleaseSource {
                     ax::Owned::new(CGEventCreateMouseEvent(ptr::null(), 2, self.origin, 0))
                 {
                     CGEventPostToPid(self.pid, up.0);
+                    // Targeted cleanup ends AppKit tracking, but cannot clear the
+                    // synthetic global down. Pair it over our own source only.
+                    pump(0.05);
+                    if hit(self.origin) == self.id {
+                        let _ = post_mouse(2, self.origin);
+                    }
                 }
             }
         }
@@ -193,6 +200,7 @@ pub(crate) fn check() -> Result<(), String> {
     )?;
     let mut release = ReleaseSource {
         pid: source.0.id() as i32,
+        id: source_id,
         down: true,
         origin: src,
     };
