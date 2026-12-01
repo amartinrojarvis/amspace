@@ -1,4 +1,4 @@
-## Después de 0.10.19 — Borde fijo
+## 0.10.20/build 128 — Borde fijo, colores y Ajustes
 
 Se retiró el contorno decorativo independiente. El diagnóstico `--check-settings-space` parte con el borde visible y exige que desaparezca al abrir Ajustes mediante la acción real del widget.
 

@@ -1,43 +1,49 @@
-//! Kairos Monitor's soft palette, applied once to the native status button layer.
+//! Historical palette indices and custom opaque sRGB in the same defaults key.
 use crate::native::{Obj, color};
 use objc2::msg_send;
 
-pub const OPTIONS: [(&str, Option<[u8; 3]>); 7] = [
-    ("Sin color", None),
-    ("Azul", Some([0x86, 0xAC, 0xCF])),
-    ("Salvia", Some([0x95, 0xB4, 0x9B])),
-    ("Lavanda", Some([0xAD, 0xA0, 0xC9])),
-    ("Arena", Some([0xC5, 0xB1, 0x8B])),
-    ("Rosa", Some([0xC7, 0x9E, 0xA8])),
-    ("Gris", Some([0xA7, 0xAD, 0xB5])),
-];
+const LEGACY: [u32; 6] = [0x86ACCF, 0x95B49B, 0xADA0C9, 0xC5B18B, 0xC79EA8, 0xA7ADB5];
+const CUSTOM: isize = 1 << 24;
 
-pub fn normalize(index: isize) -> usize {
-    usize::try_from(index)
-        .ok()
-        .filter(|i| *i < OPTIONS.len())
-        .unwrap_or(0)
+pub fn encode(rgb: [f64; 3]) -> isize {
+    rgb.into_iter().fold(0, |packed, v| {
+        (packed << 8) | (v.clamp(0., 1.) * 255.).round() as isize
+    }) | CUSTOM
 }
 
-pub unsafe fn apply(button: Obj, index: usize) {
+pub fn decode(value: isize) -> Option<[f64; 3]> {
+    let bits = match value {
+        1..=6 => LEGACY[value as usize - 1],
+        0x1000000..=0x1ffffff => value as u32,
+        _ => return None,
+    };
+    Some([16, 8, 0].map(|shift| ((bits >> shift) & 255u32) as f64 / 255.))
+}
+
+pub unsafe fn apply(button: Obj, rgb: Option<[f64; 3]>) {
     unsafe {
         let _: () = msg_send![button, setWantsLayer:true];
         let layer: Obj = msg_send![button, layer];
-        let cg: *const crate::native::CgColor = OPTIONS
-            .get(index)
-            .and_then(|(_, rgb)| *rgb)
-            .map_or(std::ptr::null(), |rgb| {
-                let c = color(
-                    rgb[0] as f64 / 255.,
-                    rgb[1] as f64 / 255.,
-                    rgb[2] as f64 / 255.,
-                    0.24,
-                );
-                msg_send![c, CGColor]
-            });
+        let cg: *const crate::native::CgColor = rgb.map_or(std::ptr::null(), |[r, g, b]| {
+            let c = color(r, g, b, 0.24);
+            msg_send![c, CGColor]
+        });
         let _: () = msg_send![layer, setBackgroundColor:cg];
         let _: () = msg_send![layer, setCornerRadius:6f64];
         // Keep AppKit's native highlight, hit testing and accessibility intact.
         let _: () = msg_send![button, setNeedsDisplay:true];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn custom_black_and_old_palette_are_distinct_from_transparent() {
+        assert_eq!(decode(0), None);
+        assert_eq!(decode(encode([0.; 3])), Some([0.; 3]));
+        assert_eq!(decode(1), Some([0x86, 0xac, 0xcf].map(|v| v as f64 / 255.)));
+        let rgb = [13, 87, 205].map(|v| v as f64 / 255.);
+        assert_eq!(decode(encode(rgb)), Some(rgb));
     }
 }

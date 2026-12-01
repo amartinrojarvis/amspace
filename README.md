@@ -117,6 +117,8 @@ El borde sigue la ventana enfocada por AMSpace y respeta su posición en la pila
 
 Los ajustes admiten navegación con teclado y etiquetas de Accesibilidad. Con la app activa: `⌘,` abre ajustes, `⌘W` cierra su ventana y `⌘Q` sale. Cerrar los ajustes deja el indicador en funcionamiento.
 
+Al abrir Ajustes, el panel aparece en primer plano en el escritorio actual, sin quedar fijado encima de las demás ventanas. Tanto el borde como el fondo del widget utilizan el selector nativo de colores de macOS.
+
 En **Ajustes → Mosaico → Distribuciones predeterminadas** puedes elegir una de las ocho plantillas para las pantallas apaisadas y otra para las verticales. Se utiliza la orientación del área útil de cada pantalla, también al trasladar una ventana a otro escritorio o monitor. Sin configurar, ambas usan Espiral. Las plantillas elegidas expresamente por escritorio/pantalla, incluidas las distribuciones guardadas que hayas aplicado, tienen prioridad y no se sustituyen al cambiar estos valores. Los cambios se aplican a los escritorios sin plantilla propia mediante la reconciliación existente; con Mosaico desactivado o pausado, no mueven ventanas.
 
 **Animar colocaciones** (`tile.animate`) controla las animaciones decorativas. No añade una segunda transición al soltar un borde; **Reducir movimiento** de macOS tampoco modifica la preferencia que has guardado. Si reeliges el escritorio activo, **Borde al reelegir el escritorio** (`flash`) permite apagar la confirmación roja, independiente del mosaico.

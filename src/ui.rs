@@ -259,7 +259,7 @@ struct App {
     tabs: Obj,
     settings_navigation: Obj,
     page_title: Obj,
-    bar_colors: Vec<Obj>,
+    bar_color_well: Obj,
     space_page: Obj,
     space_scroll: Obj,
     space_rows: Vec<spaces::SettingsDesktop>,
@@ -303,7 +303,6 @@ struct App {
     permission_trusted: bool,
     permission_deadline: Option<Instant>,
     width_label: Obj,
-    color_well: Obj,
     login: Obj,
     preview: Obj,
     feedback: Obj,
@@ -427,22 +426,24 @@ pub(crate) unsafe fn card(parent: Obj, frame: NSRect) {
         let _: () = msg_send![parent, addSubview:&*b];
     }
 }
-unsafe fn paint_swatch(button: Obj, name: &str, rgb: [f64; 3]) {
+unsafe fn color_picker(
+    parent: Obj,
+    target: Obj,
+    x: f64,
+    y: f64,
+    tag: isize,
+    title: &str,
+    rgb: [f64; 3],
+) -> Obj {
     unsafe {
-        let image: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
-        let image: Retained<AnyObject> = msg_send![image, initWithSize:NSSize::new(24.,24.)];
-        let _: () = msg_send![&image, lockFocus];
-        let fill = color(rgb[0], rgb[1], rgb[2], 1.);
-        let _: () = msg_send![fill, setFill];
-        let circle: Obj =
-            msg_send![class!(NSBezierPath), bezierPathWithOvalInRect:rect(3.,3.,18.,18.)];
-        let _: () = msg_send![circle, fill];
-        let _: () = msg_send![&image, unlockFocus];
-        let _: () = msg_send![button, setTitle:&*NSString::from_str("")];
-        let _: () = msg_send![button, setImage:&*image];
-        let _: () = msg_send![button, setImagePosition:1usize];
-        let _: () = msg_send![button, setAccessibilityLabel:&*NSString::from_str(name)];
-        let _: () = msg_send![button, setToolTip:&*NSString::from_str(name)];
+        let well = alloc_view(class!(NSColorWell), rect(x, y, 48., 30.));
+        let _: () = msg_send![&well, setColor:color(rgb[0],rgb[1],rgb[2],1.)];
+        let _: () = msg_send![&well, setTarget:target];
+        let _: () = msg_send![&well, setAction:sel!(change:)];
+        let _: () = msg_send![&well, setTag:tag];
+        let _: () = msg_send![&well, setAccessibilityLabel:&*NSString::from_str(title)];
+        let _: () = msg_send![parent, addSubview:&*well];
+        Retained::as_ptr(&well) as Obj
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -821,7 +822,7 @@ impl App {
                 tabs: ptr::null_mut(),
                 settings_navigation: ptr::null_mut(),
                 page_title: ptr::null_mut(),
-                bar_colors: vec![],
+                bar_color_well: ptr::null_mut(),
                 space_page: ptr::null_mut(),
                 space_scroll: ptr::null_mut(),
                 space_rows: vec![],
@@ -849,7 +850,6 @@ impl App {
                 permission_trusted: ax::trusted(),
                 permission_deadline: None,
                 width_label: ptr::null_mut(),
-                color_well: ptr::null_mut(),
                 login: ptr::null_mut(),
                 preview: ptr::null_mut(),
                 feedback: ptr::null_mut(),
@@ -1783,6 +1783,9 @@ impl App {
                     msg_send![panel, setFrameOrigin:Self::center_settings(visible, frame.size)];
             }
             let _: () = msg_send![panel, makeKeyAndOrderFront:ptr::null::<AnyObject>()];
+            // A nonactivating panel can be key within AMSpace but remain
+            // behind the active app. Raise it once, not as an always-on-top HUD.
+            let _: () = msg_send![panel, orderFrontRegardless];
             self.hide_border();
         }
     }
@@ -1991,32 +1994,15 @@ impl App {
                 0.,
                 false,
             );
-            let well = alloc_view(class!(NSColorWell), rect(width - 67., 260., 48., 30.));
-            let _: () = msg_send![&well, setColor:color(self.rgb[0],self.rgb[1],self.rgb[2],1.)];
-            let _: () = msg_send![&well, setTarget:target];
-            let _: () = msg_send![&well, setAction:sel!(change:)];
-            let _: () = msg_send![&well, setTag:3isize];
-            let _: () = msg_send![&well, setAccessibilityLabel:&*NSString::from_str(crate::i18n::tr("Color del borde"))];
-            let _: () = msg_send![root, addSubview:&*well];
-            self.color_well = Retained::as_ptr(&well) as Obj;
-            for (i, (name, rgb)) in [
-                (crate::i18n::tr("Índigo"), [0.42, 0.48, 0.95]),
-                (crate::i18n::tr("Menta"), [0.25, 0.72, 0.62]),
-                (crate::i18n::tr("Ámbar"), [0.94, 0.65, 0.27]),
-                (crate::i18n::tr("Rosa"), [0.88, 0.42, 0.60]),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let b = button(
-                    root,
-                    rect(105. + i as f64 * 56., 260., 50., 28.),
-                    "●",
-                    target,
-                    20 + i as isize,
-                );
-                paint_swatch(b, name, *rgb);
-            }
+            color_picker(
+                root,
+                target,
+                width - 67.,
+                260.,
+                3,
+                crate::i18n::tr("Color del borde"),
+                self.rgb,
+            );
             label(
                 root,
                 rect(18., 212., 90., 22.),
@@ -3942,31 +3928,15 @@ impl App {
     }
     fn apply_bar_background(&self) {
         unsafe {
-            let index = crate::bar_background::normalize(crate::tile_manager::pref(
+            let rgb = crate::bar_background::decode(crate::tile_manager::pref(
                 Retained::as_ptr(&self.defaults) as Obj,
                 "barBackground",
             ));
             let parent: Obj = msg_send![&self.status, button];
-            crate::bar_background::apply(parent, index);
-            for (i, button) in self.bar_colors.iter().enumerate() {
-                let _: () = msg_send![*button, setState:if i == index {1isize} else {0isize}];
-                let layer: Obj = msg_send![*button, layer];
-                let accent: Obj = msg_send![class!(NSColor), controlAccentColor];
-                let background: Obj = if i == index {
-                    msg_send![accent, colorWithAlphaComponent:0.12f64]
-                } else {
-                    msg_send![class!(NSColor), controlBackgroundColor]
-                };
-                let border: Obj = if i == index {
-                    accent
-                } else {
-                    msg_send![class!(NSColor), separatorColor]
-                };
-                let bg: *const crate::native::CgColor = msg_send![background, CGColor];
-                let stroke: *const crate::native::CgColor = msg_send![border, CGColor];
-                let _: () = msg_send![layer, setBackgroundColor:bg];
-                let _: () = msg_send![layer, setBorderColor:stroke];
-                let _: () = msg_send![*button, setAccessibilityValue:&*NSString::from_str(if i == index {crate::i18n::tr("Seleccionado")} else {""})];
+            crate::bar_background::apply(parent, rgb);
+            if !self.bar_color_well.is_null() {
+                let [r, g, b] = rgb.unwrap_or([0.; 3]);
+                let _: () = msg_send![self.bar_color_well,setColor:color(r,g,b,1.)];
             }
         }
     }
@@ -3985,46 +3955,22 @@ impl App {
                 0.3,
                 false,
             );
-            let step = (width - 32.) / crate::bar_background::OPTIONS.len() as f64;
-            for (i, (name, rgb)) in crate::bar_background::OPTIONS.iter().enumerate() {
-                let x = 16. + i as f64 * step + (step - 54.) / 2.;
-                let b = button(
-                    root,
-                    rect(x, height - 95., 54., 40.),
-                    if rgb.is_none() { "∅" } else { "●" },
-                    target,
-                    70 + i as isize,
-                );
-                let _: () = msg_send![b, setButtonType:1usize];
-                let _: () = msg_send![b, setBordered:false];
-                let _: () = msg_send![b, setWantsLayer:true];
-                let layer: Obj = msg_send![b, layer];
-                let _: () = msg_send![layer, setCornerRadius:10f64];
-                let _: () = msg_send![layer, setBorderWidth:1f64];
-                let name = crate::i18n::tr(name);
-                let accessibility =
-                    crate::tr_format!("Fondo del widget: {name}", "Widget background: {name}");
-                if let Some(rgb) = rgb {
-                    paint_swatch(b, &accessibility, rgb.map(|n| n as f64 / 255.));
-                } else {
-                    let _: () = msg_send![b, setTitle:&*NSString::from_str("")];
-                    let image: Obj = msg_send![class!(NSImage), imageWithSystemSymbolName:&*NSString::from_str("nosign"), accessibilityDescription:&*NSString::from_str(&accessibility)];
-                    let _: () = msg_send![b, setImage:image];
-                    let _: () = msg_send![b, setImagePosition:1usize];
-                    let _: () =
-                        msg_send![b, setAccessibilityLabel:&*NSString::from_str(&accessibility)];
-                }
-                let caption = label(
-                    root,
-                    rect(x - 1., height - 121., 56., 18.),
-                    name,
-                    10.,
-                    0.,
-                    true,
-                );
-                let _: () = msg_send![caption, setAlignment:1isize];
-                self.bar_colors.push(b);
-            }
+            self.bar_color_well = color_picker(
+                root,
+                target,
+                width - 67.,
+                height - 90.,
+                71,
+                crate::i18n::tr("Fondo del widget"),
+                [0.; 3],
+            );
+            button(
+                root,
+                rect(16., height - 90., 110., 30.),
+                crate::i18n::tr("Sin color"),
+                target,
+                70,
+            );
             self.apply_bar_background();
             label(
                 root,
@@ -4611,16 +4557,26 @@ impl App {
                     self.configure_hover();
                     let _: () = msg_send![self.raise_switch, setEnabled:self.hover_enabled];
                 }
-                3 => {
+                3 | 71 => {
                     let c: Obj = msg_send![sender, color];
                     let space: Obj = msg_send![class!(NSColorSpace), sRGBColorSpace];
                     let c: Obj = msg_send![c,colorUsingColorSpace:space];
                     if !c.is_null() {
-                        self.rgb = [
+                        let rgb = [
                             msg_send![c, redComponent],
                             msg_send![c, greenComponent],
                             msg_send![c, blueComponent],
                         ];
+                        if tag == 3 {
+                            self.rgb = rgb;
+                        } else {
+                            crate::tile_manager::save(
+                                Retained::as_ptr(&self.defaults) as Obj,
+                                "barBackground",
+                                crate::bar_background::encode(rgb),
+                            );
+                            self.apply_bar_background();
+                        }
                     }
                 }
                 4 => {
@@ -4667,11 +4623,11 @@ impl App {
                     }
                     self.refresh_spaces();
                 }
-                70..=76 => {
+                70 => {
                     crate::tile_manager::save(
                         Retained::as_ptr(&self.defaults) as Obj,
                         "barBackground",
-                        tag - 70,
+                        0,
                     );
                     self.apply_bar_background();
                 }
@@ -5058,15 +5014,6 @@ impl App {
                 30 => open_url("https://www.instagram.com/amartinro/"),
                 31 => open_url("https://x.com/amartinro"),
                 32 => open_url("https://github.com/amartinrojarvis/amspace/releases"),
-                20..=23 => {
-                    self.rgb = [
-                        [0.42, 0.48, 0.95],
-                        [0.25, 0.72, 0.62],
-                        [0.94, 0.65, 0.27],
-                        [0.88, 0.42, 0.60],
-                    ][(tag - 20) as usize];
-                    let _: () = msg_send![self.color_well,setColor:color(self.rgb[0],self.rgb[1],self.rgb[2],1.)];
-                }
                 _ => {}
             }
             self.refresh_shortcut_fields();

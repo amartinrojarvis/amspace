@@ -1,10 +1,10 @@
-AMSpace 0.10.19 — Movimiento líquido
+AMSpace 0.10.20 — Colores y Ajustes
 
-Con «Animar colocaciones» y «Efecto líquido» activados en Ajustes → Mosaico, un contorno acompaña la transición desde el marco anterior al nuevo, rebota suavemente y se desvanece. No captura el contenido de la ventana ni añade escrituras de geometría. Respeta Reducir movimiento.
+El borde de foco y el fondo del widget utilizan el mismo selector de color de macOS. Ajustes aparece delante de la ventana activa sin cambiar de escritorio. El borde sigue la ventana sin rebote ni un segundo contorno.
 
 English
 
-With placement animations and Liquid Effect enabled in Settings → Tiling, a continuous outline follows the layout change, gently overshoots, then fades. It never captures window contents or adds geometry writes, and respects Reduce Motion.
+The focus border and the menu bar widget background now use the same macOS color picker. Settings opens in front of the active window without switching Spaces. The focus border follows the window without a bounce or a second animated outline.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

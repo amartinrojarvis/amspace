@@ -460,7 +460,6 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
         app.build_settings_for_screen(App::settings_screen());
         let panel = app.settings.as_ref().unwrap().clone();
         let button: Obj = msg_send![&app.status, button];
-        let _: () = msg_send![&panel, setLevel:3isize]; // Not a candidate for the installed tiler.
         APP.with(|cell| *cell.borrow_mut() = Some(app));
         let result = (|| {
             let active = spaces::visible_desktops();
@@ -509,6 +508,11 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
             }
             let id: isize = msg_send![&panel, windowNumber];
             let id = u32::try_from(id).map_err(|_| "Ajustes no obtuvo ventana nativa.")?;
+            if let Some(other) = ws::front_window(front)
+                && ws::window_above(id, other.id) != Some(true)
+            {
+                return Err("Ajustes quedó detrás de la ventana activa.".into());
+            }
             let source = spaces::window_space(id).ok_or("Ajustes no obtuvo un Space inicial.")?;
             let destination = spaces::settings_desktops()
                 .iter()
