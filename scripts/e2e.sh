@@ -98,6 +98,7 @@ cases = [
     ("tabs-floating-occlusion", ["--check-floating-tabs"]),
     ("tiling-observers", ["--check-tiling-observers"]),
     ("tiling-resize", ["--check-tiling-interaction"]),
+    ("first-drag", ["--check-first-drag"]),
     ("work-scenes", ["--check-work-scenes"]),
     ("priority-shortcuts", ["--check-priority-shortcuts"]),
 ]

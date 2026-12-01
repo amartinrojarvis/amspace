@@ -216,10 +216,10 @@ impl App {
         self.tile_active = true;
         // Subscribe before taking the inventory: an app may open its first
         // window inside an AX call while the initial plan is still borrowed.
+        self.ensure_tile_mouse();
         self.tile_ws_covered = ws::set_tiling_interest(true);
         self.tile_observers.refresh();
         self.update_reduce_motion();
-        self.ensure_tile_mouse();
         self.refresh_picker_hint();
         self.tile_manager.invalidate();
         self.tile_manager.resume_space_strips();

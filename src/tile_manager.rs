@@ -1540,7 +1540,10 @@ impl Manager {
             || spaces::window_space(id) != Some(window.space.1)
             || ax::window_id(window.element.0) != Some(id)
             || !ax::tileable(window.element.0)
-            || !ws::all_window_ids().is_some_and(|ids| ids.contains(&(window.pid, id)))
+            || !ws::owner_pid(id).map_or_else(
+                || ws::all_window_ids().is_some_and(|ids| ids.contains(&(window.pid, id))),
+                |owner| owner == window.pid,
+            )
             || !self
                 .desktops
                 .get(&window.space)
@@ -1554,18 +1557,37 @@ impl Manager {
     /// Only explicit tab actions activate/raise a foreign window.
     pub fn activate_tab(&mut self, id: u32) -> bool {
         if self.tab_input_blocked() {
+            self.last_error = Some(crate::tr_format!(
+                "Espera a que termine el gesto o la transición para seleccionar la pestaña.",
+                "Wait for the gesture or transition to finish before selecting the tab."
+            ));
             return false;
         }
         let Some(window) = self.tab_activation_target(id) else {
+            self.last_error = Some(crate::tr_format!(
+                "No se ha podido confirmar que la ventana siga en este grupo y escritorio.",
+                "Could not confirm that the window is still in this group and Space."
+            ));
             return false;
         };
+        let pid = window.pid;
         if !self.focus_tab_window(window, id) {
             self.last_error =
                 Some(crate::i18n::tr("La aplicación no ha aceptado activar esta ventana.").into());
             return false;
         }
-        self.select_tab_model(id);
+        self.adopt_requested_focus(pid, id);
         true
+    }
+
+    fn adopt_requested_focus(&mut self, pid: i32, id: u32) {
+        if ax::focused_id(pid) == Some(id) {
+            self.select_tab_model(id);
+        } else {
+            // AX accepted the request but this app has not published focus yet.
+            // Reconciliation reads actual keyboard focus; never raise a second time.
+            self.invalidate();
+        }
     }
     /// Close is a native request, never an optimistic removal from the tree.
     pub fn close_tab(&mut self, id: u32) -> Result<(), &'static str> {
@@ -2300,6 +2322,10 @@ impl Manager {
                 "La identidad de la ventana cambió; vuelve a intentarlo.",
             ));
         }
+        self.focus_verified_member(window, id)
+    }
+
+    fn focus_verified_member(&self, window: &Managed, id: u32) -> Result<(), &'static str> {
         if ax::focus_is_protected(window.pid) {
             return Err(crate::i18n::tr(
                 "Un cuadro de diálogo de la aplicación tiene el foco.",
@@ -2317,8 +2343,13 @@ impl Manager {
     pub fn cycle_tab(&mut self, forward: bool) -> Result<(), &'static str> {
         self.tab_identity_guards()?;
         let (_, id) = self.front_tab_identity()?;
-        self.current_tab_context(id)?;
-        let space = self.windows[&id].space;
+        // Cycling changes focus, not geometry: validate the two endpoints,
+        // not every unrelated tile as a placement-menu transaction must.
+        let changed = crate::i18n::tr("El grupo de pestañas cambió.");
+        let space = self.tab_activation_target(id).ok_or(changed)?.space;
+        if !spaces::visible_desktops().contains(&space) {
+            return Err(changed);
+        }
         let desktop = self
             .desktops
             .get(&space)
@@ -2332,8 +2363,13 @@ impl Manager {
             .ok_or(crate::i18n::tr("El grupo de pestañas cambió."))?;
         let next = tab_cycle(members, active, forward)
             .ok_or(crate::i18n::tr("El grupo de pestañas cambió."))?;
-        self.focus_member(next)?;
-        self.select_tab_model(next);
+        let window = self
+            .tab_activation_target(next)
+            .filter(|w| w.space == space)
+            .ok_or(changed)?;
+        let pid = window.pid;
+        self.focus_verified_member(window, next)?;
+        self.adopt_requested_focus(pid, next);
         Ok(())
     }
 
@@ -4655,6 +4691,37 @@ impl Manager {
             return;
         }
         if down {
+            // A native press can arrive before the first membership scan (or
+            // before a newly opened window's queued lifecycle scan). Build the
+            // model without placement, then deliver that same press and grab.
+            if let Some(grab) = grab
+                && !self
+                    .windows
+                    .get(&grab.id)
+                    .is_some_and(|w| w.pid == grab.pid)
+                && (self.last_scan.is_none()
+                    || self.events.inventory
+                    || self.events.owners.contains(&grab.pid))
+                && !self.gesture_captured()
+                && !self.pressed
+                && self.pending_drop.is_none()
+                && self.space_reentry.is_none()
+                && self.space_quiet_until.is_none()
+                && !crate::focus::secure_input()
+            {
+                self.dirty = true;
+                self.tick_mode(defaults, false);
+                // This sample is newer than the press, not a pre-gesture baseline.
+                self.observed_frames.remove(&grab.id);
+                if crate::ui::geometry_barrier_pending()
+                    || !self
+                        .windows
+                        .get(&grab.id)
+                        .is_some_and(|w| w.pid == grab.pid)
+                {
+                    return;
+                }
+            }
             self.direct.clear();
             self.end_live_resize();
             self.live

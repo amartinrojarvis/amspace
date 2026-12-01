@@ -430,6 +430,7 @@ enum ApplyPhase {
     Minimize(usize),
     Minimized(usize, Instant),
     Order,
+    VerifyOrder(Instant),
     Verify(Instant),
     Drain(Instant),
     Undo,
@@ -636,12 +637,19 @@ impl Manager {
         for &id in &ids[1..] {
             desktop = desktop
                 .proposed_drop(id, DropIntent::Group(selected), area, 10.)
-                .ok_or_else(stale)?;
+                .ok_or_else(|| {
+                    format!(
+                        "Fixture: no se pudo agrupar {id} sobre {selected} ({:?}).",
+                        desktop.order
+                    )
+                })?;
             selected = id;
         }
         if let [first, _, last] = ids {
             if !desktop.reorder_tab(*last, 0) || desktop.select_tab(*first).is_none() {
-                return Err(stale());
+                return Err(
+                    "Fixture: no se pudo ordenar o seleccionar la pestaña del grupo.".into(),
+                );
             }
         }
         let frames = desktop.window_frames(area, 10.);
@@ -650,11 +658,12 @@ impl Manager {
             .chain(frames)
         {
             if !ax::set_frame(self.windows[&id].element.0, frame) {
-                return Err(stale());
+                return Err(format!("Fixture: AX rechazó el marco de la pestaña {id}."));
             }
         }
         self.desktops.insert(key, desktop);
         self.capture_scene(defaults)
+            .map_err(|why| format!("Fixture de grupo: {why}"))
     }
 
     pub(crate) fn capture_scene(&mut self, defaults: Obj) -> Result<SceneCapture, String> {
@@ -943,6 +952,12 @@ impl Manager {
             ));
         }
         let extras: Vec<_> = fresh.extras(choices).cloned().collect();
+        if !extras.is_empty() && choices.iter().any(Option::is_none) {
+            return Err(crate::tr_format!(
+                "Faltan ventanas para completar la escena. No se ha movido ni minimizado ninguna ventana.",
+                "Windows are missing from the scene. No windows were moved or minimized."
+            ));
+        }
         if let Some(window) = extras
             .iter()
             .find(|w| !ax::can_minimize_window(w.element.0))

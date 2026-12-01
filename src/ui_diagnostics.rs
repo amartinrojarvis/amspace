@@ -1224,6 +1224,14 @@ pub(crate) fn check_tab_focus_click(
             chosen as isize,
         );
         let _: () = msg_send![&*panel, orderFrontRegardless];
+        let earlier = button(
+            root,
+            rect(4., 8., 40., 32.),
+            "Previous",
+            target_ptr,
+            previous as isize,
+        );
+        let _: bool = msg_send![earlier, sendAction:sel!(selectTileTab:), to:target_ptr];
         let _: bool = msg_send![tab, sendAction:sel!(selectTileTab:), to:target_ptr];
         let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
         let deadline = Instant::now() + Duration::from_millis(150);
@@ -1239,7 +1247,8 @@ pub(crate) fn check_tab_focus_click(
             pump(0.01);
         };
         let mut app = APP.with(|cell| cell.borrow_mut().take().unwrap());
-        let superseded = app.focus_target.is_none() && app.pending_focus.is_none();
+        let superseded =
+            app.focus_target.is_none() && app.pending_focus.is_none() && !app.hover_probe.attempt();
         *manager = std::mem::take(&mut app.tile_manager);
         let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget:&*target];
         tab_delivery::clear(target_ptr);

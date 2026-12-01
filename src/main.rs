@@ -51,6 +51,7 @@ fn main() {
                 | "--check-window-motion"
                 | "--check-tiling-observers"
                 | "--check-tiling-interaction"
+                | "--check-first-drag"
                 | "--check-tab-stacking"
                 | "--check-work-scenes"
         )

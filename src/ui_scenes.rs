@@ -1337,12 +1337,16 @@ impl App {
             }
         }
         self.kick_tiling();
-        if let Some((bundle, titles)) = needed.into_iter().min_by_key(|(bundle, _)| *bundle) {
+        if !needed.is_empty() {
+            let mut missing: Vec<_> = needed
+                .into_iter()
+                .map(|(bundle, titles)| format!("{bundle} (×{})", titles.len()))
+                .collect();
+            missing.sort_unstable();
+            let missing = missing.join(", ");
             self.scene_failed(&crate::tr_format!(
-                "No se cargó la escena: faltan ventanas de {} ({}).",
-                "The scene wasn’t loaded: {} still needs {} window(s).",
-                bundle,
-                titles.len()
+                "No se completó la escena. Faltan ventanas: {missing}. No se han minimizado las sobrantes.",
+                "Scene incomplete. Missing windows: {missing}. Extra windows were not minimized."
             ));
             return;
         }
@@ -1401,7 +1405,14 @@ impl App {
             .as_ref()
             .is_some_and(|panel| unsafe { msg_send![&*panel.window, isVisible] })
         {
-            self.show_notice(message, crate::discovery::NoticeKind::Success);
+            self.show_notice(
+                message,
+                if partial {
+                    crate::discovery::NoticeKind::Info
+                } else {
+                    crate::discovery::NoticeKind::Success
+                },
+            );
         }
         if let Some(panel) = &mut self.scenes {
             let target = Retained::as_ptr(&self.target) as Obj;
@@ -1929,9 +1940,17 @@ pub(crate) fn check_scene_fixture(
             // The native card queues the command in common run-loop modes.
             // Keep the real App alive until that turn, just as in production.
             let deadline = Instant::now() + Duration::from_millis(350);
+            while APP.with_borrow(|app| app.as_ref().is_some_and(|a| a.layout_picker.is_some()))
+                && Instant::now() < deadline
+            {
+                super::diagnostics::pump(0.005);
+            }
+            // The picker must dismiss promptly. The subsequent AX transaction
+            // has its own native confirmation deadlines, not a 350 ms UI budget.
+            let deadline = Instant::now() + Duration::from_secs(30);
             while APP.with_borrow(|app| {
                 app.as_ref()
-                    .is_some_and(|a| a.layout_picker.is_some() || a.scene_restore.is_some())
+                    .is_some_and(|a| a.layout_picker.is_none() && a.scene_restore.is_some())
             }) && Instant::now() < deadline
             {
                 super::diagnostics::pump(0.005);

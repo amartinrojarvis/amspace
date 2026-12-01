@@ -1,3 +1,21 @@
+## Desarrollo — selección de pestañas y coste de identificación
+
+En Apple Silicon se alternaron 200 pares de consultas `CGWindowListCopyWindowInfo` por carga: inventario sin elementos de escritorio frente a consulta por ID de la misma ventana visible. Se añadieron 5, 30 y 80 ventanas desechables sin activar. La consulta dirigida devolvió una fila en los tres casos.
+
+| Ventanas añadidas | Filas del inventario | Inventario p50/p95/p99 (ms) | Por ID p50/p95/p99 (ms) |
+|---:|---:|---:|---:|
+| 5 | 335 | 5,17 / 18,48 / 34,47 | 0,77 / 9,30 / 19,35 |
+| 30 | 360 | 5,13 / 13,18 / 29,51 | 0,57 / 8,49 / 10,58 |
+| 80 | 410 | 5,22 / 12,42 / 17,95 | 0,51 / 4,92 / 9,65 |
+
+Es tiempo de consulta Quartz en una sesión, no latencia física clic→píxel, consumo energético ni prueba de jornada en un MacBook Air. Los percentiles de distintas cargas no son comparaciones entre equipos.
+
+En una segunda secuencia global/dirigida/dirigida/global de 200 consultas por bloque, el cliente de prueba acumuló 5,82 / 0,17 / 0,16 / 5,75 ms de CPU respectivamente (`proc_pidinfo`). No incluye CPU de WindowServer: el sistema no permitió leer ese contador. Estos bloques miden consultas, no gestos completos ni consumo en reposo.
+
+`--check-first-drag` pasó en depuración y en el bundle universal sobre un MacBook Pro M1 Max: con inventario vacío, el primer down conservó PID, ID y marco; una vez movida la ventana de prueba se observaron las dos guías antes de soltar. No es una medición del gesto físico. En dos pantallas `--check-work-scenes` verificó la restauración de la principal sin mover las ventanas de la secundaria, la recuperación de grupos y el tratamiento de sobrantes sin cierre. Se inspeccionó la captura real del selector con la miniatura «Ahora».
+
+Formato, Clippy, plist y 332 pruebas correctas (10 ignoradas); bundle arm64/x86_64. La pasada gráfica conjunta conservó las preferencias pero falló en separación, foco entre procesos y resize en vivo. En comparación individual volvieron a pasar apilamiento y resize; la separación pasó y la captura del submenú no lo encontró en su única muestra. El diagnóstico ahora espera su aparición con plazo y cancela el temporizador al terminar. Con el bundle final pasó el flujo completo de 246 escenarios y cierre. No se cuenta la pasada conjunta como verde ni se atribuye la intermitencia a una causa no demostrada.
+
 ## 0.10.20/build 128 — Borde fijo, colores y Ajustes
 
 Se retiró el contorno decorativo independiente. El diagnóstico `--check-settings-space` parte con el borde visible y exige que desaparezca al abrir Ajustes mediante la acción real del widget.

@@ -56,13 +56,20 @@ impl Deliveries {
         self.cancel_drag = true;
     }
     fn push(&mut self, delivery: Delivery) {
-        // A motion burst needs only its latest point, never another slot.
-        // Began/Ended remain distinct and ordered, including across AX reentry.
-        if matches!(delivery.action, Action::Drag { state: 2, .. }) && self.len != 0 {
+        // Only supersede adjacent actions: never cross a close or a drag boundary.
+        if self.len != 0 {
             let tail = (self.head + self.len - 1) % CAPACITY;
             if let Some(previous) = &mut self.entries[tail]
-                && matches!(previous.action, Action::Drag { state: 2, .. })
-                && Retained::as_ptr(&previous.button) == Retained::as_ptr(&delivery.button)
+                && match (previous.action, delivery.action) {
+                    (Action::Drag { state: 2, .. }, Action::Drag { state: 2, .. }) => {
+                        Retained::as_ptr(&previous.button) == Retained::as_ptr(&delivery.button)
+                    }
+                    (Action::Select, Action::Select) => unsafe {
+                        let strip: Obj = msg_send![&*delivery.button, window];
+                        !strip.is_null() && strip == msg_send![&*previous.button, window]
+                    },
+                    _ => false,
+                }
             {
                 trace::mark_for(previous.token, Stage::Superseded);
                 *previous = delivery;

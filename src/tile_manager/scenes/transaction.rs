@@ -18,11 +18,25 @@ impl SceneApply {
         self.phase = ApplyPhase::Undo;
         self.deadline = Instant::now() + Duration::from_secs(5);
     }
+    fn stack_error(&self) -> Option<String> {
+        if self.groups.is_empty() {
+            return None;
+        }
+        let stack = ws::visible_stack();
+        self.groups
+            .iter()
+            .find(|group| {
+                !stack
+                    .as_ref()
+                    .is_some_and(|s| group_front(s, &group.members) == Some(group.active))
+            })
+            .map(|g| order_error(&self.chosen[&g.active].0))
+    }
     pub(crate) fn stage(&self) -> &'static str {
         match self.phase {
             ApplyPhase::Place(_) | ApplyPhase::Frames(_, _) => "frames",
             ApplyPhase::Minimize(_) | ApplyPhase::Minimized(_, _) => "minimize",
-            ApplyPhase::Order => "stack",
+            ApplyPhase::Order | ApplyPhase::VerifyOrder(_) => "stack",
             ApplyPhase::Verify(_) => "verify",
             ApplyPhase::Drain(_)
             | ApplyPhase::Undo
@@ -321,7 +335,7 @@ impl Manager {
                 }
                 ApplyPhase::Frames(i, until) => {
                     let Some(p) = apply.writes.get(i) else {
-                        apply.phase = ApplyPhase::Minimize(0);
+                        apply.phase = ApplyPhase::Order;
                         continue;
                     };
                     let w = &apply.chosen[&p.id].0;
@@ -335,7 +349,7 @@ impl Manager {
                 }
                 ApplyPhase::Minimize(i) => {
                     let Some(w) = apply.extras.get(i) else {
-                        apply.phase = ApplyPhase::Order;
+                        apply.phase = ApplyPhase::Verify(now + FRAME_DEADLINE);
                         continue;
                     };
                     if ws::owner_pid(w.id) != Some(w.pid)
@@ -387,8 +401,23 @@ impl Manager {
                             }
                         }
                     }
-                    apply.phase = ApplyPhase::Verify(Instant::now() + FRAME_DEADLINE);
+                    let until = Instant::now() + FRAME_DEADLINE;
+                    apply.phase = if apply.extras.is_empty() {
+                        ApplyPhase::Verify(until)
+                    } else {
+                        ApplyPhase::VerifyOrder(until)
+                    };
                     return Ok(Some(Duration::ZERO));
+                }
+                ApplyPhase::VerifyOrder(until) => {
+                    if let Some(reason) = apply.stack_error() {
+                        if now < until {
+                            return check_again(until);
+                        }
+                        apply.cancel(reason);
+                    } else {
+                        apply.phase = ApplyPhase::Minimize(0);
+                    }
                 }
                 ApplyPhase::Verify(until) => {
                     let extra_not_minimized = || {
@@ -406,19 +435,8 @@ impl Manager {
                         Some(placement_error(w))
                     } else if let Some(w) = extra_not_minimized() {
                         Some(extra_error(w))
-                    } else if apply.groups.is_empty() {
-                        None
                     } else {
-                        let stack = ws::visible_stack();
-                        apply
-                            .groups
-                            .iter()
-                            .find(|g| {
-                                !stack
-                                    .as_ref()
-                                    .is_some_and(|s| group_front(s, &g.members) == Some(g.active))
-                            })
-                            .map(|g| order_error(&apply.chosen[&g.active].0))
+                        apply.stack_error()
                     };
                     if let Some(message) = failed {
                         if now < until {

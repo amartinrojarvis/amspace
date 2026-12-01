@@ -249,6 +249,7 @@ struct App {
     desktop_preview: crate::desktop_preview::Preview,
     switching: Option<space_switch::Switch>,
     hover_resume: Instant,
+    explicit_focus_point: Option<NSPoint>,
     border: Retained<AnyObject>,
     defaults: Retained<AnyObject>,
     settings: Option<Retained<AnyObject>>,
@@ -813,6 +814,7 @@ impl App {
                 desktop_preview: Default::default(),
                 switching: None,
                 hover_resume: Instant::now(),
+                explicit_focus_point: None,
                 border,
                 settings: None,
                 settings_timer: None,
@@ -1479,6 +1481,14 @@ impl App {
             }
         }
     }
+    fn supersede_pointer_focus(&mut self) {
+        self.pending_focus = None;
+        self.focus_target = None;
+        self.hover_resume = Instant::now() + Duration::from_millis(600);
+        self.last_mouse = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+        self.explicit_focus_point = Some(self.last_mouse);
+        self.hover_probe.complete();
+    }
     fn settle_focus(&mut self) {
         if self.settle_queued || !self.border_enabled || self.sleeping {
             return;
@@ -1554,6 +1564,11 @@ impl App {
         }
         unsafe {
             let point: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+            if self.explicit_focus_point == Some(point) {
+                self.park_hover();
+                return;
+            }
+            self.explicit_focus_point = None;
             let buttons: usize = msg_send![class!(NSEvent), pressedMouseButtons];
             let flags: usize = msg_send![class!(NSEvent), modifierFlags];
             if buttons != 0 {
@@ -2160,7 +2175,7 @@ impl App {
                 };
                 match result {
                     Ok(()) => {
-                        self.hover_resume = Instant::now() + Duration::from_millis(600);
+                        self.supersede_pointer_focus();
                         self.update_tile_timer();
                         self.settle_focus();
                     }
@@ -4292,8 +4307,7 @@ impl App {
     fn tab_close_requested(&mut self) {
         // The target application owns any save confirmation. A hover queued
         // before the click must not steal its keyboard focus.
-        self.hover_resume = Instant::now() + Duration::from_millis(600);
-        self.pending_focus = None;
+        self.supersede_pointer_focus();
         self.update_tile_timer();
     }
     fn show_feedback(&mut self) {
@@ -5744,9 +5758,20 @@ extern "C-unwind" fn close_tile_tab(target: Obj, _: Sel, sender: Obj) {
     tab_delivery::enqueue(target, sender, tab_delivery::Action::Close);
 }
 fn apply_tab_action(a: &mut App, sender: Obj, action: tab_delivery::Action) {
-    if geometry_barrier_pending() || a.tab_block_reason().is_some() || a.tab_menu.is_some() {
+    let reason = a.tab_block_reason();
+    if geometry_barrier_pending() || reason.is_some() || a.tab_menu.is_some() {
         // No queued action may reactivate a paused or transitioning manager.
         a.tile_manager.cancel_tab_drag();
+        if matches!(action, tab_delivery::Action::Select) {
+            a.show_notice(
+                reason.unwrap_or_else(|| {
+                    crate::i18n::tr(
+                        "Espera a que termine la transición o cierra el selector de plantillas.",
+                    )
+                }),
+                crate::discovery::NoticeKind::Info,
+            );
+        }
         return;
     }
     match action {
@@ -5755,11 +5780,7 @@ fn apply_tab_action(a: &mut App, sender: Obj, action: tab_delivery::Action) {
             if let Ok(id) = u32::try_from(tag)
                 && a.tile_manager.activate_tab(id)
             {
-                a.hover_resume = Instant::now() + Duration::from_millis(600);
-                // The click supersedes any earlier hover, including one on a
-                // different window of the same process.
-                a.pending_focus = None;
-                a.focus_target = None;
+                a.supersede_pointer_focus();
                 a.update_tile_timer();
                 a.settle_focus();
                 a.show_tip(4, crate::i18n::tr("En la barra reordenas; fuera eliges destino. ⌥: colocar sin apilar. Clic derecho: Colocar en… y otras acciones; ×: cierre normal."));

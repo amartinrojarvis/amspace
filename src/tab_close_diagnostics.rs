@@ -126,8 +126,9 @@ pub fn run_fixture() {
         let fixed = std::env::args().any(|arg| arg == "--float-overlap-fixture");
         let manual = std::env::args().any(|arg| arg == "--resizable-float");
         let scene = std::env::args().any(|arg| arg == "--scene-fixture");
+        let cold = std::env::args().any(|arg| arg == "--cold-drag-fixture");
         let app: Obj = msg_send![class!(NSApplication), sharedApplication];
-        let _: bool = msg_send![app, setActivationPolicy:if four_windows || mixed || fixed || scene { 0isize } else { 1isize }];
+        let _: bool = msg_send![app, setActivationPolicy:if cold || four_windows || mixed || fixed || scene { 0isize } else { 1isize }];
         let _: () = msg_send![app, finishLaunching];
         let mut builder = ClassBuilder::new(c"AMSpaceCloseFixture", class!(NSObject)).unwrap();
         builder.add_method(
@@ -178,7 +179,7 @@ pub fn run_fixture() {
                 );
                 let window: Retained<AnyObject> = msg_send![window, initWithContentRect:frame, styleMask:if fixed && !manual { 3usize } else { 15usize }, backing:2usize, defer:false];
                 let _: () = msg_send![&window, setReleasedWhenClosed:false];
-                let _: () = msg_send![&window, setLevel:if fixed && !manual { 0isize } else { 3isize }];
+                let _: () = msg_send![&window, setLevel:if cold || (fixed && !manual) { 0isize } else { 3isize }];
                 let _: () = msg_send![&window, setTabbingMode:2isize];
                 let _: () = msg_send![&window, setDelegate:&*delegate];
                 let _: () = msg_send![&window, setTitle:&*NSString::from_str(&format!("AMSpace · cierre temporal {index}"))];
@@ -967,6 +968,7 @@ pub fn check(mode: &str) -> Result<(), String> {
         Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .arg("--tab-close-fixture")
             .args(scenes_only.then_some("--scene-fixture"))
+            .args((mode == "--check-first-drag").then_some("--cold-drag-fixture"))
             .args(two_displays.then_some("--second-scene-display"))
             .args(focus_only.then_some("--shared-app-tabs"))
             .args(
@@ -1029,6 +1031,75 @@ pub fn check(mode: &str) -> Result<(), String> {
         })
         .ok_or("Sin área visible del fixture")?;
     let mut manager = Manager::default();
+    if mode == "--check-first-drag" {
+        let suite = NSString::from_str(&format!(
+            "amspace.fixture.first-drag.{}",
+            std::process::id()
+        ));
+        let defaults: Retained<AnyObject> = unsafe {
+            let d: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+            msg_send![d, initWithSuiteName:&*suite]
+        };
+        let prefs = Retained::as_ptr(&defaults) as Obj;
+        let frame = NSRect::new(position, size);
+        let point = NSPoint::new(position.x + 45., position.y + 32.);
+        let grab = crate::tile_mouse::Grab {
+            pid,
+            id: ids[0],
+            frame,
+        };
+        manager.mouse_event(prefs, true, point, Some(grab));
+        if manager.drag.as_ref().map(|d| (d.pid, d.id, d.start)) != Some((pid, ids[0], frame)) {
+            return Err(
+                "Primer down con inventario vacío: no se conservó el destinatario nativo.".into(),
+            );
+        }
+        let target = manager.desktops[&space]
+            .frames(area, 10.)
+            .into_iter()
+            .find(|(id, _)| *id == ids[1])
+            .ok_or("El segundo fixture no entró en el modelo.")?
+            .1;
+        let mut moved = frame;
+        moved.origin.x += 32.;
+        if !ax::set_frame(first.0, moved) {
+            return Err("No se pudo mover el fixture agarrado.".into());
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ws::bounds(ids[0]).is_some_and(|r| near(r, moved)) {
+            if Instant::now() >= deadline {
+                return Err("WindowServer no publicó el movimiento del fixture.".into());
+            }
+            pump(0.005);
+        }
+        for (fraction, intent) in [
+            (0.15, DropIntent::Group(ids[1])),
+            (0.72, DropIntent::Window(ids[1], Zone::Center)),
+        ] {
+            let p = NSPoint::new(
+                target.origin.x + target.size.width * 0.5,
+                target.origin.y + target.size.height * fraction,
+            );
+            manager.mouse_motion(prefs, p, Duration::from_millis(16));
+            if manager.drag.as_ref().and_then(|d| d.drop) != Some((space, intent))
+                || !manager
+                    .preview
+                    .iter()
+                    .any(|p| unsafe { msg_send![&**p, isVisible] })
+            {
+                return Err(format!(
+                    "La guía no mostró {intent:?} antes de soltar: {:?}",
+                    manager.drag.as_ref().map(|d| (d.moved, d.drop))
+                ));
+            }
+        }
+        // No release: a commit must never arrange unrelated windows in this diagnostic.
+        manager.cancel_drag();
+        println!(
+            "PASS: primer down sin inventario; apilar e intercambiar visibles durante el mismo arrastre."
+        );
+        return Ok(());
+    }
     if mode == "--check-tab-close" {
         // The production mouse-up compares the whole current topology.
         // The manager still owns only the fixture's windows.

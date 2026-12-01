@@ -701,9 +701,44 @@ impl Picker {
                 template_page,
                 Section::Templates,
             );
+            // Static snapshot of the managed slots; the live overlay behind
+            // the gallery remains the proposed layout, never a screen capture.
+            let scale = (60. / area.size.width).min(42. / area.size.height);
+            let current = rect(
+                gallery.origin.x + 24.,
+                head - 16.,
+                area.size.width * scale,
+                area.size.height * scale,
+            );
+            plate(root, current, 0.70, false, 4.);
+            for (_, frame) in context.desktop.window_frames(area, 10.) {
+                plate(
+                    root,
+                    rect(
+                        current.origin.x + (frame.origin.x - area.origin.x) * scale,
+                        current.origin.y + current.size.height
+                            - (frame.origin.y - area.origin.y + frame.size.height) * scale,
+                        frame.size.width * scale,
+                        frame.size.height * scale,
+                    ),
+                    0.55,
+                    true,
+                    2.,
+                );
+            }
+            let screen: Obj = msg_send![&panel, screen];
+            let name: Option<Retained<NSString>> = if screen.is_null() {
+                None
+            } else {
+                msg_send![screen, localizedName]
+            };
+            let display = name
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| crate::i18n::tr("Distribuciones de esta pantalla").into());
+            let text_x = current.origin.x + current.size.width + 12.;
             light_label(
                 root,
-                rect(gallery.origin.x + 24., head, gallery.size.width - 176., 26.),
+                rect(text_x, head, right - 120. - text_x, 26.),
                 crate::i18n::tr("Plantillas"),
                 21.,
                 true,
@@ -711,20 +746,15 @@ impl Picker {
             light_label(
                 root,
                 rect(
-                    gallery.origin.x + 24.,
+                    text_x,
                     gallery.origin.y + gallery.size.height - 64.,
-                    gallery.size.width - 48.,
+                    right - text_x,
                     20.,
                 ),
                 &crate::tr_format!(
-                    "{} {} · miniaturas de ejemplo · solo esta pantalla",
-                    "{} {} · sample previews · this display only",
-                    context.desktop.order.len(),
-                    if context.desktop.order.len() == 1 {
-                        crate::i18n::tr("hueco")
-                    } else {
-                        crate::i18n::tr("huecos")
-                    }
+                    "Ahora · {display} · {} huecos",
+                    "Now · {display} · {} slots",
+                    context.desktop.order.len()
                 ),
                 12.,
                 false,
@@ -1129,14 +1159,15 @@ impl Picker {
             }
             let hint = if self.selected >= self.template_count {
                 crate::tr_format!(
-                    "{} · Intro: revisar carga",
-                    "{} · Return: review before loading",
+                    "{} · Pantalla principal · Intro: revisar",
+                    "{} · Primary display · Return: review",
                     self.titles[self.selected]
                 )
             } else if self.valid[self.selected] {
                 crate::tr_format!(
-                    "Tecla de tarjeta: elegir · Flechas: explorar · Intro: aceptar · Esc: cerrar",
-                    "Card key: choose · Arrows: browse · Return: accept · Esc: close",
+                    "Vista previa · {} · Intro: aplicar · Esc: cerrar",
+                    "Preview · {} · Return: apply · Esc: close",
+                    self.titles[self.selected]
                 )
             } else {
                 crate::i18n::tr("Esta distribución no cabe. Elige otra plantilla.").to_owned()

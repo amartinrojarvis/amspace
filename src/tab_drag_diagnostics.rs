@@ -1314,26 +1314,34 @@ fn capture_placement_menu(menu: &Retained<AnyObject>, anchor: &AnyObject) -> Res
     let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
     let result = captured.clone();
     let cancel = menu.clone();
-    let callback = block2::RcBlock::new(move |_: Obj| {
-        let capture = (|| {
-            let window = ws::transition_windows()
-                .ok_or("No se pudo consultar el menú propio")?
-                .into_iter()
-                .find(|window| {
-                    window.pid == std::process::id() as i32
-                        && window.onscreen
-                        && window.layer == menu_level
-                })
-                .ok_or("El submenú nativo no apareció en la pila propia")?;
-            capture_native_window(window.id as isize, ".cache/e2e-tab-placement-menu.png")
-        })();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let callback = block2::RcBlock::new(move |timer: Obj| {
+        let window = ws::transition_windows().and_then(|windows| {
+            windows.into_iter().find(|window| {
+                window.pid == std::process::id() as i32
+                    && window.onscreen
+                    && window.layer == menu_level
+            })
+        });
+        if window.is_none() && Instant::now() < deadline {
+            return;
+        }
+        unsafe {
+            let _: () = msg_send![timer, invalidate];
+        }
+        let capture = match window {
+            Some(window) => {
+                capture_native_window(window.id as isize, ".cache/e2e-tab-placement-menu.png")
+            }
+            None => Err("El submenú nativo no apareció en la pila propia".into()),
+        };
         *result.borrow_mut() = Some(capture);
         unsafe {
             let _: () = msg_send![&*cancel, cancelTracking];
         }
     });
     unsafe {
-        let timer: Retained<AnyObject> = msg_send![class!(NSTimer), timerWithTimeInterval:0.3f64, repeats:false, block:&*callback];
+        let timer: Retained<AnyObject> = msg_send![class!(NSTimer), timerWithTimeInterval:0.1f64, repeats:true, block:&*callback];
         let run_loop: Obj = msg_send![class!(NSRunLoop), currentRunLoop];
         let _: () =
             msg_send![run_loop, addTimer:&*timer, forMode:objc2_foundation::NSRunLoopCommonModes];
