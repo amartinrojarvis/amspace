@@ -91,7 +91,6 @@ pub type Workspace = (u32, u64); // Display identity + native Space identity.
 mod direct;
 #[path = "tile_manager/event_clock.rs"]
 mod event_clock;
-mod file_spring;
 #[path = "tile_manager/float_drop.rs"]
 mod float_drop;
 #[cfg(test)]
@@ -6678,7 +6677,6 @@ unsafe fn release_tab_cursor_in_view(view: Obj) {
         }
         let button: bool = msg_send![view, isKindOfClass:tab_button_class()];
         if button {
-            file_spring::cancel(view);
             let gestures: Obj = msg_send![view, gestureRecognizers];
             let gesture: Obj = msg_send![gestures, firstObject];
             release_tab_pan_cursor(gesture);
@@ -6731,7 +6729,6 @@ unsafe fn snapshot_tab_modifiers(gesture: Obj, event: Obj) {
 fn tab_button_class() -> &'static AnyClass {
     static CLASS: LazyLock<&'static AnyClass> = LazyLock::new(|| unsafe {
         let mut builder = ClassBuilder::new(c"AMSpaceTabButton", class!(NSButton)).unwrap();
-        file_spring::define(&mut builder);
         builder.add_method(
             sel!(mouseDown:),
             tab_button_down as extern "C-unwind" fn(Obj, Sel, Obj),
@@ -7071,9 +7068,6 @@ unsafe fn strip_content(
             let _: () = msg_send![&button,setTag:*id as isize];
             let _: () = msg_send![&button,setTarget:target];
             let _: () = msg_send![&button,setAction:sel!(selectTileTab:)];
-            if !is_active {
-                file_spring::register(&button);
-            }
             let gesture: Allocated<AnyObject> = msg_send![tab_pan_class(), alloc];
             let gesture: Retained<AnyObject> =
                 msg_send![gesture,initWithTarget:target,action:sel!(dragTileTab:)];

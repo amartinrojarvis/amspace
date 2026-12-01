@@ -207,16 +207,6 @@ Si el fallo solo aparece tras horas de uso, copia el informe desde **Ajustes →
 2. **Explicar por qué no entra una ventana.** Ampliar «Copiar diagnóstico» con la última etapa verificable de la ventana seleccionada: visible en WindowServer, pendiente de AX, Space distinto, flotante explícita o tamaño mínimo incompatible. No deducir «flotante» de la ausencia de respuesta. Consultar a petición, sin títulos, registro continuo ni sondeo nuevo.
 3. **Proteger el presupuesto de recursos entre versiones.** Antes de atribuir una mejora a batería o fluidez física, comparar A/A y A/B en un Air desconectado con el mismo brillo, apps y pantallas; reposo, ráfagas de teclado y arrastre con 5, 30 y 80 ventanas. Comparar CPU conjunta con WindowServer, despertares y colas p95/p99; contrastar el RSS tras ocho horas y el consumo energético con una herramienta de energía. No sustituir esos resultados por un microbenchmark del solver.
 
-## Arrastrar archivos sobre una pila
-
-Al arrastrar un archivo desde Finder sobre una pestaña inactiva del mosaico, pasar de largo no selecciona nada; una pausa muestra la ventana sin soltar el archivo. Al seguir hacia su contenido, la aplicación de destino recibe el arrastre original y decide si acepta el archivo. AMSpace no lo abre, copia ni da la entrega por realizada.
-
-- Solo para un arrastre de archivos, no al mover el puntero, reordenar una pestaña o arrastrar una ventana. Usar los eventos nativos del arrastre y un único plazo cancelable, sin sondeo en reposo.
-- Cancelar la apertura pendiente al salir de la pestaña, pulsar Escape, cerrar la ventana o cambiar de Space. Antes de mostrarla, comprobar que sigue siendo la misma ventana de la misma pila en el escritorio visible. No mover ni redimensionar ventanas.
-- **Aceptación:** con un archivo desechable y dos ventanas apiladas, pasar rápidamente sobre la pestaña no cambia la selección; detenerse y soltar dentro de la ventana revelada entrega el archivo una sola vez. Si el destino lo rechaza, no hay entrega alternativa. Repetir con cancelación y con la pila en la segunda pantalla, sin alterar la primera.
-
-`./scripts/check-tab-file-drag.sh dist/AMSpace.app/Contents/MacOS/amspace` comprueba la entrega con un `NSDraggingSession` real: genera un archivo temporal y crea una fuente y dos ventanas receptoras superpuestas. Mueve brevemente el puntero; usar con el ratón libre. No abre Finder ni documentos del usuario. En la pantalla principal la fuente es externa y ambas pestañas pertenecen a una app; `--secondary` prueba la pila en la segunda pantalla con tres procesos distintos. `--reject` exige que el origen reciba un rechazo sin entrega, y `--cancel` envía Escape únicamente al proceso fuente antes de cumplirse la espera.
-
 ## Matriz de comprobación para cambios de ventanas
 
 Selecciona casos relacionados con el cambio; no conviertas cada edición en una prueba física de todo el producto.

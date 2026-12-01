@@ -10,9 +10,6 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-#[path = "tab_file_diagnostic.rs"]
-pub(crate) mod file_drag;
-
 thread_local! {
     static STATE: RefCell<Option<Manager>> = const { RefCell::new(None) };
     static SELECTED: RefCell<Option<u32>> = const { RefCell::new(None) };

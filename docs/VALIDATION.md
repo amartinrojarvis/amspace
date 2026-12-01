@@ -1,4 +1,4 @@
-## 0.10.22/build 130 — Muescas magnéticas y archivos entre pestañas
+## 0.10.22/build 130 — Muescas magnéticas
 
 En Apple Silicon se redimensionaron dos ventanas AppKit desechables con las cuatro combinaciones de guía y ajuste en vivo. En cada caso se vio el brillo en el tercio, desapareció al sobrepasarlo y volvió al acercarse desde el otro lado. El compositor y AX confirmaron el tercio final. El gestor no movió la ventana agarrada durante el gesto y solo recolocó la vecina antes de soltar cuando se autorizó el ajuste en vivo. No quedó un panel visible al terminar.
 
