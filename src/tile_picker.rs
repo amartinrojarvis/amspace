@@ -977,7 +977,8 @@ impl Picker {
                 context,
                 selected,
                 columns,
-                keyboard_pointer: None,
+                // Opening the panel under a parked pointer is not a selection.
+                keyboard_pointer: Some(msg_send![class!(NSEvent), mouseLocation]),
                 valid,
                 titles,
                 custom,

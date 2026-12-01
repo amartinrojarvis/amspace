@@ -507,6 +507,18 @@ impl Manager {
                     if !recovered && now < until {
                         return check_again(until);
                     }
+                    if !recovered && self.scene_fixture_only {
+                        for w in &apply.extras[..apply.minimizes] {
+                            eprintln!(
+                                "Recuperación {}: minimizada={}, AX {:?}, WS {:?}, destino {:?}",
+                                w.id,
+                                ax::flag(w.element.0, "AXMinimized"),
+                                scene_live_frame(w.id, w.element.0, &apply.areas),
+                                ws::owned_visible_frame(w.pid, w.id),
+                                (w.source, w.frame)
+                            );
+                        }
+                    }
                     self.invalidate();
                     if apply.reverting && recovered && allowed() && apply.context_is_current() {
                         let before = apply.previous.take().ok_or_else(stale)?;
