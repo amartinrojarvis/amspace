@@ -1,14 +1,14 @@
-AMSpace 0.10.21 — Entrada al mosaico y primer arrastre
+AMSpace 0.10.22 — Bordes magnéticos y archivos entre pestañas
 
-Las ventanas que macOS muestra antes de que su aplicación permita colocarlas vuelven a comprobarse durante el arranque. La comprobación termina cuando la ventana entra en el mosaico o desaparece; no añade sondeo permanente.
+Al redimensionar el mosaico, los bordes se alinean suavemente en los tercios y en la mitad. Un brillo discreto señala el encaje y los trackpads compatibles pueden responder al tacto. Sigue arrastrando para sobrepasar cualquier muesca.
 
-El primer arrastre conserva su ventana de origen aunque el inventario aún esté arrancando. La selección de pestañas consulta la ventana elegida; las escenas verifican la distribución antes de minimizar sobrantes.
+Detén un archivo sobre una pestaña inactiva del mosaico para mostrar su ventana sin soltarlo. Suelta dentro de la aplicación para entregárselo: AMSpace no abre ni copia el archivo. Ajustes recupera diez colores predefinidos, incluido el naranja original, además del selector personalizado. También mejora la admisión de ventanas lentas y la recuperación de ventanas minimizadas al deshacer una escena.
 
 English
 
-AMSpace retries windows that appear before their app exposes them to Accessibility. Discovery is bounded and stops when the window is admitted or disappears; there is no new idle polling.
+While resizing a tile, shared edges gently snap to thirds and halves. A subtle highlight marks the alignment, with haptic feedback on supported trackpads. Keep dragging to move past any stop.
 
-The first drag retains its source while discovery is starting. Tab selection looks up the chosen window directly, and scenes verify placement before minimizing extra windows.
+Hold a dragged file over an inactive tile tab to reveal its window without letting go. Drop inside the target app: AMSpace never opens or copies the file. Both color controls now include ten presets, including the original orange, alongside the custom picker. Late-arriving windows and undoing scenes with minimized windows are handled more reliably.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

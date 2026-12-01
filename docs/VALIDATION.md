@@ -1,3 +1,9 @@
+## 0.10.22/build 130 — Muescas magnéticas y archivos entre pestañas
+
+En Apple Silicon se redimensionaron dos ventanas AppKit desechables con las cuatro combinaciones de guía y ajuste en vivo. En cada caso se vio el brillo en el tercio, desapareció al sobrepasarlo y volvió al acercarse desde el otro lado. El compositor y AX confirmaron el tercio final. El gestor no movió la ventana agarrada durante el gesto y solo recolocó la vecina antes de soltar cuando se autorizó el ajuste en vivo. No quedó un panel visible al terminar.
+
+El modelo comprueba los tres puntos de encaje por ambos lados, movimiento diagonal, un tirador exterior, escritorio con origen negativo, regreso exacto a la mitad y restricciones reales de tamaño y rejilla. Un mínimo o una rejilla incompatible no producen una señal falsa. El brillo es estático y la detección usa las muestras del gesto, sin un temporizador de animación. Se verificó la llamada de alineación de AppKit, no la sensación táctil en un trackpad, el gasto energético ni una sesión de ocho horas.
+
 ## Desarrollo — primera respuesta del motor y colores de Ajustes
 
 En un MacBook Pro M1 Max se alternaron referencia y candidata (`A/B/B/A`, binarios `--release`). Mismo escritorio de modelo, cinco ventanas; cada proceso publica la mediana de siete lotes de 4.000 primeras propuestas sin caché. Los intervalos son las dos medianas observadas por binario, no percentiles del gesto.

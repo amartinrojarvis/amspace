@@ -44,6 +44,20 @@ fn hit(point: NSPoint) -> u32 {
     u32::try_from(number).unwrap_or_default()
 }
 
+fn cancel_source(pid: i32) {
+    unsafe extern "C" {
+        fn CGEventCreateKeyboardEvent(src: ax::Cf, code: u16, down: bool) -> ax::Cf;
+        fn CGEventPostToPid(pid: i32, event: ax::Cf);
+    }
+    unsafe {
+        for down in [true, false] {
+            if let Some(key) = ax::Owned::new(CGEventCreateKeyboardEvent(ptr::null(), 53, down)) {
+                CGEventPostToPid(pid, key.0);
+            }
+        }
+    }
+}
+
 // A failure must not release a test document over somebody else's window.
 struct ReleaseSource {
     pid: i32,
@@ -54,7 +68,6 @@ impl Drop for ReleaseSource {
     fn drop(&mut self) {
         if self.down {
             unsafe extern "C" {
-                fn CGEventCreateKeyboardEvent(src: ax::Cf, code: u16, down: bool) -> ax::Cf;
                 fn CGEventCreateMouseEvent(
                     src: ax::Cf,
                     kind: u32,
@@ -64,13 +77,7 @@ impl Drop for ReleaseSource {
                 fn CGEventPostToPid(pid: i32, event: ax::Cf);
             }
             unsafe {
-                for down in [true, false] {
-                    if let Some(key) =
-                        ax::Owned::new(CGEventCreateKeyboardEvent(ptr::null(), 53, down))
-                    {
-                        CGEventPostToPid(self.pid, key.0);
-                    }
-                }
+                cancel_source(self.pid);
                 if let Some(up) =
                     ax::Owned::new(CGEventCreateMouseEvent(ptr::null(), 2, self.origin, 0))
                 {
@@ -87,6 +94,7 @@ pub(crate) fn check() -> Result<(), String> {
     let helper = Path::new(&helper);
     let dir = helper.parent().ok_or("Sin directorio de prueba")?;
     let reject = std::env::args().any(|a| a == "--reject");
+    let cancel = std::env::args().any(|a| a == "--cancel");
     if !ax::trusted() || crate::focus::secure_input() {
         return Err("Se necesita Accesibilidad y entrada no protegida.".into());
     }
@@ -205,6 +213,25 @@ pub(crate) fn check() -> Result<(), String> {
         return Err("Pasar de largo abrió una pestaña".into());
     }
     post_mouse(6, tab)?;
+    if cancel {
+        pump(0.035);
+        cancel_source(release.pid);
+        wait_for(
+            || dir.join("ended").exists(),
+            "Escape no canceló el arrastre nativo",
+        )?;
+        pump(0.85);
+        if fs::read_to_string(dir.join("ended")).as_deref().ok() != Some("0")
+            || !matches!(fs::metadata(dir.join("receipt")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            || ws::window_above(cover, wanted) != Some(true)
+        {
+            return Err("Escape dejó una apertura o entrega pendiente".into());
+        }
+        println!(
+            "PASS: Escape canceló la sesión AppKit sobre la pestaña sin seleccionarla ni entregar el archivo."
+        );
+        return Ok(());
+    }
     wait_for(
         || ws::window_above(wanted, cover) == Some(true),
         "La permanencia no reveló la ventana receptora",

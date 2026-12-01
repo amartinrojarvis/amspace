@@ -212,6 +212,8 @@ When dragging between slots in the same layout, the destination shows **both dro
 
 From version 0.9.8 the tabs sit in a translucent dark bar of **22 points**, **above the window's top edge**, with 4 points of separation. The mosaic reserves that space inside the slot: it does not cover the application's controls, the neighboring windows nor the menu. The active tab is highlighted; single-window groups recover the full height.
 
+**Drop a file into a hidden tab:** while dragging from Finder, pause over the tab to reveal its window. Continue into the app's content and release there. Passing over a tab does not select it; releasing on the strip does not open or copy files.
+
 Click a tab to activate and raise its window. **Drag within the strip to reorder it**: an insertion marker shows the destination without changing the active window or its size. **Outside the strip, choose any final slot in the template**: the preview follows the pointer and releasing confirms that position, including an inactive tab. The top third of another slot groups it there when **Group as tabs** is enabled; the lower part places it as an independent window. Detachment no longer has one fixed destination. Only proposals respecting application minimum sizes and group capacity are highlighted. Returning to the strip still reorders; leaving the source area cancels. Movements below 6 points remain clicks. When another independent window cannot fit, reordering, joining a compatible group or making floating remain available. Scroll horizontally when titles do not fit; while dragging, moving the pointer near either end scrolls the content. Groups and tab order last for the session and are not saved in templates.
 
 The **tab grip** and hand cursor show where to grab it; dragging the title also works. Hold **⌥** outside the strip to place it independently even in the top third; releasing ⌥ restores normal grouping. The release event's modifier decides, not the last hover. The floating zone and reordering keep their existing behavior.
@@ -249,6 +251,8 @@ This is a native adaptation of the interaction of [Omarchy/Hyprland](https://git
 ### Resizing and floating apps
 
 Drag an edge or corner of a tiled window: macOS controls the window during the gesture and AMSpace computes the divisions from its initial geometry. If you enable **Preview when resizing**, it shows the proposed split; on release it confirms the proportion and places the neighbors. The outer limits stay fixed and each application's minimums are respected, besides the minimum of 120 × 90 points per sheet. Selecting a template, even the current one, rebuilds its initial split. Closing a window keeps the adjusted proportions of the other divisions; its sister takes the freed slot.
+
+Near **one third, halfway or two thirds**, the divider gently snaps if that split fits. A faint edge highlight marks the alignment; a supported trackpad may give a haptic tick. Keep dragging in either direction to move past a stop. No modifier key is needed.
 
 **Adjust neighboring windows while dragging** is separate from the guide and off by default. macOS keeps control of the window you grabbed. With this option off, neighboring windows wait for release; when on, the tiler can adjust visible neighbors during the gesture. Slow applications may take longer to accept geometry: a requested frame is not a confirmed frame.
 
