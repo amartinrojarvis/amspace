@@ -59,6 +59,8 @@ int main(int argc, const char **argv) {
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [app finishLaunching];
         BOOL source = [NSProcessInfo.processInfo.arguments[1] isEqualToString:@"source"];
+        BOOL pair = [NSProcessInfo.processInfo.arguments[1] isEqualToString:@"target"];
+        BOOL cover = [NSProcessInfo.processInfo.arguments[1] isEqualToString:@"cover"];
         BOOL second = [NSProcessInfo.processInfo.arguments containsObject:@"--secondary"];
         NSArray<NSScreen *> *screens = NSScreen.screens;
         if (screens.count < (second ? 2 : 1)) return 3;
@@ -66,14 +68,14 @@ int main(int argc, const char **argv) {
         NSRect frame = NSMakeRect(NSMidX(area) + (source ? -250 : -63), NSMidY(area) - 85,
                                   source ? 160 : 300, 170);
         __attribute__((objc_precise_lifetime)) NSMutableArray *windows = [NSMutableArray array];
-        for (NSUInteger i = 0; i < (source ? 1 : 2); i++) {
+        for (NSUInteger i = 0; i < (pair ? 2 : 1); i++) {
             NSWindow *window = [[NSWindow alloc] initWithContentRect:frame
                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
                 backing:NSBackingStoreBuffered defer:NO];
             window.releasedWhenClosed = NO;
             window.tabbingMode = NSWindowTabbingModeDisallowed;
             window.level = NSFloatingWindowLevel;
-            window.title = source ? @"Drag source" : (i ? @"Cover" : @"File recipient");
+            window.title = source ? @"Drag source" : (i || cover ? @"Cover" : @"File recipient");
             window.contentView = source ? [FileSource new] : [FileReceiver new];
             if (!source) [window.contentView registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
             [window setFrame:[window frameRectForContentRect:frame] display:YES];

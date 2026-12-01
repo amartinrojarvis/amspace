@@ -139,9 +139,19 @@ pub(crate) fn check() -> Result<(), String> {
             return Err("Hay un botón físico pulsado; no se inició la prueba.".into());
         }
     }
-    let (recipient, [wanted, cover]) = launch(helper, "target")?;
+    let (recipient, wanted, other_owner, cover) = if std::env::args().any(|a| a == "--secondary") {
+        let (target, [wanted]) = launch(helper, "one")?;
+        let (other, [cover]) = launch(helper, "cover")?;
+        (target, wanted, Some(other), cover)
+    } else {
+        let (target, [wanted, cover]) = launch(helper, "target")?;
+        (target, wanted, None, cover)
+    };
     let (source, [source_id]) = launch(helper, "source")?;
     let pid = recipient.0.id() as i32;
+    let cover_pid = other_owner
+        .as_ref()
+        .map_or(pid, |other| other.0.id() as i32);
     let frame = ws::owned_visible_frame(pid, wanted).ok_or("Sin marco del receptor")?;
     let space_id = spaces::window_space(wanted).ok_or("Sin escritorio del receptor")?;
     let (space, area) = spaces::visible_desktops()
@@ -169,7 +179,7 @@ pub(crate) fn check() -> Result<(), String> {
     let desk = desk
         .proposed_drop(cover, DropIntent::Group(wanted), area, 10.)
         .ok_or("No cabe la pila de prueba")?;
-    for id in [wanted, cover] {
+    for (id, pid) in [(wanted, pid), (cover, cover_pid)] {
         let mut element = None;
         wait_for(
             || {
@@ -307,8 +317,9 @@ pub(crate) fn check() -> Result<(), String> {
         ));
     }
     println!(
-        "PASS: cruzar no selecciona; la pausa revela la ventana oculta; operación nativa={ended} y entregas={}; fuente y receptor en procesos distintos.",
-        usize::from(!reject)
+        "PASS: cruzar no selecciona; la pausa revela la ventana oculta; operación nativa={ended} y entregas={}; fuente externa, pila con {} propietario(s).",
+        usize::from(!reject),
+        1 + usize::from(cover_pid != pid)
     );
     Ok(())
 }
