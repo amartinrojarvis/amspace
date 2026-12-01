@@ -50,8 +50,21 @@ pub(super) fn check(
             }
             (frame, cursor)
         };
-        let (first, first_pointer) = target_at(42.);
-        let (hand, pointer) = target_at(84.);
+        let (start_seam, third) = if vertical {
+            (
+                source.origin.x + source.size.width + 5.,
+                area.origin.x + area.size.width / 3.,
+            )
+        } else {
+            (
+                source.origin.y + source.size.height + 5.,
+                area.origin.y + area.size.height / 3.,
+            )
+        };
+        let axis = usize::from(!vertical);
+        let (first, first_pointer) = target_at(start_seam - third - 4.);
+        let (past, past_pointer) = target_at(start_seam - third + 27.);
+        let (hand, pointer) = target_at(start_seam - third + 3.);
         let mut final_layout = None;
         for enabled in [false, true] {
             save(prefs, "tile.resize.live", isize::from(enabled));
@@ -112,6 +125,9 @@ pub(super) fn check(
             // Represents the external owner's geometry change; does not pretend
             // to measure a physical gesture or the asynchronous global monitor.
             deliver_motion(manager, prefs, grab, first, first_pointer)?;
+            if !manager.magnet_glow.visible(axis) {
+                return Err("Sin brillo en el tercio alcanzable al primer movimiento.".into());
+            }
             let guide_visible = manager
                 .preview
                 .iter()
@@ -135,7 +151,17 @@ pub(super) fn check(
             // A second distinct pointer/geometry sample, not a synthetic timer
             // that keeps resizing after the user's hand has stopped.
             diagnostics::pump(1. / 60.);
+            deliver_motion(manager, prefs, grab, past, past_pointer)?;
+            if manager.magnet_glow.visible(axis) {
+                return Err("El brillo quedó atrapado al sobrepasar el tercio.".into());
+            }
+            diagnostics::pump(1. / 60.);
             deliver_motion(manager, prefs, grab, hand, pointer)?;
+            if !manager.magnet_glow.visible(axis) {
+                return Err(
+                    "La división no recuperó la muesca al volver desde el otro lado.".into(),
+                );
+            }
             let deadline = Instant::now() + Duration::from_millis(300);
             let changed = loop {
                 let frame = ws::bounds(other).ok_or("Desapareció la vecina")?;
@@ -178,6 +204,21 @@ pub(super) fn check(
                 return Err("El gesto final lanzó otra animación.".into());
             }
             let targets = actual.window_frames(area, 10.);
+            let target = targets
+                .iter()
+                .find(|(id, _)| *id == grab)
+                .ok_or("Desapareció la ventana agarrada")?
+                .1;
+            let seam = if vertical {
+                target.origin.x + target.size.width
+            } else {
+                target.origin.y + target.size.height
+            } + 5.;
+            if (seam - third).abs() > 0.51 || manager.magnet_glow.visible(axis) {
+                return Err(format!(
+                    "Soltado magnético: división {seam}, tercio {third} o brillo residual."
+                ));
+            }
             loop {
                 let visible = targets
                     .iter()
@@ -202,7 +243,7 @@ pub(super) fn check(
             }
             final_layout = Some(actual);
             println!(
-                "PASS: guía desde movimiento entregado, en vivo={enabled}, vecina cambió antes del up={changed}, agarrada intacta; destinos finales AX y WindowServer tras el up en {:.2} ms, sin animación.",
+                "PASS: guía y brillo en el tercio, sobrepaso libre y reentrada; en vivo={enabled}, vecina cambió antes del up={changed}, agarrada intacta; tercio final AX y WindowServer tras el up en {:.2} ms, sin brillo residual.",
                 started.elapsed().as_secs_f64() * 1000.
             );
         }

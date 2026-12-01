@@ -74,6 +74,7 @@ impl Live {
 impl Manager {
     pub(super) fn end_live_resize(&mut self) {
         self.resize_guide = None;
+        self.magnet_glow.hide();
         if let Some(key) = self.live.finish() {
             // If an IPC changed only size before cancellation, reconcile the
             // actual native frame. A stale proposal is never played backwards.

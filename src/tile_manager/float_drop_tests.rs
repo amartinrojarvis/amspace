@@ -20,6 +20,7 @@ fn gesture() -> Drag {
         baseline,
         area,
         previews: Default::default(),
+        magnet: Default::default(),
         native_captured: true,
         float_drop_enabled: true,
         float_target: None,

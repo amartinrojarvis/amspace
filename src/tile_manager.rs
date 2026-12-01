@@ -98,6 +98,7 @@ mod float_drop;
 mod float_drop_tests;
 mod interaction_fixture;
 mod live_resize;
+mod magnets;
 #[path = "tile_manager/native_identity.rs"]
 mod native_identity;
 #[cfg(test)]
@@ -307,6 +308,7 @@ struct Drag {
     baseline: Desktop,
     area: NSRect,
     previews: DropPreviewCache,
+    magnet: magnets::Capture,
     /// Native release ownership is independent of the floating-zone preference.
     native_captured: bool,
     /// Only a native mouse-down can opt this drag into the top drop zone.
@@ -652,6 +654,7 @@ struct ResizeGuide {
     id: u32,
     frame: NSRect,
     point: NSPoint,
+    layout: Desktop,
     frames: TileFrames,
 }
 
@@ -814,42 +817,6 @@ impl Drag {
             self.drop = candidate;
             self.drop_anchor = candidate.map(|_| point);
         }
-    }
-    fn resize_proposal(
-        &mut self,
-        frame: NSRect,
-        point: NSPoint,
-        pointer_workspace: Option<Workspace>,
-    ) -> Option<Desktop> {
-        self.observe(frame, point, pointer_workspace);
-        if !self.resized || pointer_workspace != Some(self.space) {
-            return None;
-        }
-        // Every sample is a proposal against the immutable gesture baseline.
-        // Native resizing owns the real windows until mouse-up: writing AX
-        // geometry during that gesture can change the next native delta.
-        let mut layout = self.baseline.clone();
-        let from = layout
-            .frames(self.area, 10.)
-            .into_iter()
-            .find(|(id, _)| *id == self.id)?
-            .1;
-        let content_from = layout.window_frame(self.id, from);
-        let requested = if layout.order.first() == Some(&self.id) {
-            layout.layout.primary_center_axis().map_or(frame, |axis| {
-                centered_resize_request(content_from, self.start, self.point, point, frame, axis)
-            })
-        } else {
-            frame
-        };
-        layout.resize(
-            self.id,
-            from,
-            layout.slot_frame(self.id, requested),
-            self.area,
-            10.,
-        );
-        (layout.frames(self.area, 10.).len() == layout.order.len()).then_some(layout)
     }
     fn observe(&mut self, frame: NSRect, point: NSPoint, pointer_workspace: Option<Workspace>) {
         // Once a move is underway, a native size change on another screen is
@@ -1308,6 +1275,7 @@ pub struct Manager {
     direct: std::collections::VecDeque<direct::Batch>,
     live: live_resize::Live,
     resize_guide: Option<ResizeGuide>,
+    magnet_glow: magnets::Feedback,
     desktops: HashMap<Workspace, Desktop>,
     windows: HashMap<u32, Managed>,
     floating: HashSet<u32>,
@@ -1431,6 +1399,8 @@ impl Manager {
             return;
         }
         self.accent = next;
+        self.magnet_glow.hide();
+        self.magnet_glow = magnets::Feedback::default();
         if self.strips.is_empty() {
             return;
         }
@@ -4216,59 +4186,62 @@ impl Manager {
     ) -> Option<()> {
         // Move and resize overlays have separate owners. In particular, the
         // disabled resize preview must never hide an active move destination.
-        if !self.drag.as_ref().is_some_and(|drag| drag.resized) {
+        let drag = self.drag.as_mut().filter(|d| d.resized)?;
+        let (space, id) = (drag.space, drag.id);
+        let Some(frame) = ws::bounds(id).filter(|_| {
+            pointer_workspace == Some(space)
+                && !self.floating.contains(&id)
+                && spaces::window_space(id) == Some(space.1)
+        }) else {
+            self.magnet_glow.hide();
+            drag.magnet = magnets::Capture::default();
+            self.resize_guide = None;
             return None;
-        }
-        if !final_sample && !preview && !self.live.wanted() {
-            // No overlay means no per-frame layout/AX work during a native
-            // resize. The gesture is still observed by the shared input path.
-            return None;
-        }
-        let drag = self.drag.as_mut()?;
-        let frame = ws::bounds(drag.id)?;
-        if self.floating.contains(&drag.id) || spaces::window_space(drag.id) != Some(drag.space.1) {
-            return None;
-        }
-        if pointer_workspace != Some(drag.space) {
-            return None;
-        }
-        if !final_sample {
-            let (grabbed, key, area) = (drag.id, drag.space, drag.area);
-            // Only a centered primary uses pointer delta as well as native
-            // size; other layouts reuse the solution until bounds change.
-            let input = if drag.baseline.order.first() == Some(&grabbed)
-                && drag.baseline.layout.primary_center_axis().is_some()
-            {
-                point
-            } else {
-                drag.point
-            };
-            let cached = self
-                .resize_guide
-                .take()
-                .filter(|g| g.id == grabbed && g.frame == frame && g.point == input);
-            let guide = match cached {
-                Some(guide) => guide,
-                None => ResizeGuide {
-                    id: grabbed,
+        };
+        let input = if drag.baseline.order.first() == Some(&id)
+            && drag.baseline.layout.primary_center_axis().is_some()
+        {
+            point
+        } else {
+            drag.point
+        };
+        let guide = match self
+            .resize_guide
+            .take()
+            .filter(|g| g.id == id && g.frame == frame && g.point == input)
+        {
+            Some(g) => g,
+            None => {
+                let near_only = !final_sample && !preview && !self.live.wanted();
+                let Some((layout, frames)) =
+                    drag.resize_proposal(frame, point, pointer_workspace, near_only)
+                else {
+                    self.magnet_glow.hide();
+                    return None;
+                };
+                ResizeGuide {
+                    id,
                     frame,
                     point: input,
-                    frames: drag
-                        .resize_proposal(frame, point, pointer_workspace)?
-                        .window_frames(area, 10.),
-                },
-            };
+                    layout,
+                    frames,
+                }
+            }
+        };
+        if !final_sample {
+            let work_area = drag.area;
+            self.magnet_glow
+                .update(drag, &guide.frames, point, self.accent.rgb);
             if preview {
                 self.show_previews(guide.frames.iter().map(|(_, r)| *r));
             }
             if self.live.wanted() {
-                self.live_neighbours(grabbed, key, area, &guide.frames);
+                self.live_neighbours(id, space, work_area, &guide.frames);
             }
             self.resize_guide = Some(guide);
             return preview.then_some(());
         }
-        let layout = drag.resize_proposal(frame, point, pointer_workspace)?;
-        let (space, id) = (drag.space, drag.id);
+        let layout = guide.layout;
         if !self
             .windows
             .get(&id)
@@ -5034,6 +5007,7 @@ impl Manager {
                             baseline: self.desktops.get(&w.space)?.clone(),
                             area: active.iter().find(|(s, _)| *s == w.space)?.1,
                             previews: DropPreviewCache::default(),
+                            magnet: Default::default(),
                             native_captured,
                             float_drop_enabled: capture_float,
                             float_target: None,
@@ -5107,6 +5081,7 @@ impl Manager {
                         baseline: self.desktops.get(&w.space)?.clone(),
                         area,
                         previews: DropPreviewCache::default(),
+                        magnet: Default::default(),
                         native_captured,
                         float_drop_enabled: capture_float,
                         float_target: None,
@@ -7974,6 +7949,7 @@ mod tests {
             baseline: desktop.clone(),
             area,
             previews: Default::default(),
+            magnet: Default::default(),
             native_captured: false,
             float_drop_enabled: false,
             float_target: None,
@@ -10129,7 +10105,7 @@ mod tests {
         );
     }
 
-    fn test_drag() -> Drag {
+    pub(super) fn test_drag() -> Drag {
         let area = rect(0., 30., 1600., 900.);
         let mut baseline = Desktop::default();
         baseline.reconcile(&[1, 2], area, 10.);
@@ -10148,6 +10124,7 @@ mod tests {
             baseline,
             area,
             previews: DropPreviewCache::default(),
+            magnet: Default::default(),
             native_captured: false,
             float_drop_enabled: false,
             float_target: None,
@@ -10541,11 +10518,11 @@ mod tests {
                                         point.y += delta;
                                     }
                                 }
-                                let proposed = drag
-                                    .resize_proposal(frame, point, Some(drag.space))
+                                let (proposed, _) = drag
+                                    .resize_proposal(frame, point, Some(drag.space), false)
                                     .unwrap();
-                                let direct = fresh
-                                    .resize_proposal(frame, point, Some(fresh.space))
+                                let (direct, _) = fresh
+                                    .resize_proposal(frame, point, Some(fresh.space), false)
                                     .unwrap();
                                 let frames = proposed.frames(area, 10.);
                                 assert_eq!(
@@ -10575,7 +10552,7 @@ mod tests {
                                 );
                             }
                             assert!(
-                                drag.resize_proposal(*from, drag.point, Some((99, 99)))
+                                drag.resize_proposal(*from, drag.point, Some((99, 99)), false)
                                     .is_none()
                             );
                         }
@@ -11608,8 +11585,8 @@ mod tests {
         let mut requested = from;
         requested.size.width -= 100.;
         let point = NSPoint::new(drag.point.x - 100., drag.point.y);
-        let proposed = drag
-            .resize_proposal(requested, point, Some(tab.space))
+        let (proposed, _) = drag
+            .resize_proposal(requested, point, Some(tab.space), false)
             .unwrap();
         let actual = proposed
             .window_frames(tab.area, 10.)

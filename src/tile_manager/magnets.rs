@@ -1,0 +1,394 @@
+//! Magnetic stops belong to a single native resize. Only a solved seam lights up.
+use super::*;
+
+const GAP: f64 = 10.;
+const ENTER: f64 = 7.;
+const LEAVE: f64 = 14.;
+const LENGTH: f64 = 64.;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Stop {
+    high: bool,
+    sixth: u8,
+}
+impl Stop {
+    fn center(self, base: f64, span: f64) -> f64 {
+        base + span * f64::from(self.sixth) / 6.
+    }
+    fn seam(self, low: f64, span: f64) -> f64 {
+        if self.high {
+            low + span + GAP / 2.
+        } else {
+            low - GAP / 2.
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct Pull {
+    stop: Stop,
+    move_high: bool,
+    correction: f64,
+}
+fn axis(r: NSRect, i: usize) -> (f64, f64) {
+    if i == 0 {
+        (r.origin.x, r.size.width)
+    } else {
+        (r.origin.y, r.size.height)
+    }
+}
+fn pull(old: (f64, f64), new: (f64, f64), area: (f64, f64), held: Option<Stop>) -> Option<Pull> {
+    let (a, span) = old;
+    let (b, len) = new;
+    let (base, total) = area;
+    if !b.is_finite() || !len.is_finite() || len <= 0. || total <= GAP {
+        return None;
+    }
+    let (dlo, dhi) = (b - a, b + len - a - span);
+    if dlo.abs().max(dhi.abs()) < 0.01 {
+        return None;
+    }
+    let move_high = dhi.abs() > dlo.abs();
+    let delta = if move_high { dhi } else { dlo };
+    // Desktop::resize maps a screen-edge handle onto its opposite interior split.
+    let mirrored = if move_high {
+        (a + span - base - total).abs() < 3.
+    } else {
+        (a - base).abs() < 3.
+    };
+    let high = move_high != mirrored;
+    let edge = if high { a + span } else { a };
+    if (edge - base).abs() < 3. || (edge - base - total).abs() < 3. {
+        return None;
+    }
+    let raw =
+        edge + if mirrored { -delta } else { delta } + if high { GAP / 2. } else { -GAP / 2. };
+    [2, 3, 4].into_iter().find_map(|sixth| {
+        let stop = Stop { high, sixth };
+        let d = stop.center(base, total) - raw;
+        (d.abs() <= if held == Some(stop) { LEAVE } else { ENTER }).then_some(Pull {
+            stop,
+            move_high,
+            correction: if mirrored { -d } else { d },
+        })
+    })
+}
+fn apply(mut r: NSRect, pulls: [Option<Pull>; 2]) -> NSRect {
+    for (i, p) in pulls.into_iter().enumerate() {
+        if let Some(p) = p {
+            let (origin, span) = if i == 0 {
+                (&mut r.origin.x, &mut r.size.width)
+            } else {
+                (&mut r.origin.y, &mut r.size.height)
+            };
+            if p.move_high {
+                *span += p.correction;
+            } else {
+                *origin += p.correction;
+                *span -= p.correction;
+            }
+        }
+    }
+    r
+}
+#[derive(Clone, Default)]
+pub(super) struct Capture {
+    from: Option<NSRect>,
+    held: [Option<Stop>; 2],
+}
+impl Drag {
+    pub(super) fn resize_proposal(
+        &mut self,
+        frame: NSRect,
+        point: NSPoint,
+        workspace: Option<Workspace>,
+        near_only: bool,
+    ) -> Option<(Desktop, TileFrames)> {
+        self.observe(frame, point, workspace);
+        if !self.resized || workspace != Some(self.space) {
+            return None;
+        }
+        let from = match self.magnet.from {
+            Some(r) => r,
+            None => {
+                let r = self
+                    .baseline
+                    .frames(self.area, GAP)
+                    .into_iter()
+                    .find(|&(id, _)| id == self.id)?
+                    .1;
+                self.magnet.from = Some(r);
+                r
+            }
+        };
+        let native = if self.baseline.order.first() == Some(&self.id) {
+            self.baseline
+                .layout
+                .primary_center_axis()
+                .map_or(frame, |axis| {
+                    centered_resize_request(
+                        self.baseline.window_frame(self.id, from),
+                        self.start,
+                        self.point,
+                        point,
+                        frame,
+                        axis,
+                    )
+                })
+        } else {
+            frame
+        };
+        let requested = self.baseline.slot_frame(self.id, native);
+        let mut pulls = std::array::from_fn(|i| {
+            pull(
+                axis(from, i),
+                axis(requested, i),
+                axis(self.area, i),
+                self.magnet.held[i],
+            )
+        });
+        self.magnet.held = [None; 2];
+        if near_only && pulls.iter().all(Option::is_none) {
+            return None;
+        }
+        // If a minimum or explicit grid rejects one axis, do not bend it toward
+        // an unreachable tick. Keep the other axis if it actually aligned.
+        loop {
+            let mut layout = self.baseline.clone();
+            layout.resize(self.id, from, apply(requested, pulls), self.area, GAP);
+            let frames = layout.window_frames(self.area, GAP);
+            if frames.len() != layout.order.len() {
+                return None;
+            }
+            if pulls.iter().all(Option::is_none) {
+                return Some((layout, frames));
+            }
+            let slot = layout.slot_frame(self.id, frames.iter().find(|(id, _)| *id == self.id)?.1);
+            let mut rejected = false;
+            for (i, option) in pulls.iter_mut().enumerate() {
+                if let Some(p) = option {
+                    let (lo, len) = axis(slot, i);
+                    let (base, span) = axis(self.area, i);
+                    if (p.stop.seam(lo, len) - p.stop.center(base, span)).abs() > 0.51 {
+                        *option = None;
+                        rejected = true;
+                    }
+                }
+            }
+            if !rejected {
+                self.magnet.held = pulls.map(|p| p.map(|p| p.stop));
+                return Some((layout, frames));
+            }
+            if near_only && pulls.iter().all(Option::is_none) {
+                return None;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Feedback {
+    panels: [Option<Retained<AnyObject>>; 2],
+    shown: [Option<Stop>; 2],
+}
+impl Feedback {
+    pub(super) fn hide(&mut self) {
+        for (i, mark) in self.shown.iter_mut().enumerate() {
+            if mark.take().is_some()
+                && let Some(panel) = &self.panels[i]
+            {
+                unsafe {
+                    let _: () = msg_send![&**panel,orderOut:ptr::null::<AnyObject>()];
+                }
+            }
+        }
+    }
+    pub(super) fn update(
+        &mut self,
+        drag: &Drag,
+        frames: &[(u32, NSRect)],
+        point: NSPoint,
+        rgb: [f64; 3],
+    ) {
+        let marks = drag.magnet.held;
+        if self.shown == marks {
+            return;
+        }
+        let Some((_, window)) = frames.iter().find(|(id, _)| *id == drag.id) else {
+            self.hide();
+            return;
+        };
+        let slot = drag.baseline.slot_frame(drag.id, *window);
+        let mut tick = false;
+        for (i, (old, current)) in self.shown.into_iter().zip(marks).enumerate() {
+            if old == current {
+                continue;
+            }
+            if let Some(stop) = current {
+                let (base, span) = axis(drag.area, i);
+                let (cross, size) = axis(slot, 1 - i);
+                let pos = if i == 0 { point.y } else { point.x };
+                let len = LENGTH.min(size).max(1.);
+                let along = (pos - len / 2.).clamp(cross, cross + (size - len).max(0.));
+                let line = stop.center(base, span) - 4.;
+                let frame = if i == 0 {
+                    rect(line, along, 8., len)
+                } else {
+                    rect(along, line, len, 8.)
+                };
+                let primary = primary_height();
+                let panel = self.panels[i].get_or_insert_with(|| unsafe {
+                    let panel = new_overlay(frame, primary);
+                    let _: () = msg_send![&panel,setLevel:0isize];
+                    let _: () = msg_send![&panel,setCollectionBehavior:((1usize<<3)|(1<<6))];
+                    let root = alloc_view(
+                        class!(NSView),
+                        rect(0., 0., frame.size.width, frame.size.height),
+                    );
+                    let parent = Retained::as_ptr(&root) as Obj;
+                    let _: () = msg_send![parent,setAccessibilityHidden:true];
+                    let light = rgb.map(|c| c * 0.65 + 0.35);
+                    for (inset, opacity) in [(0., 0.15), (1.5, 0.27), (3., 0.90)] {
+                        let r = rect(
+                            inset,
+                            inset,
+                            frame.size.width - 2. * inset,
+                            frame.size.height - 2. * inset,
+                        );
+                        rounded_plate(parent, r, light, opacity, (8. - 2. * inset) / 2.);
+                    }
+                    let _: () = msg_send![&panel,setContentView:&*root];
+                    panel
+                });
+                unsafe {
+                    let _: () = msg_send![&**panel,setFrame:appkit(frame,primary),display:true];
+                    let _: () = msg_send![&**panel,orderWindow:1isize,relativeTo:isize::try_from(drag.id).unwrap()];
+                }
+                tick = true;
+            } else if let Some(panel) = &self.panels[i] {
+                unsafe {
+                    let _: () = msg_send![&**panel,orderOut:ptr::null::<AnyObject>()];
+                }
+            }
+        }
+        self.shown = marks;
+        if tick {
+            unsafe {
+                // NSHapticFeedbackPatternAlignment / DrawCompleted. AppKit observes
+                // user settings and may suppress the request on unsupported devices.
+                let performer: Obj = msg_send![class!(NSHapticFeedbackManager), defaultPerformer];
+                let _: () =
+                    msg_send![performer,performFeedbackPattern:1isize,performanceTime:2usize];
+            }
+        }
+    }
+    pub(super) fn visible(&self, i: usize) -> bool {
+        self.panels[i]
+            .as_ref()
+            .is_some_and(|p| unsafe { msg_send![&**p, isVisible] })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thirds_and_half_pull_from_either_side_then_let_go() {
+        let area = (-1400., 1200.);
+        for high in [false, true] {
+            for sixth in [2, 3, 4] {
+                let stop = Stop { high, sixth };
+                let seam = stop.center(area.0, area.1);
+                let old = if high {
+                    (area.0, 290.)
+                } else {
+                    (area.0 + 890., 310.)
+                };
+                let shape = |offset| {
+                    if high {
+                        (old.0, seam + offset - GAP / 2. - old.0)
+                    } else {
+                        let lo = seam + offset + GAP / 2.;
+                        (lo, old.0 + old.1 - lo)
+                    }
+                };
+                for sign in [-1., 1.] {
+                    let raw = shape(6. * sign);
+                    let caught = pull(old, raw, area, None).unwrap();
+                    assert_eq!(caught.stop, stop);
+                    let corrected = apply(rect(raw.0, 0., raw.1, 100.), [Some(caught), None]);
+                    assert!(
+                        (stop.seam(corrected.origin.x, corrected.size.width) - seam).abs() < 0.001
+                    );
+                    assert!(pull(old, shape(11. * sign), area, Some(stop)).is_some());
+                    assert!(pull(old, shape(15. * sign), area, Some(stop)).is_none());
+                    assert!(pull(old, shape(11. * sign), area, None).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn outside_handle_reflects_to_inner_divider_and_corner_axes_are_independent() {
+        let a = (-1200., 1200.);
+        // Moving the left edge of the left tile right by 197 shrinks its right
+        // edge by 197. A 3-point correction seats the opposite divider at 1/3.
+        let outer = pull((a.0, 595.), (a.0 + 197., 398.), a, None).unwrap();
+        assert!(outer.stop.high && !outer.move_high);
+        assert_eq!(outer.correction, 3.);
+        let y = pull((30., 445.), (30., 598.), (30., 900.), None).unwrap();
+        assert_eq!(y.stop.sixth, 4);
+        let corner = apply(rect(a.0 + 197., 30., 398., 598.), [Some(outer), Some(y)]);
+        assert_eq!(corner, rect(a.0 + 200., 30., 395., 595.));
+        assert!(pull((30., 900.), (30., 860.), (30., 900.), None).is_none());
+    }
+
+    #[test]
+    fn actual_grid_and_window_minimum_decide_whether_to_signal() {
+        use super::super::tests::test_drag;
+        let area = rect(-900., 40., 1200., 900.);
+        for (grid, minimum, expected) in [
+            (None, 0., true),
+            (Some((5, 8)), 0., false),
+            (Some((12, 8)), 0., true),
+            (None, 510., false),
+        ] {
+            let mut d = test_drag();
+            d.baseline = Desktop::configured(Layout::Spiral, grid);
+            d.baseline.reconcile_at(&[1, 2], area, GAP, None);
+            if minimum > 0. {
+                d.baseline.set_minimum_sizes(&HashMap::from([(
+                    1,
+                    objc2_foundation::NSSize::new(minimum, 90.),
+                )]));
+            }
+            d.area = area;
+            d.start = d
+                .baseline
+                .window_frames(area, GAP)
+                .into_iter()
+                .find(|(id, _)| *id == 1)
+                .unwrap()
+                .1;
+            d.point = NSPoint::new(
+                d.start.origin.x + d.start.size.width,
+                d.start.origin.y + 120.,
+            );
+            let mut raw = d.start;
+            raw.size.width = area.size.width / 3. - GAP / 2. + 4.;
+            let point = NSPoint::new(raw.origin.x + raw.size.width, d.point.y);
+            let (_, frames) = d.resize_proposal(raw, point, Some(d.space), false).unwrap();
+            let frame = frames.into_iter().find(|(id, _)| *id == 1).unwrap().1;
+            assert_eq!(d.magnet.held[0].is_some(), expected, "{grid:?} {minimum}");
+            if expected {
+                assert!(
+                    (frame.origin.x + frame.size.width + GAP / 2.
+                        - (area.origin.x + area.size.width / 3.))
+                        .abs()
+                        < 0.51
+                );
+            }
+            assert!(frame.size.width >= minimum);
+        }
+    }
+}

@@ -37,8 +37,10 @@ static void record(NSString *name, NSString *value) {
 @end
 @implementation FileReceiver
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    record(@"over", [@(self.window.windowNumber) stringValue]);
     return [NSProcessInfo.processInfo.arguments containsObject:@"--reject"] ? NSDragOperationNone : NSDragOperationCopy;
 }
+- (void)draggingExited:(id<NSDraggingInfo>)sender { record(@"over", @"none"); }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     NSArray *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class]
         options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];

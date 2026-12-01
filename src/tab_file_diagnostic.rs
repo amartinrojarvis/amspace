@@ -210,12 +210,13 @@ pub(crate) fn check() -> Result<(), String> {
         "La permanencia no reveló la ventana receptora",
     )?;
     post_mouse(6, dest)?;
-    pump(0.12);
-    if hit(dest) != wanted {
-        return Err(
-            "El destino real no está bajo el cursor; se cancela sin soltar globalmente".into(),
-        );
-    }
+    // The drag image can cover the cursor in WindowServer. Ask the actual
+    // receiving NSView, not the image, before releasing the file.
+    let receiver = wanted.to_string();
+    wait_for(
+        || fs::read_to_string(dir.join("over")).as_deref().ok() == Some(&receiver),
+        "El receptor no recibió draggingEntered:; se cancela sin soltar globalmente",
+    )?;
     post_mouse(2, dest)?;
     release.down = false;
     wait_for(
@@ -225,7 +226,9 @@ pub(crate) fn check() -> Result<(), String> {
     let ended = fs::read_to_string(dir.join("ended")).map_err(|e| e.to_string())?;
     let receipt = fs::read_to_string(dir.join("receipt"));
     if reject {
-        if ended != "0" || receipt.is_ok() {
+        if ended != "0"
+            || !matches!(receipt, Err(ref e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
             return Err("El rechazo del receptor produjo una entrega".into());
         }
     } else if ended != "1" || receipt.as_deref().ok() != Some(&format!("{wanted} 1")) {
