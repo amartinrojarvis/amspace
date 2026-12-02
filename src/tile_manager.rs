@@ -10559,10 +10559,10 @@ mod tests {
                                     }
                                 }
                                 let (proposed, _) = drag
-                                    .resize_proposal(frame, point, Some(drag.space), false)
+                                    .resize_proposal(frame, point, Some(drag.space), false, true)
                                     .unwrap();
                                 let (direct, _) = fresh
-                                    .resize_proposal(frame, point, Some(fresh.space), false)
+                                    .resize_proposal(frame, point, Some(fresh.space), false, true)
                                     .unwrap();
                                 let frames = proposed.frames(area, 10.);
                                 assert_eq!(
@@ -10592,8 +10592,14 @@ mod tests {
                                 );
                             }
                             assert!(
-                                drag.resize_proposal(*from, drag.point, Some((99, 99)), false)
-                                    .is_none()
+                                drag.resize_proposal(
+                                    *from,
+                                    drag.point,
+                                    Some((99, 99)),
+                                    false,
+                                    true
+                                )
+                                .is_none()
                             );
                         }
                     }
@@ -11626,7 +11632,7 @@ mod tests {
         requested.size.width -= 100.;
         let point = NSPoint::new(drag.point.x - 100., drag.point.y);
         let (proposed, _) = drag
-            .resize_proposal(requested, point, Some(tab.space), false)
+            .resize_proposal(requested, point, Some(tab.space), false, true)
             .unwrap();
         let actual = proposed
             .window_frames(tab.area, 10.)
