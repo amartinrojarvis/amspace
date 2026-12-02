@@ -4264,8 +4264,6 @@ impl Manager {
         if !final_sample {
             let work_area = drag.area;
             if !self.magnet_disabled {
-                let mut presented = frame;
-                let mut pending = None;
                 // This writes only the dragged edge; the native frame remains
                 // the authority for visibility and still owns the other edges.
                 let can_move_edge = drag.native_captured
@@ -4287,7 +4285,6 @@ impl Manager {
                     )
                     && next != ax::integral_frame(frame)
                 {
-                    pending = Some(next);
                     let owner = self.windows.get(&id).filter(|w| {
                         w.pid == drag.pid
                             && w.space == space
@@ -4307,7 +4304,6 @@ impl Manager {
                             }
                             drag.magnet.missed_edge_step();
                         }
-                        presented = ws::bounds(id).unwrap_or(frame);
                     } else {
                         drag.magnet.relinquish_edge();
                     }
@@ -4315,7 +4311,7 @@ impl Manager {
                 self.magnet_glow.update(
                     drag,
                     point,
-                    (presented, pending),
+                    frame,
                     self.accent.rgb,
                     self.animated != Some(false),
                 );

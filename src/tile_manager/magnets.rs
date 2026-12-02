@@ -437,7 +437,9 @@ fn glow_frame(i: usize, seam: f64, anchor: f64, slot: NSRect) -> NSRect {
     let len = LENGTH.min(size).max(1.);
     let along = (anchor - len / 2.).clamp(cross, cross + (size - len).max(0.));
     let thickness = WIDTH;
-    let start = seam - thickness / 2.;
+    // AppKit quantizes panel origins. Pick the closest whole-point origin
+    // so fractional thirds don't shift the filament by almost a point.
+    let start = (seam - thickness / 2.).round();
     if i == 0 {
         rect(start, along, thickness, len)
     } else {
@@ -468,7 +470,6 @@ struct Glow {
     stroke: Retained<AnyObject>,
     bands: [Retained<AnyObject>; 4],
     frame: NSRect,
-    anchor: f64,
     peak: f64,
     strength: f32,
     exit_level: Option<f32>,
@@ -522,7 +523,6 @@ impl Glow {
                 stroke,
                 bands,
                 frame: NSRect::ZERO,
-                anchor: 0.,
                 peak: 0.,
                 strength: 1.,
                 exit_level: None,
@@ -530,9 +530,11 @@ impl Glow {
         }
     }
 
-    fn place(&mut self, i: usize, frame: NSRect, strength: f32) {
-        let (along, len) = axis(frame, 1 - i);
-        let peak = ((self.anchor - along) / len).clamp(0.16, 0.84);
+    fn update(&mut self, i: usize, placement: Option<(NSRect, f64)>, strength: f32) {
+        let (frame, peak) = placement.map_or((self.frame, self.peak), |(frame, anchor)| {
+            let (along, len) = axis(frame, 1 - i);
+            (frame, ((anchor - along) / len).clamp(0.16, 0.84))
+        });
         if self.frame == frame && self.peak == peak && self.strength == strength {
             return;
         }
@@ -540,6 +542,7 @@ impl Glow {
             let _: () = msg_send![class!(CATransaction), begin];
             let _: () = msg_send![class!(CATransaction), setDisableActions:true];
             if self.frame.size != frame.size {
+                let (_, len) = axis(frame, 1 - i);
                 let (w, h) = if i == 0 { (WIDTH, len) } else { (len, WIDTH) };
                 let _: () = msg_send![&*self.stroke,setBounds:rect(0., 0., w, h)];
                 let center = NSPoint::new(frame.size.width / 2., frame.size.height / 2.);
@@ -633,13 +636,12 @@ impl Feedback {
         &mut self,
         drag: &Drag,
         point: NSPoint,
-        geometry: (NSRect, Option<NSRect>),
+        native: NSRect,
         rgb: [f64; 3],
         animated: bool,
     ) {
-        // The entire panel stays in the gap outside the actual window, not
-        // the proposed geometry. Its level also stays below the grabbed pane.
-        let (native, pending) = geometry;
+        // A stop owns a fixed guide. Only the edge follows the spring; when it
+        // crosses the guide, the window occludes it rather than moving it.
         let mut tick = false;
         for (i, current) in drag.magnet.held.into_iter().enumerate() {
             let old = self.shown[i];
@@ -653,37 +655,33 @@ impl Feedback {
                 .map(|p| p.stop)
                 .or(old.filter(|_| departure.is_some()))
             {
-                let high = stop.high;
                 let entered = current.is_some()
                     && (old != Some(stop)
                         || self.glows[i]
                             .as_ref()
                             .is_some_and(|g| g.exit_level.is_some()));
-                let cursor = if i == 0 { point.y } else { point.x };
-                let anchor = if entered {
-                    cursor
-                } else {
-                    self.glows[i].as_ref().map_or(cursor, |g| g.anchor)
+                let placement = (old != Some(stop)).then(|| {
+                    let (base, span) = axis(drag.area, i);
+                    let anchor = coordinate(point, 1 - i);
+                    (
+                        glow_frame(i, stop.center(base, span), anchor, native),
+                        anchor,
+                    )
+                });
+                let glow = match (&mut self.glows[i], placement) {
+                    (glow, Some((frame, _))) => {
+                        glow.get_or_insert_with(|| Glow::new(i, frame, rgb))
+                    }
+                    (Some(glow), None) => glow,
+                    (None, None) => continue,
                 };
-                // AX can return before WindowServer publishes. Reserve both
-                // extents for that frame, never draw over an in-flight edge.
-                let observed = edge(native, i, high);
-                let next = pending.map_or(observed, |r| edge(r, i, high));
-                let center = if high {
-                    observed.max(next) + GAP / 2.
-                } else {
-                    observed.min(next) - GAP / 2.
-                };
-                let frame = glow_frame(i, center, anchor, native);
-                let glow = self.glows[i].get_or_insert_with(|| Glow::new(i, frame, rgb));
-                glow.anchor = anchor;
                 let strength = if let Some(pull) = current {
                     glow.exit_level = None;
                     pull.strength as f32
                 } else {
                     *glow.exit_level.get_or_insert(glow.strength) * departure.unwrap_or_default()
                 };
-                glow.place(i, frame, strength);
+                glow.update(i, placement, strength);
                 self.shown[i] = Some(stop);
                 if entered {
                     if old.is_some() {

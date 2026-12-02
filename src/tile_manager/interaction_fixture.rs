@@ -101,6 +101,7 @@ pub(super) fn check(
             let (yielded, yielded_pointer) = target_at(23.);
             let (past, past_pointer) = target_at(31.);
             let (hand, pointer) = target_at(-5.);
+            let guide = (axis, stop);
             let magnets_off = |manager: &Manager| {
                 !manager.animating_magnetic_edge()
                     && (0..2).all(|i| {
@@ -209,7 +210,7 @@ pub(super) fn check(
             }
             if magnetic {
                 let (lo, hi, flash) =
-                    settle_edge(manager, prefs, grab, axis, first_pointer, division, stop)?;
+                    settle_edge(manager, prefs, grab, guide, first_pointer, division, stop)?;
                 if reduced {
                     if manager.magnet_glow.has_elastic(axis) {
                         return Err("Reducir movimiento no suprimió el rebote.".into());
@@ -246,7 +247,7 @@ pub(super) fn check(
                 {
                     return Err("El imán soltó el divisor dentro del umbral de retención.".into());
                 }
-                settle_edge(manager, prefs, grab, axis, held_pointer, division, stop)?;
+                settle_edge(manager, prefs, grab, guide, held_pointer, division, stop)?;
                 deliver_motion(manager, prefs, grab, yielded, yielded_pointer)?;
                 let eased = proposed_split(manager);
                 // WindowServer can round the requested 23 pt input. Require
@@ -262,7 +263,7 @@ pub(super) fn check(
                     manager,
                     prefs,
                     grab,
-                    axis,
+                    guide,
                     yielded_pointer,
                     division,
                     eased.unwrap(),
@@ -274,7 +275,7 @@ pub(super) fn check(
                     manager,
                     prefs,
                     grab,
-                    axis,
+                    guide,
                     past_pointer,
                     division,
                     division(past),
@@ -296,7 +297,7 @@ pub(super) fn check(
                 );
             }
             if magnetic && !switch_off {
-                settle_edge(manager, prefs, grab, axis, pointer, division, stop)?;
+                settle_edge(manager, prefs, grab, guide, pointer, division, stop)?;
             }
             if switch_off {
                 // Release at the very same frame and point: a stale guide
@@ -398,7 +399,7 @@ fn settle_edge(
     manager: &mut Manager,
     prefs: Obj,
     grab: u32,
-    axis: usize,
+    (axis, stop): (usize, f64),
     point: NSPoint,
     division: impl Fn(NSRect) -> f64,
     expected: f64,
@@ -407,6 +408,8 @@ fn settle_edge(
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     let mut flash: f32 = 0.;
+    let mut fixed = None;
+    let mut stacked = false;
     loop {
         let frame = ws::bounds(grab).ok_or("Desapareció la ventana durante el efecto.")?;
         let seam = division(frame);
@@ -418,20 +421,51 @@ fn settle_edge(
                 .presented_flash(axis)
                 .unwrap_or_default(),
         );
-        if !manager.animating_magnetic_edge() && (seam - expected).abs() <= 0.75 {
-            if manager.magnet_glow.visible(axis) {
+        let visible = manager.magnet_glow.visible(axis);
+        if visible {
+            let panel = manager
+                .magnet_glow
+                .panel(axis)
+                .ok_or("Falta el panel del imán")?;
+            let panel_frame: NSRect = unsafe { msg_send![panel, frame] };
+            let guide = appkit(panel_frame, primary_height());
+            let center = if axis == 0 {
+                guide.origin.x + guide.size.width / 2.
+            } else {
+                guide.origin.y + guide.size.height / 2.
+            };
+            if (center - stop).abs() > 0.51 || fixed.is_some_and(|r| r != guide) {
+                return Err(format!(
+                    "El filamento abandonó su posición fija: {guide:?} (centro {center:.2}, muesca {stop:.2})."
+                ));
+            }
+            fixed = Some(guide);
+            if !stacked {
+                let id: isize = unsafe { msg_send![panel, windowNumber] };
+                match ws::window_above(grab, id as u32) {
+                    Some(true) => stacked = true,
+                    Some(false) => return Err("El filamento se dibujó sobre la ventana.".into()),
+                    None => {}
+                }
+            }
+        }
+        let settled = !manager.animating_magnetic_edge() && (seam - expected).abs() <= 0.75;
+        if settled && (!visible || stacked) {
+            return Ok((lo, hi, flash));
+        }
+        if Instant::now() >= deadline {
+            if settled {
                 let panel = manager
                     .magnet_glow
                     .panel(axis)
                     .ok_or("Falta el panel del imán")?;
-                let panel_frame: NSRect = unsafe { msg_send![panel, frame] };
-                if overlap(frame, appkit(panel_frame, primary_height())) > 0. {
-                    return Err("El filamento invadió el contorno físico de la ventana.".into());
-                }
+                let id: isize = unsafe { msg_send![panel, windowNumber] };
+                return Err(format!(
+                    "WindowServer no confirmó el orden del filamento {id}: Space {:?}, ventana {grab} en {:?}.",
+                    spaces::window_space(id as u32),
+                    spaces::window_space(grab)
+                ));
             }
-            return Ok((lo, hi, flash));
-        }
-        if Instant::now() >= deadline {
             return Err(format!(
                 "WindowServer no presentó el borde imantado: presentó {seam:.2}, esperado {expected:.2}; rango {lo:.2}…{hi:.2}."
             ));

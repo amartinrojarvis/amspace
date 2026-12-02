@@ -1,3 +1,7 @@
+## Desarrollo — Guía magnética fija
+
+En Apple Silicon pasaron 19 variantes con dos ventanas AppKit desechables. Durante la entrada, retención, cesión, salida y reentrada se comprobó que el panel permaneciera centrado en la mitad o el tercio (con redondeo AppKit de hasta medio punto), que WindowServer lo ordenara detrás de la ventana y que el borde físico se desplazara de forma independiente. Se verificaron ambos ejes, los dos lados de cada divisor, Reducir movimiento, ajuste en vivo y desactivación durante el gesto. Pasaron 344 pruebas y se compiló el bundle universal. El diagnóstico no inyecta gestos globales ni acredita hardware Intel o consumo energético.
+
 ## Desarrollo — Borde físico y filamento separado
 
 En Apple Silicon, el diagnóstico de interacción pasó 19 variantes con dos ventanas AppKit desechables: mitades y tercios, ambos ejes y bordes, guía y ajuste en vivo por separado, Reducir movimiento e imán desactivado antes o durante el gesto. Midió en WindowServer el desplazamiento del borde físico al entrar y al salir, incluido el rebote en ambas orientaciones; verificó el reparto final por AX y WindowServer y que el panel no solapara el marco al asentarse. Se inspeccionaron las capturas de ambos paneles. Las muestras del gesto se simulan sin ratón global: no se afirma respuesta física de otras aplicaciones ni consumo medido.
