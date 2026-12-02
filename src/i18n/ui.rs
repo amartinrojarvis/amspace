@@ -212,6 +212,10 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Mueve las ventanas vecinas al redimensionar. Si se desactiva, se ajustan al soltar; la guía es independiente." => {
             "Move neighboring windows as you resize. When off, they adjust on release; the guide is independent."
         }
+        "Bordes magnéticos" => "Magnetic edges",
+        "Encaja las divisiones del mosaico en los tercios y la mitad. Desactívalo para redimensionar sin atracción, brillo ni respuesta háptica." => {
+            "Snap tile dividers to thirds and halfway. Turn off to resize without snapping, the highlight, or haptic feedback."
+        }
         "Agrupar como pestañas" => "Group as tabs",
         "Máximo de pestañas (2–20)" => "Maximum tabs (2–20)",
         "Máximo de pestañas" => "Maximum tabs",

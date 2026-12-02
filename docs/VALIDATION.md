@@ -1,3 +1,9 @@
+## 0.10.23/build 131 — Bordes magnéticos configurables
+
+En Apple Silicon, dos ventanas AppKit desechables recorrieron 1/3, 1/2 y 2/3 en divisores verticales y horizontales, desde ambos bordes vecinos. Cada gesto comprobó captura, retención, liberación y reentrada, y su reparto final por AX y WindowServer. Las variantes con el imán apagado conservaron el marco libre, incluso al apagarlo con una muesca capturada y soltar sin mover el puntero. Se comprobó también el rebote real en Core Animation, Reducir movimiento y la independencia de la guía y del ajuste en vivo.
+
+El diagnóstico de Ajustes activó y desactivó el interruptor AppKit en una suite aislada: comenzó encendido sin preferencia previa, guardó ambos estados y no arrancó el reloj del mosaico. Son pruebas en ventanas desechables; no verifican la sensación háptica ni que aplicaciones con límites propios admitan todos los tamaños.
+
 ## Desarrollo — encaje elástico del mosaico
 
 En Apple Silicon, el diagnóstico de redimensionado entró en el tercio a 10 pt, permaneció encajado a 18 pt y se liberó a 27 pt. Pasaron las cuatro combinaciones de guía y ajuste en vivo con el mismo marco final por AX y WindowServer. Se observaron en la capa de presentación la entrada desde el lado de arrastre y un sobrepaso de 1,76 pt antes de quedar centrada. Con Reducir movimiento el brillo siguió visible sin rebote. Soltar o sobrepasar retiró el brillo y la animación. AMSpace no empezó a escribir el marco de la ventana bajo la mano ni añadió un temporizador; la prueba no mide consumo energético ni sensación física del trackpad.

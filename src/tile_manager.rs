@@ -133,6 +133,9 @@ pub fn pref_or(defaults: Obj, key: &str, fallback: isize) -> isize {
         pref(defaults, key)
     }
 }
+
+pub(crate) const MAGNET_PREF: &str = "tile.resize.magnet";
+
 fn layout_key(space: Workspace) -> String {
     format!("tile.layout.{}.{}", space.1, space.0)
 }
@@ -1276,6 +1279,7 @@ pub struct Manager {
     live: live_resize::Live,
     resize_guide: Option<ResizeGuide>,
     magnet_glow: magnets::Feedback,
+    magnet_disabled: bool,
     desktops: HashMap<Workspace, Desktop>,
     windows: HashMap<u32, Managed>,
     floating: HashSet<u32>,
@@ -4177,6 +4181,18 @@ impl Manager {
             .into(),
         );
     }
+    pub(crate) fn set_magnet_enabled(&mut self, enabled: bool) {
+        let disabled = !enabled;
+        if self.magnet_disabled != disabled {
+            self.magnet_disabled = disabled;
+            self.resize_guide = None;
+            self.magnet_glow.hide();
+            if let Some(drag) = &mut self.drag {
+                drag.magnet.clear();
+            }
+        }
+    }
+
     fn resize_drag(
         &mut self,
         final_sample: bool,
@@ -4188,6 +4204,10 @@ impl Manager {
         // disabled resize preview must never hide an active move destination.
         let drag = self.drag.as_mut().filter(|d| d.resized)?;
         let (space, id) = (drag.space, drag.id);
+        let near_only = !final_sample && !preview && !self.live.wanted();
+        if near_only && self.magnet_disabled {
+            return None;
+        }
         let Some(frame) = ws::bounds(id)
             .filter(|_| pointer_workspace == Some(space) && !self.floating.contains(&id))
         else {
@@ -4210,10 +4230,13 @@ impl Manager {
         {
             Some(g) => g,
             None => {
-                let near_only = !final_sample && !preview && !self.live.wanted();
-                let Some((layout, frames)) =
-                    drag.resize_proposal(frame, point, pointer_workspace, near_only)
-                else {
+                let Some((layout, frames)) = drag.resize_proposal(
+                    frame,
+                    point,
+                    pointer_workspace,
+                    near_only,
+                    !self.magnet_disabled,
+                ) else {
                     self.magnet_glow.hide();
                     return None;
                 };
@@ -4235,13 +4258,15 @@ impl Manager {
         }
         if !final_sample {
             let work_area = drag.area;
-            self.magnet_glow.update(
-                drag,
-                &guide.frames,
-                point,
-                self.accent.rgb,
-                self.animated != Some(false),
-            );
+            if !self.magnet_disabled {
+                self.magnet_glow.update(
+                    drag,
+                    &guide.frames,
+                    point,
+                    self.accent.rgb,
+                    self.animated != Some(false),
+                );
+            }
             if preview {
                 self.show_previews(guide.frames.iter().map(|(_, r)| *r));
             }
@@ -4691,6 +4716,7 @@ impl Manager {
             self.end_live_resize();
             self.live
                 .begin(pref_or(defaults, "tile.resize.live", 0) != 0);
+            self.set_magnet_enabled(pref_or(defaults, MAGNET_PREF, 1) != 0);
         }
         self.tick_mode_input(defaults, true, Some((down, point, grab)));
     }

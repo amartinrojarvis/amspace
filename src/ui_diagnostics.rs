@@ -1139,6 +1139,38 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
                     );
                 }
             }
+            let magnet: Obj = msg_send![view, viewWithTag:70isize];
+            let initial: isize = if magnet.is_null() {
+                0
+            } else {
+                msg_send![magnet, state]
+            };
+            if initial != 1 {
+                return Err("Bordes magnéticos no aparece activado por omisión.".into());
+            }
+            for state in [0isize, 1] {
+                let _: () = msg_send![magnet, setState:state];
+                let sent: bool = msg_send![magnet, sendAction:sel!(change:), to:target_ptr];
+                let guide: isize = msg_send![preview, state];
+                let adjust: isize = msg_send![live, state];
+                if !sent
+                    || crate::tile_manager::pref_or(
+                        Retained::as_ptr(&defaults) as Obj,
+                        crate::tile_manager::MAGNET_PREF,
+                        1,
+                    ) != state
+                    || guide != preview_state
+                    || adjust != 0
+                    || APP.with(|c| c.borrow().as_ref().unwrap().tile_clock.armed())
+                {
+                    return Err(
+                        "El imán no se guardó o afectó a otra opción de redimensionado.".into(),
+                    );
+                }
+            }
+            println!(
+                "PASS: Bordes magnéticos activo por omisión; apagado y reactivado en Ajustes AppKit sin arrancar el reloj."
+            );
             let _: () = msg_send![&*panel, orderFrontRegardless];
             pump(0.06);
             let capture = capture_window(&panel, ".cache/float-drop-settings.png");

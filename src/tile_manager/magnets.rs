@@ -117,6 +117,12 @@ pub(super) struct Capture {
     held: [Option<Stop>; 2],
     approach: [f64; 2],
 }
+impl Capture {
+    pub(super) fn clear(&mut self) {
+        self.last_handle = [None; 2];
+        self.held = [None; 2];
+    }
+}
 impl Drag {
     pub(super) fn resize_proposal(
         &mut self,
@@ -124,6 +130,7 @@ impl Drag {
         point: NSPoint,
         workspace: Option<Workspace>,
         near_only: bool,
+        magnetic: bool,
     ) -> Option<(Desktop, TileFrames)> {
         self.observe(frame, point, workspace);
         if !self.resized || workspace != Some(self.space) {
@@ -160,15 +167,19 @@ impl Drag {
             frame
         };
         let requested = self.baseline.slot_frame(self.id, native);
-        let mut pulls = std::array::from_fn(|i| {
-            pull(
-                axis(from, i),
-                axis(requested, i),
-                axis(self.area, i),
-                self.magnet.held[i],
-                &mut self.magnet.last_handle[i],
-            )
-        });
+        let mut pulls = if magnetic {
+            std::array::from_fn(|i| {
+                pull(
+                    axis(from, i),
+                    axis(requested, i),
+                    axis(self.area, i),
+                    self.magnet.held[i],
+                    &mut self.magnet.last_handle[i],
+                )
+            })
+        } else {
+            [None; 2]
+        };
         self.magnet.held = [None; 2];
         if near_only && pulls.iter().all(Option::is_none) {
             return None;
@@ -583,7 +594,9 @@ mod tests {
             let mut raw = d.start;
             raw.size.width = area.size.width / 3. - GAP / 2. + 4.;
             let point = NSPoint::new(raw.origin.x + raw.size.width, d.point.y);
-            let (_, frames) = d.resize_proposal(raw, point, Some(d.space), false).unwrap();
+            let (_, frames) = d
+                .resize_proposal(raw, point, Some(d.space), false, true)
+                .unwrap();
             let frame = frames.into_iter().find(|(id, _)| *id == 1).unwrap().1;
             assert_eq!(d.magnet.held[0].is_some(), expected, "{grid:?} {minimum}");
             if expected {

@@ -1,14 +1,14 @@
-AMSpace 0.10.22 — Bordes magnéticos
+AMSpace 0.10.23 — Bordes magnéticos configurables
 
-Al redimensionar el mosaico, los bordes se alinean suavemente en los tercios y en la mitad. Un brillo discreto señala el encaje y los trackpads compatibles pueden responder al tacto. Sigue arrastrando para sobrepasar cualquier muesca.
+Ajustes → Mosaico → Bordes magnéticos permite desactivar la atracción, el brillo y la respuesta háptica. La opción viene activada y es independiente de la guía y del ajuste en vivo de las vecinas.
 
-Ajustes recupera diez colores predefinidos, incluido el naranja original, además del selector personalizado. También mejora la admisión de ventanas lentas y la recuperación de ventanas minimizadas al deshacer una escena.
+Al redimensionar, las divisiones verticales y horizontales encajan en ambos tercios y en la mitad si la plantilla y las ventanas lo permiten. El brillo es más grande y asienta con un rebote suave que respeta Reducir movimiento. Sigue arrastrando para sobrepasar la muesca.
 
 English
 
-While resizing a tile, shared edges gently snap to thirds and halves. A subtle highlight marks the alignment, with haptic feedback on supported trackpads. Keep dragging to move past any stop.
+Settings → Mosaic → Magnetic edges lets you turn off snapping, its highlight and haptic feedback. This option is on by default and independent of the guide and live resizing of neighboring windows.
 
-Both color controls now include ten presets, including the original orange, alongside the custom picker. Late-arriving windows and undoing scenes with minimized windows are handled more reliably.
+When resizing, vertical and horizontal dividers snap to both thirds and halfway where the layout and windows allow it. The brighter highlight settles with a gentle bounce that respects Reduce Motion. Keep dragging to pass through a stop.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

@@ -20,56 +20,95 @@ pub(super) fn check(
             .into_iter()
             .filter_map(|k| super::area(k.0).map(|r| (k, r)))
             .collect();
-        let mut baseline = Desktop::configured(Layout::Spiral, None);
-        baseline.reconcile_at(&ids[..2], area, 10., None);
-        let frames = baseline.window_frames(area, 10.);
-        let (grab, source) = frames[0];
-        let (other, neighbour) = frames[1];
-        let vertical = (source.origin.x - neighbour.origin.x).abs()
-            > (source.origin.y - neighbour.origin.y).abs();
-        let point = if vertical {
-            NSPoint::new(
-                source.origin.x + source.size.width - 1.,
-                source.origin.y + source.size.height * 0.5,
-            )
-        } else {
-            NSPoint::new(
-                source.origin.x + source.size.width * 0.5,
-                source.origin.y + source.size.height - 1.,
-            )
-        };
-        let target_at = |delta| {
-            let (mut frame, mut cursor) = (source, point);
-            if vertical {
-                frame.size.width -= delta;
-                cursor.x -= delta;
-            } else {
-                frame.size.height -= delta;
-                cursor.y -= delta;
+        // A persisted two-slot split lets one real display exercise both axes.
+        // Start off every notch so even reaching the midpoint is a native resize.
+        let all_dividers = [true, false].into_iter().flat_map(|vertical| {
+            [true, false].into_iter().flat_map(move |first| {
+                (2..=4).map(move |mark| (vertical, first, mark, false, false, true, false))
+            })
+        });
+        let extra = [
+            (true, true, 2, true, false, true, false),
+            (true, true, 2, true, true, true, false),
+            (true, true, 2, false, true, true, false),
+            (false, true, 3, true, true, true, true),
+            (true, false, 4, false, false, false, false),
+            (false, false, 2, true, true, false, false),
+        ];
+        for (vertical, first_side, mark, preview, enabled, magnetic, switch_off) in
+            all_dividers.chain(extra)
+        {
+            let mut baseline = Desktop::configured(Layout::Spiral, None);
+            baseline.reconcile_at(&ids[..2], area, 10., None);
+            let direction = if vertical { 'v' } else { 'h' };
+            if !baseline.restore_distribution(&format!("2 1 2 0 0 {direction}0.42 w0 w1")) {
+                return Err("No se pudo preparar el divisor del fixture.".into());
             }
-            (frame, cursor)
-        };
-        let (start_seam, third) = if vertical {
-            (
-                source.origin.x + source.size.width + 5.,
-                area.origin.x + area.size.width / 3.,
-            )
-        } else {
-            (
-                source.origin.y + source.size.height + 5.,
-                area.origin.y + area.size.height / 3.,
-            )
-        };
-        let axis = usize::from(!vertical);
-        let (first, first_pointer) = target_at(start_seam - third - 10.);
-        let (held, held_pointer) = target_at(start_seam - third - 18.);
-        let (past, past_pointer) = target_at(start_seam - third + 27.);
-        let (hand, pointer) = target_at(start_seam - third + 3.);
-        let mut final_layout = None;
-        for (preview, enabled) in [(true, false), (true, true), (false, false), (false, true)] {
+            let frames = baseline.window_frames(area, 10.);
+            let (grab, source) = frames[usize::from(!first_side)];
+            let (other, neighbour) = frames[usize::from(first_side)];
+            let (base, span, low, size, cross) = if vertical {
+                (
+                    area.origin.x,
+                    area.size.width,
+                    source.origin.x,
+                    source.size.width,
+                    source.origin.y + source.size.height / 2.,
+                )
+            } else {
+                (
+                    area.origin.y,
+                    area.size.height,
+                    source.origin.y,
+                    source.size.height,
+                    source.origin.x + source.size.width / 2.,
+                )
+            };
+            let edge = if first_side { low + size } else { low };
+            let gap = if first_side { 5. } else { -5. };
+            let inset = if first_side { -1. } else { 1. };
+            let locate_point = |at| {
+                if vertical {
+                    NSPoint::new(at + inset, cross)
+                } else {
+                    NSPoint::new(cross, at + inset)
+                }
+            };
+            let point = locate_point(edge);
+            let stop = base + span * f64::from(mark) / 6.;
+            let target_at = |offset| {
+                let at = stop + offset - gap;
+                let delta = at - edge;
+                let mut frame = source;
+                match (vertical, first_side) {
+                    (true, true) => frame.size.width += delta,
+                    (true, false) => {
+                        frame.origin.x += delta;
+                        frame.size.width -= delta;
+                    }
+                    (false, true) => frame.size.height += delta,
+                    (false, false) => {
+                        frame.origin.y += delta;
+                        frame.size.height -= delta;
+                    }
+                }
+                (frame, locate_point(at))
+            };
+            let axis = usize::from(!vertical);
+            let (first, first_pointer) = target_at(10.);
+            let (held, held_pointer) = target_at(18.);
+            let (past, past_pointer) = target_at(-27.);
+            let (hand, pointer) = target_at(-5.);
+            let magnets_off = |manager: &Manager| {
+                (0..2)
+                    .all(|i| !manager.magnet_glow.visible(i) && !manager.magnet_glow.has_elastic(i))
+            };
+            if !magnetic {
+                save(prefs, MAGNET_PREF, 0);
+            }
             save(prefs, "tile.resize.preview", isize::from(preview));
             save(prefs, "tile.resize.live", isize::from(enabled));
-            let reduced = !preview && !enabled;
+            let reduced = !preview && !enabled && first_side;
             manager.set_reduce_motion(reduced);
             manager.cancel_drag();
             manager.desktops.insert(key, baseline.clone());
@@ -128,8 +167,13 @@ pub(super) fn check(
             // Represents the external owner's geometry change; does not pretend
             // to measure a physical gesture or the asynchronous global monitor.
             deliver_motion(manager, prefs, grab, first, first_pointer)?;
-            if !manager.magnet_glow.visible(axis) {
-                return Err("Sin brillo en el tercio alcanzable al primer movimiento.".into());
+            if magnetic != manager.magnet_glow.visible(axis)
+                || manager.magnet_glow.visible(1 - axis)
+                || (!magnetic && !magnets_off(manager))
+            {
+                return Err(format!(
+                    "Brillo inicial incorrecto: divisor {direction}, muesca {mark}/6, lado inicial={first_side}, imán={magnetic}."
+                ));
             }
             let guide_visible = manager
                 .preview
@@ -151,27 +195,38 @@ pub(super) fn check(
             {
                 return Err("La primera muestra movió una ventana sin permiso.".into());
             }
-            if reduced {
-                if manager.magnet_glow.has_elastic(axis) {
-                    return Err("Reducir movimiento no suprimió el rebote.".into());
+            if magnetic {
+                if reduced {
+                    if manager.magnet_glow.has_elastic(axis) {
+                        return Err("Reducir movimiento no suprimió el rebote.".into());
+                    }
+                } else if preview && !enabled {
+                    check_elastic(&manager.magnet_glow, axis)?;
                 }
-            } else if preview && !enabled {
-                check_elastic(&manager.magnet_glow, axis)?;
+                deliver_motion(manager, prefs, grab, held, held_pointer)?;
+                if !manager.magnet_glow.visible(axis) {
+                    return Err("El imán soltó el divisor dentro del umbral de salida.".into());
+                }
+                deliver_motion(manager, prefs, grab, past, past_pointer)?;
+                if !magnets_off(manager) {
+                    return Err("El brillo quedó atrapado al sobrepasar la muesca.".into());
+                }
+                diagnostics::pump(1. / 60.);
             }
-            deliver_motion(manager, prefs, grab, held, held_pointer)?;
-            if !manager.magnet_glow.visible(axis) {
-                return Err("El imán soltó el divisor dentro del umbral de salida.".into());
-            }
-            deliver_motion(manager, prefs, grab, past, past_pointer)?;
-            if manager.magnet_glow.visible(axis) || manager.magnet_glow.has_elastic(axis) {
-                return Err("El brillo quedó atrapado al sobrepasar el tercio.".into());
-            }
-            diagnostics::pump(1. / 60.);
             deliver_motion(manager, prefs, grab, hand, pointer)?;
-            if !manager.magnet_glow.visible(axis) {
+            if magnetic != manager.magnet_glow.visible(axis) {
                 return Err(
-                    "La división no recuperó la muesca al volver desde el otro lado.".into(),
+                    "La división no respetó el ajuste al entrar desde el otro lado.".into(),
                 );
+            }
+            if switch_off {
+                // Release at the very same frame and point: a stale guide
+                // would otherwise commit the previously snapped division.
+                save(prefs, MAGNET_PREF, 0);
+                manager.set_magnet_enabled(false);
+                if !magnets_off(manager) {
+                    return Err("Al desactivar el ajuste quedó un brillo o rebote activo.".into());
+                }
             }
             let deadline = Instant::now() + Duration::from_millis(300);
             let changed = loop {
@@ -199,11 +254,6 @@ pub(super) fn check(
                 manager.mouse_event(prefs, false, pointer, None);
             }
             let actual = manager.desktops[&key].clone();
-            if actual == baseline || final_layout.as_ref().is_some_and(|d| d != &actual) {
-                return Err(
-                    "El reparto final no refleja el mismo gesto en las dos modalidades.".into(),
-                );
-            }
             let deadline = Instant::now() + Duration::from_secs(2);
             while manager.drain_direct() {
                 if Instant::now() >= deadline {
@@ -220,17 +270,20 @@ pub(super) fn check(
                 .find(|(id, _)| *id == grab)
                 .ok_or("Desapareció la ventana agarrada")?
                 .1;
-            let seam = if vertical {
-                target.origin.x + target.size.width
+            let seam = match (vertical, first_side) {
+                (true, true) => target.origin.x + target.size.width,
+                (true, false) => target.origin.x,
+                (false, true) => target.origin.y + target.size.height,
+                (false, false) => target.origin.y,
+            } + gap;
+            let expected = if magnetic && !switch_off {
+                stop
             } else {
-                target.origin.y + target.size.height
-            } + 5.;
-            if (seam - third).abs() > 0.51
-                || manager.magnet_glow.visible(axis)
-                || manager.magnet_glow.has_elastic(axis)
-            {
+                stop - 5.
+            };
+            if (seam - expected).abs() > 0.51 || !magnets_off(manager) {
                 return Err(format!(
-                    "Soltado magnético: división {seam}, tercio {third} o brillo residual."
+                    "Divisor {direction}, muesca {mark}/6, lado inicial={first_side}: soltado {seam}, esperado {expected}, o brillo residual."
                 ));
             }
             loop {
@@ -255,9 +308,8 @@ pub(super) fn check(
                 }
                 diagnostics::pump(0.003);
             }
-            final_layout = Some(actual);
             println!(
-                "PASS: atracción, retención, sobrepaso libre y reentrada; guía={preview}, en vivo={enabled}, reducir movimiento={reduced}, vecina cambió antes del up={changed}, agarrada intacta; tercio final AX y WindowServer tras el up en {:.2} ms, sin brillo residual.",
+                "PASS: divisor {direction}, muesca {mark}/6, lado inicial={first_side}, imán={magnetic}, apagado durante el gesto={switch_off}, guía={preview}, en vivo={enabled}, reducir movimiento={reduced}; reparto final AX y WindowServer tras el up en {:.2} ms, sin brillo residual.",
                 started.elapsed().as_secs_f64() * 1000.
             );
         }

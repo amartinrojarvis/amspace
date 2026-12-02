@@ -564,7 +564,7 @@ const SETTINGS_GENERAL_HEIGHT: f64 = 488.;
 fn settings_tile_height(width: f64) -> f64 {
     let columns = if width >= 560. { 4 } else { 3 };
     let rows = crate::tiling::Layout::ALL.len().div_ceil(columns);
-    1168. + rows.saturating_sub(2) as f64 * 108.
+    1202. + rows.saturating_sub(2) as f64 * 108.
 }
 
 fn settings_window_size(visible: NSSize) -> NSSize {
@@ -2882,9 +2882,9 @@ impl App {
                 target,
                 57,
             );
-            let tabs_top = gestures_top - 272.;
+            let tabs_top = gestures_top - 306.;
             for (top, height, title) in [
-                (gestures_top, 258., "Colocación y gestos"),
+                (gestures_top, 292., "Colocación y gestos"),
                 (tabs_top, 156., "Pestañas del mosaico"),
             ] {
                 card(root, rect(0., top - height, width, height));
@@ -2910,7 +2910,8 @@ impl App {
             let animation_row = simple_row - 34.;
             let preview_row = animation_row - 34.;
             let live_row = preview_row - 34.;
-            let float_drop_row = live_row - 34.;
+            let magnet_row = live_row - 34.;
+            let float_drop_row = magnet_row - 34.;
             let groups_row = tabs_top - 72.;
             let max_row = groups_row - 34.;
             let alignment_row = max_row - 34.;
@@ -3019,6 +3020,31 @@ impl App {
                 let _: () = msg_send![view, setToolTip:&*help];
             }
             let _: () = msg_send![live_switch, setAccessibilityHelp:&*help];
+            let magnet_title = crate::i18n::tr("Bordes magnéticos");
+            let magnet_label = label(
+                root,
+                rect(18., magnet_row, width - 90., 22.),
+                magnet_title,
+                13.,
+                0.,
+                false,
+            );
+            let magnet_switch = toggle(
+                root,
+                width - 58.,
+                magnet_row,
+                magnet_title,
+                target,
+                70,
+                crate::tile_manager::pref_or(defaults, crate::tile_manager::MAGNET_PREF, 1) != 0,
+            );
+            let help = NSString::from_str(crate::i18n::tr(
+                "Encaja las divisiones del mosaico en los tercios y la mitad. Desactívalo para redimensionar sin atracción, brillo ni respuesta háptica.",
+            ));
+            for view in [magnet_label, magnet_switch] {
+                let _: () = msg_send![view, setToolTip:&*help];
+            }
+            let _: () = msg_send![magnet_switch, setAccessibilityHelp:&*help];
             label(
                 root,
                 rect(18., groups_row, width - 90., 22.),
@@ -4517,6 +4543,11 @@ impl App {
                     65 => Some(crate::tile_manager::pref_or(defaults, "tile.groups", 1)),
                     68 => Some(crate::tile_manager::pref_or(defaults, "tile.shake", 1)),
                     69 => Some(crate::tile_manager::pref(defaults, "tile.resize.live")),
+                    70 => Some(crate::tile_manager::pref_or(
+                        defaults,
+                        crate::tile_manager::MAGNET_PREF,
+                        1,
+                    )),
                     _ => None,
                 };
                 if let Some(state) = state {
@@ -4845,6 +4876,15 @@ impl App {
                         },
                         selected,
                     );
+                }
+                70 => {
+                    let state: isize = msg_send![sender, state];
+                    crate::tile_manager::save(
+                        Retained::as_ptr(&self.defaults) as Obj,
+                        crate::tile_manager::MAGNET_PREF,
+                        state,
+                    );
+                    self.tile_manager.set_magnet_enabled(state != 0);
                 }
                 55 | 56 => {
                     let selected: isize = msg_send![sender, indexOfSelectedItem];
