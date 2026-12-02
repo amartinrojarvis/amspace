@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.24</title><pubDate>Wed, 02 Dec 2026 16:44:00 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.24 — Un imán más preciso
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.25</title><pubDate>Wed, 02 Dec 2026 17:17:13 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.25 — Bordes magnéticos sin perder el contorno
 
-Las divisiones del mosaico capturan la mitad y ambos tercios desde más lejos, en vertical y horizontal. Si sigues arrastrando, el imán cede de forma progresiva sin forzar la ventana bajo el cursor.
+El borde real de la ventana acompaña al brillo: rebota suavemente hacia la guía magnética al entrar y hacia fuera al superar el umbral. Funciona en mitades y tercios, en ambos ejes.
 
-El borde iluminado es un filamento fino con un halo del color elegido, extremos degradados y un destello breve al encajar. Reducir movimiento lo deja fijo y sin destello. Se puede desactivar desde Ajustes → Mosaico → Bordes magnéticos.
+El brillo se dibuja fuera de la ventana, sin tapar ni desdibujar el contorno. Reducir movimiento desactiva el rebote. El magnetismo sigue siendo configurable en Ajustes → Mosaico → Bordes magnéticos.
 
 English
 
-Tile dividers snap to halfway and both thirds from farther away, in either direction. Keep dragging to break free smoothly without fighting macOS for control of the window under the pointer.
+The actual window edge follows the highlight: it springs gently toward the guide on capture and outward when you pull past it. This works at halfway and both thirds, on either axis.
 
-The highlight is now a fine filament with an accent-colored halo, fading tips and a brief flash on capture. Reduce Motion keeps it still and removes the flash. Turn it off under Settings → Mosaic → Magnetic edges.
+The highlight stays outside the window and leaves its outline crisp. Reduce Motion disables the bounce. Snapping is still configurable under Settings → Mosaic → Magnetic edges.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.24/AMSpace-universal.zip" length="3898668" type="application/octet-stream" sparkle:version="132" sparkle:shortVersionString="0.10.24" sparkle:edSignature="7am7byjG6pr9I1UJWLqSWxKcQ+3/cDAbXk3fj9vV2HkIDs6aNVEjZO7f34rKPknDA5D0KknLKu3aw1JTAUIADw=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: Ph1jUo2DqNMsxmzezaAvbNfj6ftJjfkMDNcyqnQdtF0exIlwEcZYTRqXbplxMUYm0a7qrDa5xkDmBL1dE9OmDQ==
-length: 2256
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.25/AMSpace-universal.zip" length="3904055" type="application/octet-stream" sparkle:version="133" sparkle:shortVersionString="0.10.25" sparkle:edSignature="LeLzYtA1ar2UzHjzVoiCkqhejpYM327vu/+F4EkDReabUB5zId5VoOMLX52oVHnVzcXDBe6IPEHyTJJt9RRYBA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: dj8zsiUQO6uqzAzmKzW6erntEBNqcrpsv2Kwz2Gk6+Uq51os7iWHm8INmfOrIl0v1uTnak5KkGK2hAltXVKpCg==
+length: 2179
 -->
