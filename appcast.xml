@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.25</title><pubDate>Wed, 02 Dec 2026 17:17:13 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.25 — Bordes magnéticos sin perder el contorno
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.26</title><pubDate>Wed, 02 Dec 2026 17:35:51 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.26 — Guía magnética fija
 
-El borde real de la ventana acompaña al brillo: rebota suavemente hacia la guía magnética al entrar y hacia fuera al superar el umbral. Funciona en mitades y tercios, en ambos ejes.
+El brillo marca una posición fija: un tercio, la mitad o dos tercios, en vertical y horizontal. Solo se mueve el borde real de la ventana: al acercarse, el imán lo atrae hacia la guía; si sigues tirando, vuelve suavemente hacia el puntero.
 
-El brillo se dibuja fuera de la ventana, sin tapar ni desdibujar el contorno. Reducir movimiento desactiva el rebote. El magnetismo sigue siendo configurable en Ajustes → Mosaico → Bordes magnéticos.
+La guía queda detrás de la ventana para no tapar el contorno. Reducir movimiento desactiva el rebote. Puedes desactivar el imán en Ajustes → Mosaico → Bordes magnéticos.
 
 English
 
-The actual window edge follows the highlight: it springs gently toward the guide on capture and outward when you pull past it. This works at halfway and both thirds, on either axis.
+The highlight marks a fixed position: one third, halfway or two thirds, on either axis. Only the real window edge moves: it is pulled toward the guide as it approaches and eases back toward the pointer when you pull away.
 
-The highlight stays outside the window and leaves its outline crisp. Reduce Motion disables the bounce. Snapping is still configurable under Settings → Mosaic → Magnetic edges.
+The guide sits behind the window and leaves its outline crisp. Reduce Motion disables the bounce. Turn snapping off under Settings → Mosaic → Magnetic edges.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.25/AMSpace-universal.zip" length="3904055" type="application/octet-stream" sparkle:version="133" sparkle:shortVersionString="0.10.25" sparkle:edSignature="LeLzYtA1ar2UzHjzVoiCkqhejpYM327vu/+F4EkDReabUB5zId5VoOMLX52oVHnVzcXDBe6IPEHyTJJt9RRYBA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: dj8zsiUQO6uqzAzmKzW6erntEBNqcrpsv2Kwz2Gk6+Uq51os7iWHm8INmfOrIl0v1uTnak5KkGK2hAltXVKpCg==
-length: 2179
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.26/AMSpace-universal.zip" length="3905308" type="application/octet-stream" sparkle:version="134" sparkle:shortVersionString="0.10.26" sparkle:edSignature="F5d4uwJn5Rf2NNtFjOEe5jryI6z6D/DnoT8hJ4KzZWme1E+uS/BSriWfNt1uq3mzMsWlg3/PcBJMsc2Q0rplAg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: CWaCpOCOG0J2t645AoXiZD6oSNlMPUIoP+SEoCv51zUEBzqh017q3IS8RgeD578oOcs312wEuHneRrBZg1zDBA==
+length: 2211
 -->
