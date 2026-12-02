@@ -1,3 +1,7 @@
+## Desarrollo — encaje elástico del mosaico
+
+En Apple Silicon, el diagnóstico de redimensionado entró en el tercio a 10 pt, permaneció encajado a 18 pt y se liberó a 27 pt. Pasaron las cuatro combinaciones de guía y ajuste en vivo con el mismo marco final por AX y WindowServer. Se observaron en la capa de presentación la entrada desde el lado de arrastre y un sobrepaso de 1,76 pt antes de quedar centrada. Con Reducir movimiento el brillo siguió visible sin rebote. Soltar o sobrepasar retiró el brillo y la animación. AMSpace no empezó a escribir el marco de la ventana bajo la mano ni añadió un temporizador; la prueba no mide consumo energético ni sensación física del trackpad.
+
 ## 0.10.22/build 130 — Muescas magnéticas
 
 En Apple Silicon se redimensionaron dos ventanas AppKit desechables con las cuatro combinaciones de guía y ajuste en vivo. En cada caso se vio el brillo en el tercio, desapareció al sobrepasarlo y volvió al acercarse desde el otro lado. El compositor y AX confirmaron el tercio final. El gestor no movió la ventana agarrada durante el gesto y solo recolocó la vecina antes de soltar cuando se autorizó el ajuste en vivo. No quedó un panel visible al terminar.

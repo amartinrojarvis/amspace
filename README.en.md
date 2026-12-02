@@ -250,7 +250,7 @@ This is a native adaptation of the interaction of [Omarchy/Hyprland](https://git
 
 Drag an edge or corner of a tiled window: macOS controls the window during the gesture and AMSpace computes the divisions from its initial geometry. If you enable **Preview when resizing**, it shows the proposed split; on release it confirms the proportion and places the neighbors. The outer limits stay fixed and each application's minimums are respected, besides the minimum of 120 × 90 points per sheet. Selecting a template, even the current one, rebuilds its initial split. Closing a window keeps the adjusted proportions of the other divisions; its sister takes the freed slot.
 
-Near **one third, halfway or two thirds**, the divider gently snaps if that split fits. A faint edge highlight marks the alignment; a supported trackpad may give a haptic tick. Keep dragging in either direction to move past a stop. No modifier key is needed.
+Near **one third, halfway or two thirds**, the magnet holds the divider in alignment if that split fits. A brighter edge highlight settles with a gentle bounce. Keep dragging past the stop to break free; no modifier key is needed. A supported trackpad may give a haptic tick. **Reduce Motion** keeps the highlight still.
 
 **Adjust neighboring windows while dragging** is separate from the guide and off by default. macOS keeps control of the window you grabbed. With this option off, neighboring windows wait for release; when on, the tiler can adjust visible neighbors during the gesture. Slow applications may take longer to accept geometry: a requested frame is not a confirmed frame.
 

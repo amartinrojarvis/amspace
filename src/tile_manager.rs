@@ -4235,8 +4235,13 @@ impl Manager {
         }
         if !final_sample {
             let work_area = drag.area;
-            self.magnet_glow
-                .update(drag, &guide.frames, point, self.accent.rgb);
+            self.magnet_glow.update(
+                drag,
+                &guide.frames,
+                point,
+                self.accent.rgb,
+                self.animated != Some(false),
+            );
             if preview {
                 self.show_previews(guide.frames.iter().map(|(_, r)| *r));
             }
@@ -4715,7 +4720,11 @@ impl Manager {
             return;
         }
         // Read once per tick: absent keeps the eased batch, 0 commits directly.
-        self.animated = Some(!self.events.reduced && pref_or(defaults, "tile.animate", 1) != 0);
+        let animated = !self.events.reduced && pref_or(defaults, "tile.animate", 1) != 0;
+        if !animated && self.animated != Some(false) {
+            self.magnet_glow.stop_elastic();
+        }
+        self.animated = Some(animated);
         let resuming_space = self.space_quiet_until.is_some();
         if self.waiting_for_space(Instant::now()) {
             return;

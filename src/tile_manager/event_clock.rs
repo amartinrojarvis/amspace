@@ -170,6 +170,7 @@ impl Manager {
         self.events.reduced = reduced;
         if reduced {
             self.animated = Some(false);
+            self.magnet_glow.stop_elastic();
         }
     }
     pub(crate) fn missing_authority(&self) -> bool {

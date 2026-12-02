@@ -263,7 +263,7 @@ Esta es una adaptación nativa de la interacción de [Omarchy/Hyprland](https://
 
 Arrastra un borde o esquina de una ventana tiled: macOS controla la ventana durante el gesto y AMSpace calcula las divisiones desde su geometría inicial. Si activas **Previsualizar al redimensionar**, muestra el reparto propuesto; al soltar confirma la proporción y coloca las vecinas. Los límites exteriores permanecen fijos y se respetan los mínimos de cada aplicación, además del mínimo de 120 × 90 puntos por hoja. Seleccionar una plantilla, incluso la actual, reconstruye su reparto inicial. Cerrar una ventana conserva las proporciones ajustadas de las demás divisiones; su hermana ocupa el hueco liberado.
 
-Al acercar la división a **un tercio, la mitad o dos tercios**, encaja suavemente si ese reparto cabe. Un brillo tenue marca el borde y un trackpad compatible puede dar un toque de alineación. Para salir del imán, sigue arrastrando en cualquier dirección; no hace falta pulsar una tecla.
+Al acercar la división a **un tercio, la mitad o dos tercios**, el imán la mantiene alineada si ese reparto cabe. Un brillo más visible marca el borde y se asienta con un rebote suave. Puedes sobrepasarlo siguiendo el arrastre, sin pulsar ninguna tecla. Un trackpad compatible puede dar un toque de alineación; **Reducir movimiento** mantiene el brillo fijo.
 
 **Ajustar vecinas durante el arrastre** es independiente de la guía y está apagado de fábrica. La ventana agarrada sigue bajo control de macOS. Con la opción apagada, las vecinas esperan a que sueltes; con ella activa, el mosaico puede ajustar las vecinas visibles durante el gesto. Una aplicación lenta puede tardar en aceptar la geometría: la confirmación no se deduce del último marco solicitado.
 

@@ -61,13 +61,16 @@ pub(super) fn check(
             )
         };
         let axis = usize::from(!vertical);
-        let (first, first_pointer) = target_at(start_seam - third - 4.);
+        let (first, first_pointer) = target_at(start_seam - third - 10.);
+        let (held, held_pointer) = target_at(start_seam - third - 18.);
         let (past, past_pointer) = target_at(start_seam - third + 27.);
         let (hand, pointer) = target_at(start_seam - third + 3.);
         let mut final_layout = None;
         for (preview, enabled) in [(true, false), (true, true), (false, false), (false, true)] {
             save(prefs, "tile.resize.preview", isize::from(preview));
             save(prefs, "tile.resize.live", isize::from(enabled));
+            let reduced = !preview && !enabled;
+            manager.set_reduce_motion(reduced);
             manager.cancel_drag();
             manager.desktops.insert(key, baseline.clone());
             manager.events.authority_missing = false;
@@ -148,11 +151,19 @@ pub(super) fn check(
             {
                 return Err("La primera muestra movió una ventana sin permiso.".into());
             }
-            // A second distinct pointer/geometry sample, not a synthetic timer
-            // that keeps resizing after the user's hand has stopped.
-            diagnostics::pump(1. / 60.);
+            if reduced {
+                if manager.magnet_glow.has_elastic(axis) {
+                    return Err("Reducir movimiento no suprimió el rebote.".into());
+                }
+            } else if preview && !enabled {
+                check_elastic(&manager.magnet_glow, axis)?;
+            }
+            deliver_motion(manager, prefs, grab, held, held_pointer)?;
+            if !manager.magnet_glow.visible(axis) {
+                return Err("El imán soltó el divisor dentro del umbral de salida.".into());
+            }
             deliver_motion(manager, prefs, grab, past, past_pointer)?;
-            if manager.magnet_glow.visible(axis) {
+            if manager.magnet_glow.visible(axis) || manager.magnet_glow.has_elastic(axis) {
                 return Err("El brillo quedó atrapado al sobrepasar el tercio.".into());
             }
             diagnostics::pump(1. / 60.);
@@ -214,7 +225,10 @@ pub(super) fn check(
             } else {
                 target.origin.y + target.size.height
             } + 5.;
-            if (seam - third).abs() > 0.51 || manager.magnet_glow.visible(axis) {
+            if (seam - third).abs() > 0.51
+                || manager.magnet_glow.visible(axis)
+                || manager.magnet_glow.has_elastic(axis)
+            {
                 return Err(format!(
                     "Soltado magnético: división {seam}, tercio {third} o brillo residual."
                 ));
@@ -243,7 +257,7 @@ pub(super) fn check(
             }
             final_layout = Some(actual);
             println!(
-                "PASS: brillo en el tercio, sobrepaso libre y reentrada; guía={preview}, en vivo={enabled}, vecina cambió antes del up={changed}, agarrada intacta; tercio final AX y WindowServer tras el up en {:.2} ms, sin brillo residual.",
+                "PASS: atracción, retención, sobrepaso libre y reentrada; guía={preview}, en vivo={enabled}, reducir movimiento={reduced}, vecina cambió antes del up={changed}, agarrada intacta; tercio final AX y WindowServer tras el up en {:.2} ms, sin brillo residual.",
                 started.elapsed().as_secs_f64() * 1000.
             );
         }
@@ -253,6 +267,30 @@ pub(super) fn check(
         let _: () = msg_send![&defaults,removePersistentDomainForName:&*suite];
     }
     result
+}
+
+fn check_elastic(glow: &magnets::Feedback, axis: usize) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_millis(450);
+    let mut approach = 0f64;
+    let mut overshoot = 0f64;
+    loop {
+        if let Some(offset) = glow.presented_offset(axis) {
+            approach = approach.max(offset);
+            overshoot = overshoot.min(offset);
+            if approach > 2. && overshoot < -0.5 && offset.abs() < 0.1 && !glow.has_elastic(axis) {
+                println!(
+                    "PASS: Core Animation presentó atracción ({approach:.2} pt), rebote ({overshoot:.2} pt) y reposo con el brillo visible."
+                );
+                return Ok(());
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "El brillo no mostró entrada, sobrepaso y reposo: {approach:.2}, {overshoot:.2}."
+            ));
+        }
+        diagnostics::pump(0.005);
+    }
 }
 
 fn deliver_motion(

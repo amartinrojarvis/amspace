@@ -1,10 +1,13 @@
 //! Magnetic stops belong to a single native resize. Only a solved seam lights up.
 use super::*;
+use objc2_foundation::ns_string;
 
 const GAP: f64 = 10.;
-const ENTER: f64 = 7.;
-const LEAVE: f64 = 14.;
-const LENGTH: f64 = 64.;
+const ENTER: f64 = 12.;
+const LEAVE: f64 = 22.;
+const LENGTH: f64 = 128.;
+const WIDTH: f64 = 14.;
+const TRAVEL: f64 = 8.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Stop {
@@ -28,6 +31,7 @@ struct Pull {
     stop: Stop,
     move_high: bool,
     correction: f64,
+    offset: f64,
 }
 fn axis(r: NSRect, i: usize) -> (f64, f64) {
     if i == 0 {
@@ -73,14 +77,19 @@ fn pull(
     }
     let raw =
         edge + if mirrored { -delta } else { delta } + if high { GAP / 2. } else { -GAP / 2. };
-    [2, 3, 4].into_iter().find_map(|sixth| {
-        let stop = Stop { high, sixth };
-        let d = stop.center(base, total) - raw;
-        (d.abs() <= if held == Some(stop) { LEAVE } else { ENTER }).then_some(Pull {
-            stop,
-            move_high,
-            correction: if mirrored { -d } else { d },
-        })
+    let stop = held
+        .filter(|s| s.high == high && (s.center(base, total) - raw).abs() <= LEAVE)
+        .or_else(|| {
+            let sixth = ((raw - base) / total * 6.).round().clamp(2., 4.) as u8;
+            let stop = Stop { high, sixth };
+            ((stop.center(base, total) - raw).abs() <= ENTER).then_some(stop)
+        })?;
+    let offset = raw - stop.center(base, total);
+    Some(Pull {
+        stop,
+        move_high,
+        correction: if mirrored { offset } else { -offset },
+        offset,
     })
 }
 fn apply(mut r: NSRect, pulls: [Option<Pull>; 2]) -> NSRect {
@@ -106,6 +115,7 @@ pub(super) struct Capture {
     from: Option<NSRect>,
     last_handle: [Option<bool>; 2],
     held: [Option<Stop>; 2],
+    approach: [f64; 2],
 }
 impl Drag {
     pub(super) fn resize_proposal(
@@ -189,6 +199,7 @@ impl Drag {
             }
             if !rejected {
                 self.magnet.held = pulls.map(|p| p.map(|p| p.stop));
+                self.magnet.approach = pulls.map(|p| p.map_or(0., |p| p.offset));
                 return Some((layout, frames));
             }
             if near_only && pulls.iter().all(Option::is_none) {
@@ -198,32 +209,185 @@ impl Drag {
     }
 }
 
+fn glow_frame(i: usize, seam: f64, anchor: f64, slot: NSRect) -> NSRect {
+    let (cross, size) = axis(slot, 1 - i);
+    let len = LENGTH.min(size).max(1.);
+    let along = (anchor - len / 2.).clamp(cross, cross + (size - len).max(0.));
+    // Transparent room for the spring on both sides; no pixels outside the
+    // span of the tile along the seam.
+    let thickness = WIDTH + 2. * TRAVEL;
+    let start = seam - thickness / 2.;
+    if i == 0 {
+        rect(start, along, thickness, len)
+    } else {
+        rect(along, start, len, thickness)
+    }
+}
+
+fn elastic_offsets(i: usize, from: f64) -> [f64; 4] {
+    // WindowServer is y-down; a layer's translation in AppKit is y-up.
+    let from = (if i == 0 { from } else { -from }).clamp(-TRAVEL, TRAVEL);
+    [from, -0.22 * from, 0.045 * from, 0.]
+}
+
+fn elastic_axis(i: usize) -> &'static NSString {
+    if i == 0 {
+        ns_string!("transform.translation.x")
+    } else {
+        ns_string!("transform.translation.y")
+    }
+}
+
+struct Glow {
+    panel: Retained<AnyObject>,
+    stroke: Retained<AnyObject>,
+    plates: [Retained<AnyObject>; 3],
+    frame: NSRect,
+    anchor: f64,
+}
+
+const HALOS: [(f64, f64); 3] = [(0., 0.23), (2.5, 0.44), (5.25, 0.98)];
+const ELASTIC_SECONDS: f64 = 0.19;
+
+impl Glow {
+    fn new(frame: NSRect, rgb: [f64; 3]) -> Self {
+        unsafe {
+            let panel = new_overlay(frame, primary_height());
+            let _: () = msg_send![&panel,setLevel:0isize];
+            let _: () = msg_send![&panel,setCollectionBehavior:((1usize<<3)|(1<<6))];
+            let root = alloc_view(
+                class!(NSView),
+                rect(0., 0., frame.size.width, frame.size.height),
+            );
+            let _: () = msg_send![&root,setAccessibilityHidden:true];
+            let _: () = msg_send![&root,setWantsLayer:true];
+            let layer: Obj = msg_send![&root, layer];
+            let stroke: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let _: () = msg_send![layer,addSublayer:&*stroke];
+            let plates = std::array::from_fn(|i| {
+                let plate: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+                let light = if i == 2 { 0.55 } else { 0.30 };
+                let [r, g, b] = rgb.map(|c| c * (1. - light) + light);
+                let cg: *const crate::native::CgColor =
+                    msg_send![color(r, g, b, HALOS[i].1), CGColor];
+                let _: () = msg_send![&plate,setBackgroundColor:cg];
+                let _: () = msg_send![&*stroke,addSublayer:&*plate];
+                plate
+            });
+            let _: () = msg_send![&panel,setContentView:&*root];
+            Self {
+                panel,
+                stroke,
+                plates,
+                frame: NSRect::ZERO,
+                anchor: 0.,
+            }
+        }
+    }
+
+    fn place(&mut self, i: usize, frame: NSRect) {
+        if self.frame == frame {
+            return;
+        }
+        unsafe {
+            let _: () = msg_send![class!(CATransaction), begin];
+            let _: () = msg_send![class!(CATransaction), setDisableActions:true];
+            if self.frame.size != frame.size {
+                let (_, len) = axis(frame, 1 - i);
+                let (w, h) = if i == 0 { (WIDTH, len) } else { (len, WIDTH) };
+                let _: () = msg_send![&*self.stroke,setBounds:rect(0., 0., w, h)];
+                let center = NSPoint::new(frame.size.width / 2., frame.size.height / 2.);
+                let _: () = msg_send![&*self.stroke,setPosition:center];
+                for (plate, (inset, _)) in self.plates.iter().zip(HALOS) {
+                    let inset = inset.min((len - 1.) / 2.);
+                    let (w, h) = (w - 2. * inset, h - 2. * inset);
+                    let _: () = msg_send![&**plate,setFrame:rect(inset, inset, w, h)];
+                    let _: () = msg_send![&**plate,setCornerRadius:w.min(h) / 2.];
+                }
+            }
+            let _: () =
+                msg_send![&*self.panel,setFrame:appkit(frame,primary_height()),display:false];
+            let _: () = msg_send![class!(CATransaction), commit];
+        }
+        self.frame = frame;
+    }
+
+    fn spring(&self, i: usize, from: f64) {
+        if from.abs() < 0.5 {
+            return;
+        }
+        unsafe {
+            let animation: Retained<AnyObject> =
+                msg_send![class!(CAKeyframeAnimation), animationWithKeyPath:elastic_axis(i)];
+            let values = elastic_offsets(i, from)
+                .map(|p| -> Obj { msg_send![class!(NSNumber), numberWithDouble:p] });
+            let times = [0., 0.46, 0.72, 1.]
+                .map(|t: f64| -> Obj { msg_send![class!(NSNumber), numberWithDouble:t] });
+            let ease_out: Obj =
+                msg_send![class!(CAMediaTimingFunction), functionWithName:ns_string!("easeOut")];
+            let ease: Obj = msg_send![class!(CAMediaTimingFunction), functionWithName:ns_string!("easeInEaseOut")];
+            let functions = [ease_out, ease, ease];
+            let array = |a: &[Obj]| -> Obj {
+                msg_send![class!(NSArray),arrayWithObjects:a.as_ptr() as *const *const AnyObject,count:a.len()]
+            };
+            let _: () = msg_send![&animation,setValues:array(&values)];
+            let _: () = msg_send![&animation,setKeyTimes:array(&times)];
+            let _: () = msg_send![&animation,setTimingFunctions:array(&functions)];
+            let _: () = msg_send![&animation,setDuration:ELASTIC_SECONDS];
+            let _: () = msg_send![&*self.stroke,addAnimation:&*animation,forKey:ns_string!("amspace.magnetic.capture")];
+        }
+    }
+
+    fn stop_elastic(&self) {
+        unsafe {
+            let _: () = msg_send![&*self.stroke,removeAnimationForKey:ns_string!("amspace.magnetic.capture")];
+        }
+    }
+
+    fn hide(&self) {
+        self.stop_elastic();
+        unsafe {
+            let _: () = msg_send![&*self.panel,orderOut:ptr::null::<AnyObject>()];
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Feedback {
-    panels: [Option<Retained<AnyObject>>; 2],
+    glows: [Option<Glow>; 2],
     shown: [Option<Stop>; 2],
 }
 impl Feedback {
     pub(super) fn hide(&mut self) {
         for (i, mark) in self.shown.iter_mut().enumerate() {
             if mark.take().is_some()
-                && let Some(panel) = &self.panels[i]
+                && let Some(glow) = &self.glows[i]
             {
-                unsafe {
-                    let _: () = msg_send![&**panel,orderOut:ptr::null::<AnyObject>()];
-                }
+                glow.hide();
             }
         }
     }
+    pub(super) fn stop_elastic(&self) {
+        for (i, glow) in self.glows.iter().enumerate() {
+            if self.shown[i].is_some()
+                && let Some(glow) = glow
+            {
+                glow.stop_elastic();
+            }
+        }
+    }
+
     pub(super) fn update(
         &mut self,
         drag: &Drag,
         frames: &[(u32, NSRect)],
         point: NSPoint,
         rgb: [f64; 3],
+        animated: bool,
     ) {
         let marks = drag.magnet.held;
-        if self.shown == marks {
+        if marks == [None; 2] {
+            self.hide();
             return;
         }
         let Some((_, window)) = frames.iter().find(|(id, _)| *id == drag.id) else {
@@ -233,54 +397,35 @@ impl Feedback {
         let slot = drag.baseline.slot_frame(drag.id, *window);
         let mut tick = false;
         for (i, (old, current)) in self.shown.into_iter().zip(marks).enumerate() {
-            if old == current {
-                continue;
-            }
             if let Some(stop) = current {
                 let (base, span) = axis(drag.area, i);
-                let (cross, size) = axis(slot, 1 - i);
-                let pos = if i == 0 { point.y } else { point.x };
-                let len = LENGTH.min(size).max(1.);
-                let along = (pos - len / 2.).clamp(cross, cross + (size - len).max(0.));
-                let line = stop.center(base, span) - 4.;
-                let frame = if i == 0 {
-                    rect(line, along, 8., len)
+                let entered = old != current;
+                let cursor = if i == 0 { point.y } else { point.x };
+                let anchor = if entered {
+                    cursor
                 } else {
-                    rect(along, line, len, 8.)
+                    self.glows[i].as_ref().map_or(cursor, |g| g.anchor)
                 };
-                let primary = primary_height();
-                let panel = self.panels[i].get_or_insert_with(|| unsafe {
-                    let panel = new_overlay(frame, primary);
-                    let _: () = msg_send![&panel,setLevel:0isize];
-                    let _: () = msg_send![&panel,setCollectionBehavior:((1usize<<3)|(1<<6))];
-                    let root = alloc_view(
-                        class!(NSView),
-                        rect(0., 0., frame.size.width, frame.size.height),
-                    );
-                    let parent = Retained::as_ptr(&root) as Obj;
-                    let _: () = msg_send![parent,setAccessibilityHidden:true];
-                    let light = rgb.map(|c| c * 0.65 + 0.35);
-                    for (inset, opacity) in [(0., 0.15), (1.5, 0.27), (3., 0.90)] {
-                        let r = rect(
-                            inset,
-                            inset,
-                            frame.size.width - 2. * inset,
-                            frame.size.height - 2. * inset,
-                        );
-                        rounded_plate(parent, r, light, opacity, (8. - 2. * inset) / 2.);
+                let frame = glow_frame(i, stop.center(base, span), anchor, slot);
+                let glow = self.glows[i].get_or_insert_with(|| Glow::new(frame, rgb));
+                glow.anchor = anchor;
+                glow.place(i, frame);
+                if entered {
+                    if old.is_some() {
+                        glow.stop_elastic();
                     }
-                    let _: () = msg_send![&panel,setContentView:&*root];
-                    panel
-                });
-                unsafe {
-                    let _: () = msg_send![&**panel,setFrame:appkit(frame,primary),display:true];
-                    let _: () = msg_send![&**panel,orderWindow:1isize,relativeTo:isize::try_from(drag.id).unwrap()];
+                    if animated {
+                        glow.spring(i, drag.magnet.approach[i]);
+                    }
+                    unsafe {
+                        let _: () = msg_send![&*glow.panel,orderWindow:1isize,relativeTo:isize::try_from(drag.id).unwrap()];
+                    }
+                    tick = true;
                 }
-                tick = true;
-            } else if let Some(panel) = &self.panels[i] {
-                unsafe {
-                    let _: () = msg_send![&**panel,orderOut:ptr::null::<AnyObject>()];
-                }
+            } else if old.is_some()
+                && let Some(glow) = &self.glows[i]
+            {
+                glow.hide();
             }
         }
         self.shown = marks;
@@ -295,9 +440,30 @@ impl Feedback {
         }
     }
     pub(super) fn visible(&self, i: usize) -> bool {
-        self.panels[i]
+        self.glows[i]
             .as_ref()
-            .is_some_and(|p| unsafe { msg_send![&**p, isVisible] })
+            .is_some_and(|g| unsafe { msg_send![&*g.panel, isVisible] })
+    }
+
+    pub(super) fn has_elastic(&self, i: usize) -> bool {
+        self.glows[i].as_ref().is_some_and(|g| unsafe {
+            let animation: Obj =
+                msg_send![&*g.stroke,animationForKey:ns_string!("amspace.magnetic.capture")];
+            !animation.is_null()
+        })
+    }
+
+    pub(super) fn presented_offset(&self, i: usize) -> Option<f64> {
+        let glow = self.glows[i].as_ref()?;
+        unsafe {
+            let layer: Obj = msg_send![&*glow.stroke, presentationLayer];
+            if layer.is_null() {
+                return None;
+            }
+            let value: Obj = msg_send![layer,valueForKeyPath:elastic_axis(i)];
+            let offset: f64 = msg_send![value, doubleValue];
+            Some(if i == 0 { offset } else { -offset })
+        }
     }
 }
 
@@ -326,16 +492,16 @@ mod tests {
                     }
                 };
                 for sign in [-1., 1.] {
-                    let raw = shape(6. * sign);
+                    let raw = shape(11. * sign);
                     let caught = pull(old, raw, area, None).unwrap();
                     assert_eq!(caught.stop, stop);
                     let corrected = apply(rect(raw.0, 0., raw.1, 100.), [Some(caught), None]);
                     assert!(
                         (stop.seam(corrected.origin.x, corrected.size.width) - seam).abs() < 0.001
                     );
-                    assert!(pull(old, shape(11. * sign), area, Some(stop)).is_some());
-                    assert!(pull(old, shape(15. * sign), area, Some(stop)).is_none());
-                    assert!(pull(old, shape(11. * sign), area, None).is_none());
+                    assert!(pull(old, shape(21. * sign), area, Some(stop)).is_some());
+                    assert!(pull(old, shape(23. * sign), area, Some(stop)).is_none());
+                    assert!(pull(old, shape(13. * sign), area, None).is_none());
                 }
             }
         }
