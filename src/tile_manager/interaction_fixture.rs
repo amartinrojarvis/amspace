@@ -29,6 +29,7 @@ pub(super) fn check(
         });
         let extra = [
             (true, true, 2, true, false, true, false),
+            (false, true, 3, true, false, true, false),
             (true, true, 2, true, true, true, false),
             (true, true, 2, false, true, true, false),
             (false, true, 3, true, true, true, true),
@@ -95,13 +96,22 @@ pub(super) fn check(
                 (frame, locate_point(at))
             };
             let axis = usize::from(!vertical);
-            let (first, first_pointer) = target_at(10.);
-            let (held, held_pointer) = target_at(18.);
-            let (past, past_pointer) = target_at(-27.);
+            let (first, first_pointer) = target_at(14.);
+            let (held, held_pointer) = target_at(17.);
+            let (yielded, yielded_pointer) = target_at(23.);
+            let (past, past_pointer) = target_at(-31.);
             let (hand, pointer) = target_at(-5.);
             let magnets_off = |manager: &Manager| {
                 (0..2)
                     .all(|i| !manager.magnet_glow.visible(i) && !manager.magnet_glow.has_elastic(i))
+            };
+            let division = |frame: NSRect| {
+                (match (vertical, first_side) {
+                    (true, true) => frame.origin.x + frame.size.width,
+                    (true, false) => frame.origin.x,
+                    (false, true) => frame.origin.y + frame.size.height,
+                    (false, false) => frame.origin.y,
+                }) + gap
             };
             if !magnetic {
                 save(prefs, MAGNET_PREF, 0);
@@ -202,10 +212,42 @@ pub(super) fn check(
                     }
                 } else if preview && !enabled {
                     check_elastic(&manager.magnet_glow, axis)?;
+                    if std::env::var_os("AMSPACE_MAGNET_CAPTURE").is_some() {
+                        let panel = manager
+                            .magnet_glow
+                            .panel(axis)
+                            .ok_or("Falta el panel del imán")?;
+                        crate::ui::diagnostics::capture_window(
+                            panel,
+                            &format!(".cache/magnetic-glow-{direction}.png"),
+                        )?;
+                    }
                 }
                 deliver_motion(manager, prefs, grab, held, held_pointer)?;
-                if !manager.magnet_glow.visible(axis) {
-                    return Err("El imán soltó el divisor dentro del umbral de salida.".into());
+                let proposed_split = |manager: &Manager| {
+                    manager
+                        .resize_guide
+                        .as_ref()?
+                        .frames
+                        .iter()
+                        .find(|(id, _)| *id == grab)
+                        .map(|(_, r)| division(*r))
+                };
+                if !manager.magnet_glow.visible(axis)
+                    || !proposed_split(manager).is_some_and(|at| (at - stop).abs() < 0.51)
+                {
+                    return Err("El imán soltó el divisor dentro del umbral de retención.".into());
+                }
+                deliver_motion(manager, prefs, grab, yielded, yielded_pointer)?;
+                let eased = proposed_split(manager);
+                // WindowServer can round the requested 23 pt input. Require
+                // a clearly intermediate split, neither retained nor free.
+                if !eased.is_some_and(|at| (4. ..19.).contains(&(at - stop)))
+                    || !manager.magnet_glow.visible(axis)
+                {
+                    return Err(format!(
+                        "La división no cedió gradualmente: {eased:?}, muesca {stop}."
+                    ));
                 }
                 deliver_motion(manager, prefs, grab, past, past_pointer)?;
                 if !magnets_off(manager) {
@@ -270,12 +312,7 @@ pub(super) fn check(
                 .find(|(id, _)| *id == grab)
                 .ok_or("Desapareció la ventana agarrada")?
                 .1;
-            let seam = match (vertical, first_side) {
-                (true, true) => target.origin.x + target.size.width,
-                (true, false) => target.origin.x,
-                (false, true) => target.origin.y + target.size.height,
-                (false, false) => target.origin.y,
-            } + gap;
+            let seam = division(target);
             let expected = if magnetic && !switch_off {
                 stop
             } else {
@@ -325,20 +362,29 @@ fn check_elastic(glow: &magnets::Feedback, axis: usize) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_millis(450);
     let mut approach = 0f64;
     let mut overshoot = 0f64;
+    let mut flash = 0f32;
     loop {
+        let brightness = glow.presented_flash(axis).unwrap_or_default();
+        flash = flash.max(brightness);
         if let Some(offset) = glow.presented_offset(axis) {
             approach = approach.max(offset);
             overshoot = overshoot.min(offset);
-            if approach > 2. && overshoot < -0.5 && offset.abs() < 0.1 && !glow.has_elastic(axis) {
+            if approach > 8.
+                && overshoot < -0.5
+                && flash > 0.4
+                && brightness < 0.01
+                && offset.abs() < 0.1
+                && !glow.has_elastic(axis)
+            {
                 println!(
-                    "PASS: Core Animation presentó atracción ({approach:.2} pt), rebote ({overshoot:.2} pt) y reposo con el brillo visible."
+                    "PASS: Core Animation presentó atracción ({approach:.2} pt), rebote ({overshoot:.2} pt), destello único ({flash:.2}) y reposo con el filamento visible."
                 );
                 return Ok(());
             }
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "El brillo no mostró entrada, sobrepaso y reposo: {approach:.2}, {overshoot:.2}."
+                "El filamento no mostró entrada, sobrepaso, destello y reposo: {approach:.2}, {overshoot:.2}, {flash:.2}."
             ));
         }
         diagnostics::pump(0.005);

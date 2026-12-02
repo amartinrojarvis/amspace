@@ -1,3 +1,9 @@
+## 0.10.24/build 132 — Atracción y filamento magnético
+
+En Apple Silicon, en un escritorio normal de la pantalla secundaria con la principal a pantalla completa, el diagnóstico de interacción pasó 19 variantes con ventanas AppKit desechables: mitades y tercios, ambos ejes y bordes, guía y ajuste en vivo por separado, e imán desactivado antes o durante el gesto. Verificó la retención, la cesión parcial, la salida libre, la reentrada y el reparto final por AX y WindowServer, sin dejar brillo al soltar.
+
+Core Animation presentó el desplazamiento de entrada, el rebote, un solo destello y el filamento estático al reposar, en ambos ejes. Con Reducir movimiento, solo presentó el filamento estático. En las capturas a escala 2× se midieron cuatro píxeles de núcleo opaco y extremos casi transparentes. No se midió consumo energético ni sensación háptica; estas pruebas no verifican hardware Intel.
+
 ## 0.10.23/build 131 — Bordes magnéticos configurables
 
 En Apple Silicon, dos ventanas AppKit desechables recorrieron 1/3, 1/2 y 2/3 en divisores verticales y horizontales, desde ambos bordes vecinos. Cada gesto comprobó captura, retención, liberación y reentrada, y su reparto final por AX y WindowServer. Las variantes con el imán apagado conservaron el marco libre, incluso al apagarlo con una muesca capturada y soltar sin mover el puntero. Se comprobó también el rebote real en Core Animation, Reducir movimiento y la independencia de la guía y del ajuste en vivo.

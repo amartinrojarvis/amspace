@@ -1029,11 +1029,45 @@ pub fn check(mode: &str) -> Result<(), String> {
         pump(0.05);
     };
     let (position, size) = ax::geometry(first.0).ok_or("Sin geometría AX")?;
-    let native_space = spaces::window_space(ids[0]).ok_or("Sin Space del fixture")?;
     let visible_areas: Vec<_> = spaces::visible_desktops()
         .into_iter()
         .filter_map(|key| area(key.0).map(|area| (key, area)))
         .collect();
+    if mode == "--check-tiling-interaction"
+        && !visible_areas
+            .iter()
+            .any(|(key, _)| spaces::window_space(ids[0]) == Some(key.1))
+    {
+        // A fullscreen primary can leave new fixture windows assigned to a
+        // hidden Space even when AppKit receives a frame on the other display.
+        // Relocate only our child windows; never switch the user's desktop.
+        let destination = visible_areas
+            .iter()
+            .max_by(|(_, a), (_, b)| {
+                overlap(NSRect::new(position, size), *a)
+                    .total_cmp(&overlap(NSRect::new(position, size), *b))
+            })
+            .map(|(key, _)| key.1)
+            .ok_or("El diagnóstico necesita un escritorio normal visible.")?;
+        for &id in &ids[..2] {
+            if spaces::window_space(id) != Some(destination)
+                && !crate::window_move::park_diagnostic_fixture(pid, id, destination)
+            {
+                return Err("No se pudo preparar el Space de las ventanas de prueba.".into());
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ids[..2]
+            .iter()
+            .all(|&id| spaces::window_space(id) == Some(destination))
+        {
+            if Instant::now() >= deadline {
+                return Err("WindowServer no confirmó el Space de las ventanas de prueba.".into());
+            }
+            pump(0.01);
+        }
+    }
+    let native_space = spaces::window_space(ids[0]).ok_or("Sin Space del fixture")?;
     let (space, area) = visible_areas
         .iter()
         .copied()

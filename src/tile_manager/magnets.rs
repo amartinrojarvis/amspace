@@ -3,11 +3,12 @@ use super::*;
 use objc2_foundation::ns_string;
 
 const GAP: f64 = 10.;
-const ENTER: f64 = 12.;
-const LEAVE: f64 = 22.;
-const LENGTH: f64 = 128.;
-const WIDTH: f64 = 14.;
-const TRAVEL: f64 = 8.;
+const ENTER: f64 = 16.;
+const HOLD: f64 = 18.;
+const LEAVE: f64 = 28.;
+const LENGTH: f64 = 136.;
+const WIDTH: f64 = 10.;
+const TRAVEL: f64 = ENTER;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Stop {
@@ -32,6 +33,13 @@ struct Pull {
     move_high: bool,
     correction: f64,
     offset: f64,
+    strength: f64,
+}
+
+impl Pull {
+    fn division(self, base: f64, span: f64) -> f64 {
+        self.stop.center(base, span) + self.offset * (1. - self.strength)
+    }
 }
 fn axis(r: NSRect, i: usize) -> (f64, f64) {
     if i == 0 {
@@ -45,6 +53,7 @@ fn pull(
     new: (f64, f64),
     area: (f64, f64),
     held: Option<Stop>,
+    continuous: bool,
     last_handle: &mut Option<bool>,
 ) -> Option<Pull> {
     let (a, span) = old;
@@ -77,34 +86,43 @@ fn pull(
     }
     let raw =
         edge + if mirrored { -delta } else { delta } + if high { GAP / 2. } else { -GAP / 2. };
-    let stop = held
-        .filter(|s| s.high == high && (s.center(base, total) - raw).abs() <= LEAVE)
-        .or_else(|| {
-            let sixth = ((raw - base) / total * 6.).round().clamp(2., 4.) as u8;
-            let stop = Stop { high, sixth };
-            ((stop.center(base, total) - raw).abs() <= ENTER).then_some(stop)
-        })?;
+    let retained = held.filter(|s| s.high == high && (s.center(base, total) - raw).abs() < LEAVE);
+    let stop = retained.or_else(|| {
+        let sixth = ((raw - base) / total * 6.).round().clamp(2., 4.) as u8;
+        let stop = Stop { high, sixth };
+        ((stop.center(base, total) - raw).abs() <= ENTER).then_some(stop)
+    })?;
     let offset = raw - stop.center(base, total);
+    // Let the divider catch back up to the hand with zero slope at the
+    // endpoints of the release blend. An explicit grid stays discrete.
+    let strength = if retained.is_some() && continuous && offset.abs() > HOLD {
+        let t = (LEAVE - offset.abs()) / (LEAVE - HOLD);
+        t * t * (3. - 2. * t)
+    } else {
+        1.
+    };
     Some(Pull {
         stop,
         move_high,
         correction: if mirrored { offset } else { -offset },
         offset,
+        strength,
     })
 }
 fn apply(mut r: NSRect, pulls: [Option<Pull>; 2]) -> NSRect {
     for (i, p) in pulls.into_iter().enumerate() {
         if let Some(p) = p {
+            let delta = p.correction * p.strength;
             let (origin, span) = if i == 0 {
                 (&mut r.origin.x, &mut r.size.width)
             } else {
                 (&mut r.origin.y, &mut r.size.height)
             };
             if p.move_high {
-                *span += p.correction;
+                *span += delta;
             } else {
-                *origin += p.correction;
-                *span -= p.correction;
+                *origin += delta;
+                *span -= delta;
             }
         }
     }
@@ -114,8 +132,7 @@ fn apply(mut r: NSRect, pulls: [Option<Pull>; 2]) -> NSRect {
 pub(super) struct Capture {
     from: Option<NSRect>,
     last_handle: [Option<bool>; 2],
-    held: [Option<Stop>; 2],
-    approach: [f64; 2],
+    held: [Option<Pull>; 2],
 }
 impl Capture {
     pub(super) fn clear(&mut self) {
@@ -173,7 +190,8 @@ impl Drag {
                     axis(from, i),
                     axis(requested, i),
                     axis(self.area, i),
-                    self.magnet.held[i],
+                    self.magnet.held[i].map(|p| p.stop),
+                    self.baseline.grid.is_none(),
                     &mut self.magnet.last_handle[i],
                 )
             })
@@ -184,8 +202,8 @@ impl Drag {
         if near_only && pulls.iter().all(Option::is_none) {
             return None;
         }
-        // If a minimum or explicit grid rejects one axis, do not bend it toward
-        // an unreachable tick. Keep the other axis if it actually aligned.
+        // The layout (including window minimums and any explicit grid) is
+        // authoritative. Reject a pull on one axis without dropping the other.
         loop {
             let mut layout = self.baseline.clone();
             layout.resize(self.id, from, apply(requested, pulls), self.area, GAP);
@@ -202,15 +220,14 @@ impl Drag {
                 if let Some(p) = option {
                     let (lo, len) = axis(slot, i);
                     let (base, span) = axis(self.area, i);
-                    if (p.stop.seam(lo, len) - p.stop.center(base, span)).abs() > 0.51 {
+                    if (p.stop.seam(lo, len) - p.division(base, span)).abs() > 0.51 {
                         *option = None;
                         rejected = true;
                     }
                 }
             }
             if !rejected {
-                self.magnet.held = pulls.map(|p| p.map(|p| p.stop));
-                self.magnet.approach = pulls.map(|p| p.map_or(0., |p| p.offset));
+                self.magnet.held = pulls;
                 return Some((layout, frames));
             }
             if near_only && pulls.iter().all(Option::is_none) {
@@ -238,7 +255,7 @@ fn glow_frame(i: usize, seam: f64, anchor: f64, slot: NSRect) -> NSRect {
 fn elastic_offsets(i: usize, from: f64) -> [f64; 4] {
     // WindowServer is y-down; a layer's translation in AppKit is y-up.
     let from = (if i == 0 { from } else { -from }).clamp(-TRAVEL, TRAVEL);
-    [from, -0.22 * from, 0.045 * from, 0.]
+    [from, -0.14 * from, 0.025 * from, 0.]
 }
 
 fn elastic_axis(i: usize) -> &'static NSString {
@@ -249,19 +266,36 @@ fn elastic_axis(i: usize) -> &'static NSString {
     }
 }
 
+// Along the line: transparent tips, long shoulders, a brighter spot near the grab.
+// Across it: a tint, a dark keyline for light backgrounds and a 2-point core.
+const BAND_WIDTHS: [f64; 4] = [WIDTH, 4.5, 2., 6.];
+const FLASH: usize = 3;
+const ELASTIC_SECONDS: f64 = 0.15;
+
+unsafe fn objects(items: &[Obj]) -> Obj {
+    unsafe {
+        msg_send![class!(NSArray),arrayWithObjects:items.as_ptr() as *const *const AnyObject,count:items.len()]
+    }
+}
+
+unsafe fn numbers<const N: usize>(values: [f64; N]) -> Obj {
+    unsafe {
+        objects(&values.map(|value| -> Obj { msg_send![class!(NSNumber), numberWithDouble:value] }))
+    }
+}
+
 struct Glow {
     panel: Retained<AnyObject>,
     stroke: Retained<AnyObject>,
-    plates: [Retained<AnyObject>; 3],
+    bands: [Retained<AnyObject>; 4],
     frame: NSRect,
     anchor: f64,
+    peak: f64,
+    strength: f32,
 }
 
-const HALOS: [(f64, f64); 3] = [(0., 0.23), (2.5, 0.44), (5.25, 0.98)];
-const ELASTIC_SECONDS: f64 = 0.19;
-
 impl Glow {
-    fn new(frame: NSRect, rgb: [f64; 3]) -> Self {
+    fn new(i: usize, frame: NSRect, rgb: [f64; 3]) -> Self {
         unsafe {
             let panel = new_overlay(frame, primary_height());
             let _: () = msg_send![&panel,setLevel:0isize];
@@ -275,83 +309,134 @@ impl Glow {
             let layer: Obj = msg_send![&root, layer];
             let stroke: Retained<AnyObject> = msg_send![class!(CALayer), layer];
             let _: () = msg_send![layer,addSublayer:&*stroke];
-            let plates = std::array::from_fn(|i| {
-                let plate: Retained<AnyObject> = msg_send![class!(CALayer), layer];
-                let light = if i == 2 { 0.55 } else { 0.30 };
-                let [r, g, b] = rgb.map(|c| c * (1. - light) + light);
-                let cg: *const crate::native::CgColor =
-                    msg_send![color(r, g, b, HALOS[i].1), CGColor];
-                let _: () = msg_send![&plate,setBackgroundColor:cg];
-                let _: () = msg_send![&*stroke,addSublayer:&*plate];
-                plate
+            let tint = rgb.map(|c| c * 0.83 + 0.17);
+            let shadow = rgb.map(|c| c * 0.16 + 0.04);
+            let white = rgb.map(|c| c * 0.08 + 0.92);
+            let bands = [
+                (tint, [0., 0.15, 0.40, 0.15, 0.]),
+                (shadow, [0., 0.32, 0.69, 0.32, 0.]),
+                (white, [0., 0.72, 1., 0.72, 0.]),
+                (tint, [0., 0.16, 0.82, 0.16, 0.]),
+            ]
+            .map(|([r, g, b], alpha)| {
+                let band: Retained<AnyObject> = msg_send![class!(CAGradientLayer), layer];
+                let colors = alpha.map(|a| {
+                    let cg: *const crate::native::CgColor = msg_send![color(r, g, b, a), CGColor];
+                    cg as Obj
+                });
+                let (start, end) = if i == 0 {
+                    (NSPoint::new(0.5, 1.), NSPoint::new(0.5, 0.))
+                } else {
+                    (NSPoint::new(0., 0.5), NSPoint::new(1., 0.5))
+                };
+                let _: () = msg_send![&band,setStartPoint:start];
+                let _: () = msg_send![&band,setEndPoint:end];
+                let _: () = msg_send![&band,setColors:objects(&colors)];
+                let _: () = msg_send![&*stroke,addSublayer:&*band];
+                band
             });
+            let _: () = msg_send![&bands[FLASH],setOpacity:0f32];
             let _: () = msg_send![&panel,setContentView:&*root];
             Self {
                 panel,
                 stroke,
-                plates,
+                bands,
                 frame: NSRect::ZERO,
                 anchor: 0.,
+                peak: 0.,
+                strength: 1.,
             }
         }
     }
 
-    fn place(&mut self, i: usize, frame: NSRect) {
-        if self.frame == frame {
+    fn place(&mut self, i: usize, frame: NSRect, strength: f32) {
+        let (along, len) = axis(frame, 1 - i);
+        let peak = ((self.anchor - along) / len).clamp(0.16, 0.84);
+        if self.frame == frame && self.peak == peak && self.strength == strength {
             return;
         }
         unsafe {
             let _: () = msg_send![class!(CATransaction), begin];
             let _: () = msg_send![class!(CATransaction), setDisableActions:true];
             if self.frame.size != frame.size {
-                let (_, len) = axis(frame, 1 - i);
                 let (w, h) = if i == 0 { (WIDTH, len) } else { (len, WIDTH) };
                 let _: () = msg_send![&*self.stroke,setBounds:rect(0., 0., w, h)];
                 let center = NSPoint::new(frame.size.width / 2., frame.size.height / 2.);
                 let _: () = msg_send![&*self.stroke,setPosition:center];
-                for (plate, (inset, _)) in self.plates.iter().zip(HALOS) {
-                    let inset = inset.min((len - 1.) / 2.);
-                    let (w, h) = (w - 2. * inset, h - 2. * inset);
-                    let _: () = msg_send![&**plate,setFrame:rect(inset, inset, w, h)];
-                    let _: () = msg_send![&**plate,setCornerRadius:w.min(h) / 2.];
+                for (band, width) in self.bands.iter().zip(BAND_WIDTHS) {
+                    let inset = (WIDTH - width) / 2.;
+                    let band_frame = if i == 0 {
+                        rect(inset, 0., width, len)
+                    } else {
+                        rect(0., inset, len, width)
+                    };
+                    let _: () = msg_send![&**band,setFrame:band_frame];
                 }
             }
-            let _: () =
-                msg_send![&*self.panel,setFrame:appkit(frame,primary_height()),display:false];
+            if self.peak != peak {
+                let stops = numbers([0., peak * 0.58, peak, peak + (1. - peak) * 0.42, 1.]);
+                for band in &self.bands {
+                    let _: () = msg_send![&**band,setLocations:stops];
+                }
+            }
+            if self.strength != strength {
+                let _: () = msg_send![&*self.stroke,setOpacity:strength];
+            }
+            if self.frame != frame {
+                let _: () =
+                    msg_send![&*self.panel,setFrame:appkit(frame,primary_height()),display:false];
+            }
             let _: () = msg_send![class!(CATransaction), commit];
         }
         self.frame = frame;
+        self.peak = peak;
+        self.strength = strength;
     }
 
     fn spring(&self, i: usize, from: f64) {
         if from.abs() < 0.5 {
+            // Still flash once if the incoming sample landed exactly on the tick.
+            self.flash();
             return;
         }
         unsafe {
             let animation: Retained<AnyObject> =
                 msg_send![class!(CAKeyframeAnimation), animationWithKeyPath:elastic_axis(i)];
-            let values = elastic_offsets(i, from)
-                .map(|p| -> Obj { msg_send![class!(NSNumber), numberWithDouble:p] });
-            let times = [0., 0.46, 0.72, 1.]
-                .map(|t: f64| -> Obj { msg_send![class!(NSNumber), numberWithDouble:t] });
+            let values = numbers(elastic_offsets(i, from));
+            let times = numbers([0., 0.37, 0.68, 1.]);
             let ease_out: Obj =
                 msg_send![class!(CAMediaTimingFunction), functionWithName:ns_string!("easeOut")];
             let ease: Obj = msg_send![class!(CAMediaTimingFunction), functionWithName:ns_string!("easeInEaseOut")];
             let functions = [ease_out, ease, ease];
-            let array = |a: &[Obj]| -> Obj {
-                msg_send![class!(NSArray),arrayWithObjects:a.as_ptr() as *const *const AnyObject,count:a.len()]
-            };
-            let _: () = msg_send![&animation,setValues:array(&values)];
-            let _: () = msg_send![&animation,setKeyTimes:array(&times)];
-            let _: () = msg_send![&animation,setTimingFunctions:array(&functions)];
+            let _: () = msg_send![&animation,setValues:values];
+            let _: () = msg_send![&animation,setKeyTimes:times];
+            let _: () = msg_send![&animation,setTimingFunctions:objects(&functions)];
             let _: () = msg_send![&animation,setDuration:ELASTIC_SECONDS];
             let _: () = msg_send![&*self.stroke,addAnimation:&*animation,forKey:ns_string!("amspace.magnetic.capture")];
+        }
+        self.flash();
+    }
+
+    fn flash(&self) {
+        unsafe {
+            let flash: Retained<AnyObject> =
+                msg_send![class!(CABasicAnimation), animationWithKeyPath:ns_string!("opacity")];
+            let bright: Obj = msg_send![class!(NSNumber), numberWithFloat:1f32];
+            let dark: Obj = msg_send![class!(NSNumber), numberWithFloat:0f32];
+            let ease: Obj =
+                msg_send![class!(CAMediaTimingFunction), functionWithName:ns_string!("easeOut")];
+            let _: () = msg_send![&flash,setFromValue:bright];
+            let _: () = msg_send![&flash,setToValue:dark];
+            let _: () = msg_send![&flash,setTimingFunction:ease];
+            let _: () = msg_send![&flash,setDuration:ELASTIC_SECONDS];
+            let _: () = msg_send![&self.bands[FLASH],addAnimation:&*flash,forKey:ns_string!("amspace.magnetic.flash")];
         }
     }
 
     fn stop_elastic(&self) {
         unsafe {
             let _: () = msg_send![&*self.stroke,removeAnimationForKey:ns_string!("amspace.magnetic.capture")];
+            let _: () = msg_send![&self.bands[FLASH],removeAnimationForKey:ns_string!("amspace.magnetic.flash")];
         }
     }
 
@@ -396,7 +481,7 @@ impl Feedback {
         rgb: [f64; 3],
         animated: bool,
     ) {
-        let marks = drag.magnet.held;
+        let marks = drag.magnet.held.map(|p| p.map(|p| p.stop));
         if marks == [None; 2] {
             self.hide();
             return;
@@ -407,10 +492,11 @@ impl Feedback {
         };
         let slot = drag.baseline.slot_frame(drag.id, *window);
         let mut tick = false;
-        for (i, (old, current)) in self.shown.into_iter().zip(marks).enumerate() {
-            if let Some(stop) = current {
+        for (i, (old, current)) in self.shown.into_iter().zip(drag.magnet.held).enumerate() {
+            if let Some(pull) = current {
+                let stop = pull.stop;
                 let (base, span) = axis(drag.area, i);
-                let entered = old != current;
+                let entered = old != Some(stop);
                 let cursor = if i == 0 { point.y } else { point.x };
                 let anchor = if entered {
                     cursor
@@ -418,15 +504,15 @@ impl Feedback {
                     self.glows[i].as_ref().map_or(cursor, |g| g.anchor)
                 };
                 let frame = glow_frame(i, stop.center(base, span), anchor, slot);
-                let glow = self.glows[i].get_or_insert_with(|| Glow::new(frame, rgb));
+                let glow = self.glows[i].get_or_insert_with(|| Glow::new(i, frame, rgb));
                 glow.anchor = anchor;
-                glow.place(i, frame);
+                glow.place(i, frame, pull.strength as f32);
                 if entered {
                     if old.is_some() {
                         glow.stop_elastic();
                     }
                     if animated {
-                        glow.spring(i, drag.magnet.approach[i]);
+                        glow.spring(i, pull.offset);
                     }
                     unsafe {
                         let _: () = msg_send![&*glow.panel,orderWindow:1isize,relativeTo:isize::try_from(drag.id).unwrap()];
@@ -458,10 +544,24 @@ impl Feedback {
 
     pub(super) fn has_elastic(&self, i: usize) -> bool {
         self.glows[i].as_ref().is_some_and(|g| unsafe {
-            let animation: Obj =
+            let translation: Obj =
                 msg_send![&*g.stroke,animationForKey:ns_string!("amspace.magnetic.capture")];
-            !animation.is_null()
+            let flash: Obj =
+                msg_send![&g.bands[FLASH],animationForKey:ns_string!("amspace.magnetic.flash")];
+            !translation.is_null() || !flash.is_null()
         })
+    }
+
+    pub(super) fn presented_flash(&self, i: usize) -> Option<f32> {
+        let glow = self.glows[i].as_ref()?;
+        unsafe {
+            let layer: Obj = msg_send![&glow.bands[FLASH], presentationLayer];
+            (!layer.is_null()).then(|| msg_send![layer, opacity])
+        }
+    }
+
+    pub(super) fn panel(&self, i: usize) -> Option<&AnyObject> {
+        self.glows[i].as_ref().map(|g| &*g.panel)
     }
 
     pub(super) fn presented_offset(&self, i: usize) -> Option<f64> {
@@ -503,16 +603,27 @@ mod tests {
                     }
                 };
                 for sign in [-1., 1.] {
-                    let raw = shape(11. * sign);
+                    let raw = shape(15. * sign);
                     let caught = pull(old, raw, area, None).unwrap();
                     assert_eq!(caught.stop, stop);
                     let corrected = apply(rect(raw.0, 0., raw.1, 100.), [Some(caught), None]);
                     assert!(
                         (stop.seam(corrected.origin.x, corrected.size.width) - seam).abs() < 0.001
                     );
-                    assert!(pull(old, shape(21. * sign), area, Some(stop)).is_some());
-                    assert!(pull(old, shape(23. * sign), area, Some(stop)).is_none());
-                    assert!(pull(old, shape(13. * sign), area, None).is_none());
+                    let retained = pull(old, shape(18. * sign), area, Some(stop)).unwrap();
+                    assert_eq!(retained.division(area.0, area.1), seam);
+                    let mut previous = 0.;
+                    for distance in [20., 23., 26., 27.9] {
+                        let raw = shape(distance * sign);
+                        let p = pull(old, raw, area, Some(stop)).unwrap();
+                        let r = apply(rect(raw.0, 0., raw.1, 100.), [Some(p), None]);
+                        let eased = (stop.seam(r.origin.x, r.size.width) - seam) * sign;
+                        assert!(eased > previous && eased < distance);
+                        previous = eased;
+                    }
+                    assert!((previous - 28.).abs() < 0.12);
+                    assert!(pull(old, shape(28. * sign), area, Some(stop)).is_none());
+                    assert!(pull(old, shape(17. * sign), area, None).is_none());
                 }
             }
         }
@@ -524,7 +635,7 @@ mod tests {
         area: (f64, f64),
         held: Option<Stop>,
     ) -> Option<Pull> {
-        super::pull(old, new, area, held, &mut None)
+        super::pull(old, new, area, held, true, &mut None)
     }
 
     #[test]
@@ -532,9 +643,9 @@ mod tests {
         let area = (0., 1200.);
         let from = (0., 595.);
         let mut handle = None;
-        assert!(super::pull(from, from, area, None, &mut handle).is_none());
-        assert!(super::pull(from, (0., 530.), area, None, &mut handle).is_none());
-        let center = super::pull(from, from, area, None, &mut handle).unwrap();
+        assert!(super::pull(from, from, area, None, true, &mut handle).is_none());
+        assert!(super::pull(from, (0., 530.), area, None, true, &mut handle).is_none());
+        let center = super::pull(from, from, area, None, true, &mut handle).unwrap();
         assert_eq!(
             center.stop,
             Stop {

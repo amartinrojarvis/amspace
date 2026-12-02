@@ -1,14 +1,14 @@
-AMSpace 0.10.23 — Bordes magnéticos configurables
+AMSpace 0.10.24 — Un imán más preciso
 
-Ajustes → Mosaico → Bordes magnéticos permite desactivar la atracción, el brillo y la respuesta háptica. La opción viene activada y es independiente de la guía y del ajuste en vivo de las vecinas.
+Las divisiones del mosaico capturan la mitad y ambos tercios desde más lejos, en vertical y horizontal. Si sigues arrastrando, el imán cede de forma progresiva sin forzar la ventana bajo el cursor.
 
-Al redimensionar, las divisiones verticales y horizontales encajan en ambos tercios y en la mitad si la plantilla y las ventanas lo permiten. El brillo es más grande y asienta con un rebote suave que respeta Reducir movimiento. Sigue arrastrando para sobrepasar la muesca.
+El borde iluminado es un filamento fino con un halo del color elegido, extremos degradados y un destello breve al encajar. Reducir movimiento lo deja fijo y sin destello. Se puede desactivar desde Ajustes → Mosaico → Bordes magnéticos.
 
 English
 
-Settings → Mosaic → Magnetic edges lets you turn off snapping, its highlight and haptic feedback. This option is on by default and independent of the guide and live resizing of neighboring windows.
+Tile dividers snap to halfway and both thirds from farther away, in either direction. Keep dragging to break free smoothly without fighting macOS for control of the window under the pointer.
 
-When resizing, vertical and horizontal dividers snap to both thirds and halfway where the layout and windows allow it. The brighter highlight settles with a gentle bounce that respects Reduce Motion. Keep dragging to pass through a stop.
+The highlight is now a fine filament with an accent-colored halo, fading tips and a brief flash on capture. Reduce Motion keeps it still and removes the flash. Turn it off under Settings → Mosaic → Magnetic edges.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
