@@ -99,11 +99,13 @@ pub(super) fn check(
             let (first, first_pointer) = target_at(14.);
             let (held, held_pointer) = target_at(17.);
             let (yielded, yielded_pointer) = target_at(23.);
-            let (past, past_pointer) = target_at(-31.);
+            let (past, past_pointer) = target_at(31.);
             let (hand, pointer) = target_at(-5.);
             let magnets_off = |manager: &Manager| {
-                (0..2)
-                    .all(|i| !manager.magnet_glow.visible(i) && !manager.magnet_glow.has_elastic(i))
+                !manager.animating_magnetic_edge()
+                    && (0..2).all(|i| {
+                        !manager.magnet_glow.visible(i) && !manager.magnet_glow.has_elastic(i)
+                    })
             };
             let division = |frame: NSRect| {
                 (match (vertical, first_side) {
@@ -200,18 +202,24 @@ pub(super) fn check(
                     spaces::window_space(grab)
                 ));
             }
-            if !ws::bounds(grab).is_some_and(|r| near(r, first))
+            if (!magnetic && !ws::bounds(grab).is_some_and(|r| near(r, first)))
                 || (!enabled && !ws::bounds(other).is_some_and(|r| near(r, neighbour)))
             {
                 return Err("La primera muestra movió una ventana sin permiso.".into());
             }
             if magnetic {
+                let (lo, hi, flash) =
+                    settle_edge(manager, prefs, grab, axis, first_pointer, division, stop)?;
                 if reduced {
                     if manager.magnet_glow.has_elastic(axis) {
                         return Err("Reducir movimiento no suprimió el rebote.".into());
                     }
                 } else if preview && !enabled {
-                    check_elastic(&manager.magnet_glow, axis)?;
+                    if lo > stop - 0.6 || hi < stop + 8. || flash < 0.2 {
+                        return Err(format!(
+                            "El borde nativo no completó la entrada elástica: {lo:.2}…{hi:.2}; muesca {stop:.2}, destello {flash:.2}."
+                        ));
+                    }
                     if std::env::var_os("AMSPACE_MAGNET_CAPTURE").is_some() {
                         let panel = manager
                             .magnet_glow
@@ -238,6 +246,7 @@ pub(super) fn check(
                 {
                     return Err("El imán soltó el divisor dentro del umbral de retención.".into());
                 }
+                settle_edge(manager, prefs, grab, axis, held_pointer, division, stop)?;
                 deliver_motion(manager, prefs, grab, yielded, yielded_pointer)?;
                 let eased = proposed_split(manager);
                 // WindowServer can round the requested 23 pt input. Require
@@ -249,7 +258,32 @@ pub(super) fn check(
                         "La división no cedió gradualmente: {eased:?}, muesca {stop}."
                     ));
                 }
-                deliver_motion(manager, prefs, grab, past, past_pointer)?;
+                settle_edge(
+                    manager,
+                    prefs,
+                    grab,
+                    axis,
+                    yielded_pointer,
+                    division,
+                    eased.unwrap(),
+                )?;
+                // Advance only the hand: this isolates the outward movement
+                // driven by AMSpace from a new change made by the owner.
+                manager.mouse_motion(prefs, past_pointer, Duration::from_millis(16));
+                let (lo, hi, _) = settle_edge(
+                    manager,
+                    prefs,
+                    grab,
+                    axis,
+                    past_pointer,
+                    division,
+                    division(past),
+                )?;
+                if preview && !reduced && (lo > division(past) - 8. || hi < division(past) + 0.6) {
+                    return Err(format!(
+                        "El borde nativo no rebotó al salir: {lo:.2}…{hi:.2}."
+                    ));
+                }
                 if !magnets_off(manager) {
                     return Err("El brillo quedó atrapado al sobrepasar la muesca.".into());
                 }
@@ -260,6 +294,9 @@ pub(super) fn check(
                 return Err(
                     "La división no respetó el ajuste al entrar desde el otro lado.".into(),
                 );
+            }
+            if magnetic && !switch_off {
+                settle_edge(manager, prefs, grab, axis, pointer, division, stop)?;
             }
             if switch_off {
                 // Release at the very same frame and point: a stale guide
@@ -281,10 +318,9 @@ pub(super) fn check(
                 }
                 diagnostics::pump(0.005);
             };
-            let untouched = ws::bounds(grab).is_some_and(|r| near(r, hand));
-            if !untouched || changed != enabled {
+            if changed != enabled {
                 return Err(format!(
-                    "Antes de soltar: modo en vivo={enabled}, vecina cambió={changed}, ventana agarrada intacta={untouched}, lote={:?}.",
+                    "Antes de soltar: modo en vivo={enabled}, vecina cambió={changed}, lote={:?}.",
                     manager.live
                 ));
             }
@@ -358,36 +394,52 @@ pub(super) fn check(
     result
 }
 
-fn check_elastic(glow: &magnets::Feedback, axis: usize) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_millis(450);
-    let mut approach = 0f64;
-    let mut overshoot = 0f64;
-    let mut flash = 0f32;
+fn settle_edge(
+    manager: &mut Manager,
+    prefs: Obj,
+    grab: u32,
+    axis: usize,
+    point: NSPoint,
+    division: impl Fn(NSRect) -> f64,
+    expected: f64,
+) -> Result<(f64, f64, f32), String> {
+    let deadline = Instant::now() + Duration::from_millis(400);
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut flash: f32 = 0.;
     loop {
-        let brightness = glow.presented_flash(axis).unwrap_or_default();
-        flash = flash.max(brightness);
-        if let Some(offset) = glow.presented_offset(axis) {
-            approach = approach.max(offset);
-            overshoot = overshoot.min(offset);
-            if approach > 8.
-                && overshoot < -0.5
-                && flash > 0.4
-                && brightness < 0.01
-                && offset.abs() < 0.1
-                && !glow.has_elastic(axis)
-            {
-                println!(
-                    "PASS: Core Animation presentó atracción ({approach:.2} pt), rebote ({overshoot:.2} pt), destello único ({flash:.2}) y reposo con el filamento visible."
-                );
-                return Ok(());
+        let frame = ws::bounds(grab).ok_or("Desapareció la ventana durante el efecto.")?;
+        let seam = division(frame);
+        lo = lo.min(seam);
+        hi = hi.max(seam);
+        flash = flash.max(
+            manager
+                .magnet_glow
+                .presented_flash(axis)
+                .unwrap_or_default(),
+        );
+        if !manager.animating_magnetic_edge() && (seam - expected).abs() <= 0.75 {
+            if manager.magnet_glow.visible(axis) {
+                let panel = manager
+                    .magnet_glow
+                    .panel(axis)
+                    .ok_or("Falta el panel del imán")?;
+                let panel_frame: NSRect = unsafe { msg_send![panel, frame] };
+                if overlap(frame, appkit(panel_frame, primary_height())) > 0. {
+                    return Err("El filamento invadió el contorno físico de la ventana.".into());
+                }
             }
+            return Ok((lo, hi, flash));
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "El filamento no mostró entrada, sobrepaso, destello y reposo: {approach:.2}, {overshoot:.2}, {flash:.2}."
+                "WindowServer no presentó el borde imantado: presentó {seam:.2}, esperado {expected:.2}; rango {lo:.2}…{hi:.2}."
             ));
         }
-        diagnostics::pump(0.005);
+        diagnostics::pump(0.012);
+        if manager.animating_magnetic_edge() {
+            manager.mouse_motion(prefs, point, Duration::from_millis(16));
+        }
     }
 }
 

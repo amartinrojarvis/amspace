@@ -1,3 +1,7 @@
+## Desarrollo — Borde físico y filamento separado
+
+En Apple Silicon, el diagnóstico de interacción pasó 19 variantes con dos ventanas AppKit desechables: mitades y tercios, ambos ejes y bordes, guía y ajuste en vivo por separado, Reducir movimiento e imán desactivado antes o durante el gesto. Midió en WindowServer el desplazamiento del borde físico al entrar y al salir, incluido el rebote en ambas orientaciones; verificó el reparto final por AX y WindowServer y que el panel no solapara el marco al asentarse. Se inspeccionaron las capturas de ambos paneles. Las muestras del gesto se simulan sin ratón global: no se afirma respuesta física de otras aplicaciones ni consumo medido.
+
 ## 0.10.24/build 132 — Atracción y filamento magnético
 
 En Apple Silicon, en un escritorio normal de la pantalla secundaria con la principal a pantalla completa, el diagnóstico de interacción pasó 19 variantes con ventanas AppKit desechables: mitades y tercios, ambos ejes y bordes, guía y ajuste en vivo por separado, e imán desactivado antes o durante el gesto. Verificó la retención, la cesión parcial, la salida libre, la reentrada y el reparto final por AX y WindowServer, sin dejar brillo al soltar.

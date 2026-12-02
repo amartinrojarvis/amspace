@@ -4204,7 +4204,8 @@ impl Manager {
         // disabled resize preview must never hide an active move destination.
         let drag = self.drag.as_mut().filter(|d| d.resized)?;
         let (space, id) = (drag.space, drag.id);
-        let near_only = !final_sample && !preview && !self.live.wanted();
+        let near_only =
+            !final_sample && !preview && !self.live.wanted() && !drag.magnet.edge_active();
         if near_only && self.magnet_disabled {
             return None;
         }
@@ -4216,8 +4217,9 @@ impl Manager {
             self.resize_guide = None;
             return None;
         };
-        let input = if drag.baseline.order.first() == Some(&id)
-            && drag.baseline.layout.primary_center_axis().is_some()
+        let input = if drag.magnet.follows_pointer()
+            || (drag.baseline.order.first() == Some(&id)
+                && drag.baseline.layout.primary_center_axis().is_some())
         {
             point
         } else {
@@ -4238,6 +4240,9 @@ impl Manager {
                     !self.magnet_disabled,
                 ) else {
                     self.magnet_glow.hide();
+                    if drag.magnet.animating_edge() {
+                        drag.magnet.relinquish_edge();
+                    }
                     return None;
                 };
                 ResizeGuide {
@@ -4259,10 +4264,58 @@ impl Manager {
         if !final_sample {
             let work_area = drag.area;
             if !self.magnet_disabled {
+                let mut presented = frame;
+                let mut pending = None;
+                // This writes only the dragged edge; the native frame remains
+                // the authority for visibility and still owns the other edges.
+                let can_move_edge = drag.native_captured
+                    && !self.events.authority_missing
+                    && !self.constrained.contains_key(&id);
+                if !can_move_edge {
+                    drag.magnet.stop_edge_animation();
+                }
+                if can_move_edge
+                    && let Some(&(_, candidate)) =
+                        guide.frames.iter().find(|(window, _)| *window == id)
+                    && let Some(next) = drag.magnet.edge_frame(
+                        (drag.start, drag.point),
+                        frame,
+                        candidate,
+                        point,
+                        Instant::now(),
+                        self.animated != Some(false),
+                    )
+                    && next != ax::integral_frame(frame)
+                {
+                    pending = Some(next);
+                    let owner = self.windows.get(&id).filter(|w| {
+                        w.pid == drag.pid
+                            && w.space == space
+                            && ws::owner_pid(id) == Some(w.pid)
+                            && ax::window_id(w.element.0) == Some(id)
+                            && area(space.0) == Some(work_area)
+                    });
+                    if let Some(w) = owner {
+                        let until = Instant::now() + Duration::from_millis(16);
+                        let allowed =
+                            || !crate::ui::input_boundary_pending() && Instant::now() < until;
+                        if !ax::set_grabbed_frame_step(w.element.0, frame, next, allowed) {
+                            if trace_tiling() {
+                                eprintln!(
+                                    "tiling magnet: native edge write refused id={id} {frame:?} -> {next:?}"
+                                );
+                            }
+                            drag.magnet.missed_edge_step();
+                        }
+                        presented = ws::bounds(id).unwrap_or(frame);
+                    } else {
+                        drag.magnet.relinquish_edge();
+                    }
+                }
                 self.magnet_glow.update(
                     drag,
-                    &guide.frames,
                     point,
+                    (presented, pending),
                     self.accent.rgb,
                     self.animated != Some(false),
                 );
@@ -5323,7 +5376,7 @@ impl Manager {
                     0
                 };
                 self.trim_badges(badges);
-                return; // Only previews change while macOS owns the native gesture.
+                return; // Provisional feedback; the desktop is committed on release only.
             }
         }
         let _ = self.resize_drag(true, p, pointer_workspace, false);

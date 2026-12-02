@@ -7,8 +7,7 @@ const ENTER: f64 = 16.;
 const HOLD: f64 = 18.;
 const LEAVE: f64 = 28.;
 const LENGTH: f64 = 136.;
-const WIDTH: f64 = 10.;
-const TRAVEL: f64 = ENTER;
+const WIDTH: f64 = 7.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Stop {
@@ -128,16 +127,211 @@ fn apply(mut r: NSRect, pulls: [Option<Pull>; 2]) -> NSRect {
     }
     r
 }
+fn coordinate(point: NSPoint, i: usize) -> f64 {
+    if i == 0 { point.x } else { point.y }
+}
+
+fn edge(frame: NSRect, i: usize, high: bool) -> f64 {
+    let (low, len) = axis(frame, i);
+    if high { low + len } else { low }
+}
+
+fn set_edge(frame: &mut NSRect, i: usize, high: bool, value: f64) {
+    let (low, len) = if i == 0 {
+        (&mut frame.origin.x, &mut frame.size.width)
+    } else {
+        (&mut frame.origin.y, &mut frame.size.height)
+    };
+    if high {
+        *len = value - *low;
+    } else {
+        *len += *low - value;
+        *low = value;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct EdgeMotion {
+    high: bool,
+    hand_offset: f64,
+    contact: Option<Stop>,
+    settled: bool,
+    spring: Option<(Instant, f64)>,
+}
+
+impl EdgeMotion {
+    fn sample(
+        &mut self,
+        current: f64,
+        target: f64,
+        pull: Option<Pull>,
+        now: Instant,
+        animate: bool,
+    ) -> f64 {
+        let contact = pull.map(|p| p.stop);
+        let settled = pull.is_some_and(|p| p.strength == 1.);
+        if self.contact != contact || self.settled != settled {
+            self.spring = (animate && (current - target).abs() >= 0.5)
+                .then_some((now, (current - target).clamp(-LEAVE, LEAVE)));
+        }
+        self.contact = contact;
+        self.settled = settled;
+        if let Some((start, offset)) = self.spring.filter(|_| animate) {
+            let t = now.duration_since(start).as_secs_f64() / ELASTIC_SECONDS;
+            if t < 1. {
+                let values = [1., -0.14, 0.025, 0.];
+                let (index, u) = if t < 0.37 {
+                    (0, t / 0.37)
+                } else if t < 0.68 {
+                    (1, (t - 0.37) / 0.31)
+                } else {
+                    (2, (t - 0.68) / 0.32)
+                };
+                let ease = if index == 0 {
+                    1. - (1. - u).powi(3)
+                } else {
+                    u * u * (3. - 2. * u)
+                };
+                return target
+                    + offset * (values[index] + (values[index + 1] - values[index]) * ease);
+            }
+        }
+        self.spring = None;
+        target
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Capture {
     from: Option<NSRect>,
     last_handle: [Option<bool>; 2],
     held: [Option<Pull>; 2],
+    edges: [Option<EdgeMotion>; 2],
+    edge_refused: bool,
+    missed_edge_step: bool,
 }
 impl Capture {
     pub(super) fn clear(&mut self) {
         self.last_handle = [None; 2];
         self.held = [None; 2];
+        for edge in self.edges.iter_mut().flatten() {
+            edge.contact = None;
+            edge.settled = false;
+            edge.spring = None;
+        }
+    }
+
+    pub(super) fn stop_edge_animation(&mut self) {
+        for edge in self.edges.iter_mut().flatten() {
+            edge.spring = None;
+        }
+    }
+
+    pub(super) fn animating_edge(&self) -> bool {
+        self.edges
+            .iter()
+            .flatten()
+            .any(|edge| edge.spring.is_some())
+    }
+
+    pub(super) fn edge_active(&self) -> bool {
+        !self.edge_refused
+            && self
+                .edges
+                .iter()
+                .flatten()
+                .any(|edge| edge.contact.is_some() || edge.spring.is_some())
+    }
+
+    fn driven(&self, i: usize) -> bool {
+        !self.edge_refused && self.edges[i].is_some()
+    }
+
+    fn departure(&self, i: usize) -> Option<f32> {
+        let (start, _) = self.edges[i]?.spring?;
+        Some((1. - start.elapsed().as_secs_f64() / ELASTIC_SECONDS).clamp(0., 1.) as f32)
+    }
+
+    pub(super) fn follows_pointer(&self) -> bool {
+        self.edges.iter().any(Option::is_some)
+    }
+
+    fn hand_frame(&self, mut frame: NSRect, point: NSPoint) -> NSRect {
+        for (i, state) in self.edges.iter().enumerate() {
+            if let Some(state) = state {
+                set_edge(
+                    &mut frame,
+                    i,
+                    state.high,
+                    coordinate(point, i) + state.hand_offset,
+                );
+            }
+        }
+        frame
+    }
+
+    pub(super) fn relinquish_edge(&mut self) {
+        self.edge_refused = true;
+        self.stop_edge_animation();
+    }
+
+    pub(super) fn missed_edge_step(&mut self) {
+        // A dropped display frame is harmless; a repeatedly busy owner
+        // gets the rest of the gesture. Do not retry the same IPC here.
+        if self.missed_edge_step {
+            self.relinquish_edge();
+        }
+        self.missed_edge_step = true;
+    }
+
+    pub(super) fn edge_frame(
+        &mut self,
+        start: (NSRect, NSPoint),
+        native: NSRect,
+        candidate: NSRect,
+        pointer: NSPoint,
+        now: Instant,
+        animate: bool,
+    ) -> Option<NSRect> {
+        if self.edge_refused {
+            return None;
+        }
+        let (start, origin) = start;
+        let mut frame = native;
+        for (i, held) in self.held.into_iter().enumerate() {
+            // Only take a handle whose physical edge is the solved divider.
+            // Mirrored outer handles and centred panes keep native ownership.
+            let pull = held.filter(|p| p.move_high == p.stop.high);
+            if self.edges[i].is_none()
+                && let Some(p) = pull
+            {
+                let high = p.move_high;
+                let hand_offset = edge(start, i, high) - coordinate(origin, i);
+                if (hand_offset + coordinate(pointer, i) - edge(native, i, high)).abs() <= 3.
+                    && (edge(candidate, i, !high) - edge(native, i, !high)).abs() <= 1.
+                {
+                    self.edges[i] = Some(EdgeMotion {
+                        high,
+                        hand_offset,
+                        contact: None,
+                        settled: false,
+                        spring: None,
+                    });
+                }
+            }
+            if let Some(state) = &mut self.edges[i] {
+                let pull = pull.filter(|p| p.move_high == state.high);
+                let hand = coordinate(pointer, i) + state.hand_offset;
+                let goal = pull.map_or(hand, |_| edge(candidate, i, state.high));
+                let current = edge(native, i, state.high);
+                if pull.is_none() && state.contact.is_none() && state.spring.is_none() {
+                    continue;
+                }
+                let value = state.sample(current, goal, pull, now, animate);
+                set_edge(&mut frame, i, state.high, value);
+            }
+        }
+        (frame.size.width >= 80. && frame.size.height >= 60.).then_some(ax::integral_frame(frame))
     }
 }
 impl Drag {
@@ -153,6 +347,7 @@ impl Drag {
         if !self.resized || workspace != Some(self.space) {
             return None;
         }
+        let frame = self.magnet.hand_frame(frame, point);
         let from = match self.magnet.from {
             Some(r) => r,
             None => {
@@ -241,28 +436,12 @@ fn glow_frame(i: usize, seam: f64, anchor: f64, slot: NSRect) -> NSRect {
     let (cross, size) = axis(slot, 1 - i);
     let len = LENGTH.min(size).max(1.);
     let along = (anchor - len / 2.).clamp(cross, cross + (size - len).max(0.));
-    // Transparent room for the spring on both sides; no pixels outside the
-    // span of the tile along the seam.
-    let thickness = WIDTH + 2. * TRAVEL;
+    let thickness = WIDTH;
     let start = seam - thickness / 2.;
     if i == 0 {
         rect(start, along, thickness, len)
     } else {
         rect(along, start, len, thickness)
-    }
-}
-
-fn elastic_offsets(i: usize, from: f64) -> [f64; 4] {
-    // WindowServer is y-down; a layer's translation in AppKit is y-up.
-    let from = (if i == 0 { from } else { -from }).clamp(-TRAVEL, TRAVEL);
-    [from, -0.14 * from, 0.025 * from, 0.]
-}
-
-fn elastic_axis(i: usize) -> &'static NSString {
-    if i == 0 {
-        ns_string!("transform.translation.x")
-    } else {
-        ns_string!("transform.translation.y")
     }
 }
 
@@ -292,6 +471,7 @@ struct Glow {
     anchor: f64,
     peak: f64,
     strength: f32,
+    exit_level: Option<f32>,
 }
 
 impl Glow {
@@ -345,6 +525,7 @@ impl Glow {
                 anchor: 0.,
                 peak: 0.,
                 strength: 1.,
+                exit_level: None,
             }
         }
     }
@@ -393,30 +574,6 @@ impl Glow {
         self.strength = strength;
     }
 
-    fn spring(&self, i: usize, from: f64) {
-        if from.abs() < 0.5 {
-            // Still flash once if the incoming sample landed exactly on the tick.
-            self.flash();
-            return;
-        }
-        unsafe {
-            let animation: Retained<AnyObject> =
-                msg_send![class!(CAKeyframeAnimation), animationWithKeyPath:elastic_axis(i)];
-            let values = numbers(elastic_offsets(i, from));
-            let times = numbers([0., 0.37, 0.68, 1.]);
-            let ease_out: Obj =
-                msg_send![class!(CAMediaTimingFunction), functionWithName:ns_string!("easeOut")];
-            let ease: Obj = msg_send![class!(CAMediaTimingFunction), functionWithName:ns_string!("easeInEaseOut")];
-            let functions = [ease_out, ease, ease];
-            let _: () = msg_send![&animation,setValues:values];
-            let _: () = msg_send![&animation,setKeyTimes:times];
-            let _: () = msg_send![&animation,setTimingFunctions:objects(&functions)];
-            let _: () = msg_send![&animation,setDuration:ELASTIC_SECONDS];
-            let _: () = msg_send![&*self.stroke,addAnimation:&*animation,forKey:ns_string!("amspace.magnetic.capture")];
-        }
-        self.flash();
-    }
-
     fn flash(&self) {
         unsafe {
             let flash: Retained<AnyObject> =
@@ -435,7 +592,6 @@ impl Glow {
 
     fn stop_elastic(&self) {
         unsafe {
-            let _: () = msg_send![&*self.stroke,removeAnimationForKey:ns_string!("amspace.magnetic.capture")];
             let _: () = msg_send![&self.bands[FLASH],removeAnimationForKey:ns_string!("amspace.magnetic.flash")];
         }
     }
@@ -476,56 +632,79 @@ impl Feedback {
     pub(super) fn update(
         &mut self,
         drag: &Drag,
-        frames: &[(u32, NSRect)],
         point: NSPoint,
+        geometry: (NSRect, Option<NSRect>),
         rgb: [f64; 3],
         animated: bool,
     ) {
-        let marks = drag.magnet.held.map(|p| p.map(|p| p.stop));
-        if marks == [None; 2] {
-            self.hide();
-            return;
-        }
-        let Some((_, window)) = frames.iter().find(|(id, _)| *id == drag.id) else {
-            self.hide();
-            return;
-        };
-        let slot = drag.baseline.slot_frame(drag.id, *window);
+        // The entire panel stays in the gap outside the actual window, not
+        // the proposed geometry. Its level also stays below the grabbed pane.
+        let (native, pending) = geometry;
         let mut tick = false;
-        for (i, (old, current)) in self.shown.into_iter().zip(drag.magnet.held).enumerate() {
-            if let Some(pull) = current {
-                let stop = pull.stop;
-                let (base, span) = axis(drag.area, i);
-                let entered = old != Some(stop);
+        for (i, current) in drag.magnet.held.into_iter().enumerate() {
+            let old = self.shown[i];
+            let driven = drag.magnet.driven(i);
+            let departure = if driven && current.is_none() {
+                drag.magnet.departure(i)
+            } else {
+                None
+            };
+            if let Some(stop) = current
+                .map(|p| p.stop)
+                .or(old.filter(|_| departure.is_some()))
+            {
+                let high = stop.high;
+                let entered = current.is_some()
+                    && (old != Some(stop)
+                        || self.glows[i]
+                            .as_ref()
+                            .is_some_and(|g| g.exit_level.is_some()));
                 let cursor = if i == 0 { point.y } else { point.x };
                 let anchor = if entered {
                     cursor
                 } else {
                     self.glows[i].as_ref().map_or(cursor, |g| g.anchor)
                 };
-                let frame = glow_frame(i, stop.center(base, span), anchor, slot);
+                // AX can return before WindowServer publishes. Reserve both
+                // extents for that frame, never draw over an in-flight edge.
+                let observed = edge(native, i, high);
+                let next = pending.map_or(observed, |r| edge(r, i, high));
+                let center = if high {
+                    observed.max(next) + GAP / 2.
+                } else {
+                    observed.min(next) - GAP / 2.
+                };
+                let frame = glow_frame(i, center, anchor, native);
                 let glow = self.glows[i].get_or_insert_with(|| Glow::new(i, frame, rgb));
                 glow.anchor = anchor;
-                glow.place(i, frame, pull.strength as f32);
+                let strength = if let Some(pull) = current {
+                    glow.exit_level = None;
+                    pull.strength as f32
+                } else {
+                    *glow.exit_level.get_or_insert(glow.strength) * departure.unwrap_or_default()
+                };
+                glow.place(i, frame, strength);
+                self.shown[i] = Some(stop);
                 if entered {
                     if old.is_some() {
                         glow.stop_elastic();
                     }
                     if animated {
-                        glow.spring(i, pull.offset);
+                        glow.flash();
                     }
                     unsafe {
-                        let _: () = msg_send![&*glow.panel,orderWindow:1isize,relativeTo:isize::try_from(drag.id).unwrap()];
+                        let _: () = msg_send![&*glow.panel,orderWindow:-1isize,relativeTo:isize::try_from(drag.id).unwrap()];
                     }
                     tick = true;
                 }
             } else if old.is_some()
-                && let Some(glow) = &self.glows[i]
+                && let Some(glow) = &mut self.glows[i]
             {
                 glow.hide();
+                glow.exit_level = None;
+                self.shown[i] = None;
             }
         }
-        self.shown = marks;
         if tick {
             unsafe {
                 // NSHapticFeedbackPatternAlignment / DrawCompleted. AppKit observes
@@ -544,11 +723,9 @@ impl Feedback {
 
     pub(super) fn has_elastic(&self, i: usize) -> bool {
         self.glows[i].as_ref().is_some_and(|g| unsafe {
-            let translation: Obj =
-                msg_send![&*g.stroke,animationForKey:ns_string!("amspace.magnetic.capture")];
             let flash: Obj =
                 msg_send![&g.bands[FLASH],animationForKey:ns_string!("amspace.magnetic.flash")];
-            !translation.is_null() || !flash.is_null()
+            !flash.is_null()
         })
     }
 
@@ -562,19 +739,6 @@ impl Feedback {
 
     pub(super) fn panel(&self, i: usize) -> Option<&AnyObject> {
         self.glows[i].as_ref().map(|g| &*g.panel)
-    }
-
-    pub(super) fn presented_offset(&self, i: usize) -> Option<f64> {
-        let glow = self.glows[i].as_ref()?;
-        unsafe {
-            let layer: Obj = msg_send![&*glow.stroke, presentationLayer];
-            if layer.is_null() {
-                return None;
-            }
-            let value: Obj = msg_send![layer,valueForKeyPath:elastic_axis(i)];
-            let offset: f64 = msg_send![value, doubleValue];
-            Some(if i == 0 { offset } else { -offset })
-        }
     }
 }
 

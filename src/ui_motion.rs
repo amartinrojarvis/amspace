@@ -1,5 +1,5 @@
-//! Latest sample wins. The system owns the grabbed window; the display link
-//! clocks only pending work on our guide, and stays paused while the hand rests.
+//! Latest sample wins. Shares the display link with bounded magnetic edge
+//! transitions; it pauses between samples and after the spring settles.
 use super::*;
 use crate::interaction_trace::{self as trace, Counter, Stage, Token};
 
@@ -172,31 +172,34 @@ fn sample(target: Obj, generation: u64, p: NSPoint, token: Token) {
                 f.armed = false;
             }
         }
-        if f.armed {
-            return;
-        }
-        f.armed = true;
-        // Onset is not delayed by a vblank. For continuous input, never run
-        // an independent repeating timer on a 60/120 Hz (or variable) display.
-        let Some(last) = f.last else {
-            schedule_app_callback(target, sel!(tileMotionFrame:), 0.);
-            return;
-        };
-        if f.display.is_none() {
-            f.display = Display::for_point(p, target, sel!(tileMotionFrame:));
-        }
-        if let Some(link) = f.display.as_ref().and_then(|d| d.link.as_ref()) {
-            unsafe {
-                let _: () = msg_send![link,setPaused:false];
-            }
-        } else {
-            schedule_app_callback(
-                target,
-                sel!(tileMotionFrame:),
-                (1. / 60. - last.elapsed().as_secs_f64()).max(0.),
-            );
-        }
+        arm(f, target, p);
     });
+}
+
+fn arm(f: &mut Frames, target: Obj, p: NSPoint) {
+    if f.armed {
+        return;
+    }
+    f.armed = true;
+    // Onset is not delayed by a vblank. Continuous work follows the display.
+    let Some(last) = f.last else {
+        schedule_app_callback(target, sel!(tileMotionFrame:), 0.);
+        return;
+    };
+    if f.display.is_none() {
+        f.display = Display::for_point(p, target, sel!(tileMotionFrame:));
+    }
+    if let Some(link) = f.display.as_ref().and_then(|d| d.link.as_ref()) {
+        unsafe {
+            let _: () = msg_send![link,setPaused:false];
+        }
+    } else {
+        schedule_app_callback(
+            target,
+            sel!(tileMotionFrame:),
+            (1. / 60. - last.elapsed().as_secs_f64()).max(0.),
+        );
+    }
 }
 pub(super) extern "C-unwind" fn frame(target: Obj, _: Sel, sender: Obj) {
     let scheduled = FRAMES.with_borrow_mut(|f| {
@@ -250,6 +253,14 @@ pub(super) extern "C-unwind" fn frame(target: Obj, _: Sel, sender: Obj) {
         });
         app.tile_manager
             .mouse_motion(Retained::as_ptr(&app.defaults) as Obj, point, period);
+        if app.tile_manager.animating_magnetic_edge() {
+            FRAMES.with_borrow_mut(|f| {
+                if f.active && f.latest.is_none() {
+                    f.latest = Some((point, Token::EMPTY));
+                    arm(f, target, point);
+                }
+            });
+        }
         sync_capture(app);
         app.update_tile_timer();
     }) {

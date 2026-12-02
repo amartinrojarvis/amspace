@@ -1070,7 +1070,7 @@ pub fn set_frame_step(
     previous: objc2_foundation::NSRect,
     next: objc2_foundation::NSRect,
 ) -> bool {
-    frame_step(window, previous, next, true, || true)
+    frame_step(window, previous, next, true, || true, 0.08)
 }
 pub(crate) fn set_frame_step_while(
     window: Cf,
@@ -1078,7 +1078,21 @@ pub(crate) fn set_frame_step_while(
     next: objc2_foundation::NSRect,
     proceed: impl Fn() -> bool,
 ) -> bool {
-    frame_step(window, previous, next, false, proceed)
+    frame_step(window, previous, next, false, proceed, 0.08)
+}
+
+/// Held resize must not wait on a busy application for the ordinary AX budget.
+pub(crate) fn set_grabbed_frame_step(
+    window: Cf,
+    previous: objc2_foundation::NSRect,
+    next: objc2_foundation::NSRect,
+    proceed: impl Fn() -> bool,
+) -> bool {
+    let accepted = frame_step(window, previous, next, false, proceed, 0.016);
+    if !window.is_null() && unsafe { CFGetTypeID(window) == AXUIElementGetTypeID() } {
+        let _ = unsafe { AXUIElementSetMessagingTimeout(window, 0.08) };
+    }
+    accepted
 }
 fn frame_step(
     window: Cf,
@@ -1086,6 +1100,7 @@ fn frame_step(
     next: objc2_foundation::NSRect,
     refresh: bool,
     proceed: impl Fn() -> bool,
+    timeout: f32,
 ) -> bool {
     let next = integral_frame(next);
     let changed = frame_changes(integral_frame(previous), next);
@@ -1098,7 +1113,12 @@ fn frame_step(
     if refresh {
         crate::desktop_mode::refresh();
     }
-    if !proceed() || !geometry_allowed() || !bounded_window(window) {
+    if !proceed()
+        || !geometry_allowed()
+        || window.is_null()
+        || unsafe { CFGetTypeID(window) != AXUIElementGetTypeID() }
+        || unsafe { AXUIElementSetMessagingTimeout(window, timeout) } != 0
+    {
         return false;
     }
     unsafe extern "C" {

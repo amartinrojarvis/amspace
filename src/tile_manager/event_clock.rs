@@ -147,6 +147,14 @@ impl Manager {
             .chain(&self.gesture_candidates)
             .any(|d| d.id == id && pid.is_none_or(|pid| d.pid == pid))
     }
+    pub(crate) fn animating_magnetic_edge(&self) -> bool {
+        !self.magnet_disabled
+            && self
+                .drag
+                .as_ref()
+                .is_some_and(|d| d.magnet.animating_edge())
+    }
+
     pub(crate) fn mouse_motion(&mut self, defaults: Obj, point: NSPoint, period: Duration) {
         if !self.native_pointer_captured()
             || self.tab_drag.is_some()
@@ -170,6 +178,9 @@ impl Manager {
         self.events.reduced = reduced;
         if reduced {
             self.animated = Some(false);
+            if let Some(drag) = &mut self.drag {
+                drag.magnet.stop_edge_animation();
+            }
             self.magnet_glow.stop_elastic();
         }
     }
