@@ -649,9 +649,134 @@ pub(super) fn check_transfer(
         finish_placements(manager, &frames)?;
         manager.trim_overlays(strips, 0);
         assert_finished(manager)?;
+        if from == destination
+            && !grouped
+            && let Some(neighbor) = target_id
+        {
+            check_drag_after_transfer(manager, id, to, neighbor, from, target)?;
+        }
     }
     println!(
         "PASS: los pans AppKit operaron en dos pantallas físicas: cancelación, fuera de área, pestaña oculta a mosaico vacío, apilado y regreso independiente con ⌥; Space y marcos AX/WindowServer confirmados."
+    );
+    Ok(())
+}
+
+fn check_drag_after_transfer(
+    manager: &mut Manager,
+    id: u32,
+    space: Workspace,
+    neighbor: u32,
+    other: Workspace,
+    other_point: NSPoint,
+) -> Result<(), String> {
+    let suite = NSString::from_str(&format!(
+        "amspace.fixture.second-drag.{}",
+        std::process::id()
+    ));
+    let defaults: Allocated<AnyObject> = unsafe { msg_send![class!(NSUserDefaults), alloc] };
+    let defaults: Retained<AnyObject> = unsafe { msg_send![defaults, initWithSuiteName:&*suite] };
+    let prefs = Retained::as_ptr(&defaults) as Obj;
+    let area = manager
+        .active_areas
+        .iter()
+        .find_map(|&(key, area)| (key == space).then_some(area))
+        .ok_or("Sin área del segundo arrastre")?;
+    let other_area = manager
+        .active_areas
+        .iter()
+        .find_map(|&(key, area)| (key == other).then_some(area))
+        .ok_or("Sin área de la otra pantalla")?;
+    let pid = manager.windows[&id].pid;
+    let start = ws::owned_visible_frame(pid, id).ok_or("Sin marco de la ventana trasladada")?;
+    let down = NSPoint::new(start.origin.x + 45., start.origin.y + 32.);
+    let tile = manager.desktops[&space]
+        .frames(area, 10.)
+        .into_iter()
+        .find_map(|(id, frame)| (id == neighbor).then_some(frame))
+        .ok_or("Sin vecino para el segundo arrastre")?;
+    let release = NSPoint::new(
+        tile.origin.x + tile.size.width * 0.5,
+        tile.origin.y + tile.size.height * 0.7,
+    );
+    let intent = DropIntent::Window(neighbor, Zone::Center);
+    let mut expected = manager.desktops[&space]
+        .proposed_drop(id, intent, area, 10.)
+        .ok_or("El segundo arrastre no admite el intercambio propuesto")?;
+    expected.fit(area, 10.);
+    let mut moved = start;
+    moved.origin.x += 32. * (release.x - down.x).signum();
+    moved.origin.y += 32. * (release.y - down.y).signum();
+    if !ax::set_frame(manager.windows[&id].element.0, moved) {
+        return Err("AX rechazó el segundo movimiento del fixture".into());
+    }
+    finish_placements(manager, &[(id, moved)])?;
+    // AppKit can deliver the native down after the fixture's titlebar has
+    // moved. Do not refresh membership between the tab transfer and this down.
+    let grab = check_event_recipient(id, pid, down, moved, true)?;
+    manager.mouse_event(prefs, true, down, Some(grab));
+    manager.mouse_motion(prefs, release, Duration::from_millis(16));
+    if !manager.drag.as_ref().is_some_and(|drag| {
+        drag.id == id && near(drag.start, start) && drag.drop == Some((space, intent))
+    }) {
+        return Err(
+            "La ventana recién trasladada no ofreció intercambio en su segundo arrastre".into(),
+        );
+    }
+    manager.mouse_event(prefs, false, release, None);
+    if manager.desktops[&space] != expected {
+        return Err("La ventana recién trasladada no confirmó el intercambio al soltar".into());
+    }
+    while manager.drain_direct() {}
+    place_layout(manager, space, area)?;
+
+    let start = ws::owned_visible_frame(pid, id).ok_or("Sin marco tras el intercambio")?;
+    let down = NSPoint::new(start.origin.x + 45., start.origin.y + 32.);
+    let grab = crate::tile_mouse::Grab {
+        id,
+        pid,
+        frame: start,
+    };
+    manager.mouse_event(prefs, true, down, Some(grab));
+    // The local fixture does not inject a global titlebar drag. Reproduce
+    // the compositor's destination membership and frame before mouse-up.
+    if space.1 != other.1 && !crate::window_move::request(id, other.1) {
+        return Err("macOS no aceptó el cambio de Space del fixture".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while spaces::window_space(id) != Some(other.1) {
+        if Instant::now() >= deadline {
+            return Err("macOS no confirmó el cambio de Space del fixture".into());
+        }
+        super::diagnostics::pump(0.012);
+    }
+    let moved = restoration_frame(start, area, other_area);
+    if !ax::set_frame(manager.windows[&id].element.0, moved) {
+        return Err("AX rechazó el movimiento previo a regresar a la otra pantalla".into());
+    }
+    finish_placements(manager, &[(id, moved)])?;
+    manager.mouse_motion(prefs, other_point, Duration::from_millis(16));
+    if !manager
+        .drag
+        .as_ref()
+        .is_some_and(|drag| drag.id == id && drag.drop.is_some_and(|(key, _)| key == other))
+    {
+        return Err("La ventana recién trasladada no mostró un destino en la otra pantalla".into());
+    }
+    manager.mouse_event(prefs, false, other_point, None);
+    if manager.desktops[&space].order.contains(&id)
+        || !manager.desktops[&other].order.contains(&id)
+        || manager.windows[&id].space != other
+        || manager.pending_drop.is_some()
+    {
+        return Err("La ventana recién trasladada no confirmó la nueva pantalla".into());
+    }
+    while manager.drain_direct() {}
+    place_layout(manager, space, area)?;
+    place_layout(manager, other, other_area)?;
+    assert_finished(manager)?;
+    println!(
+        "PASS: tras sacar la pestaña, la misma ventana intercambia con un down tardío y vuelve a cruzar de pantalla por el título."
     );
     Ok(())
 }

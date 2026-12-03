@@ -166,18 +166,19 @@ impl Manager {
         // A window can belong to the receiving Space before its old frame
         // intersects that display. Require visibility to confirm placement,
         // not to issue the first AX request.
-        let at_target = ws::owned_visible_frame(drop.pid, drop.id)
-            .is_some_and(|frame| near(frame, tab.frame))
-            && ax::geometry(window.element.0)
-                .is_some_and(|(p, s)| near(NSRect::new(p, s), tab.frame));
-        let confirmed = tab.observed_arrival && at_target;
-        tab.observed_arrival = at_target;
-        let write_due = !at_target
+        let at_target = ws::owned_visible_frame(drop.pid, drop.id).filter(|&frame| {
+            near(frame, tab.frame)
+                && ax::geometry(window.element.0)
+                    .is_some_and(|(p, s)| near(NSRect::new(p, s), tab.frame))
+        });
+        let confirmed = at_target.filter(|_| tab.observed_arrival);
+        tab.observed_arrival = at_target.is_some();
+        let write_due = at_target.is_none()
             && tab.writes < 2
             && tab
                 .last_write
                 .is_none_or(|at| now.duration_since(at) >= Duration::from_millis(120));
-        if confirmed || write_due {
+        if confirmed.is_some() || write_due {
             if write_due {
                 match ws::owner_pid(drop.id) {
                     Some(pid) if pid == drop.pid => {}
@@ -221,10 +222,10 @@ impl Manager {
                 !crate::ui::input_boundary_pending()
             });
         }
-        if !confirmed {
+        let Some(frame) = confirmed else {
             self.pending_drop = Some(drop);
             return;
-        }
+        };
         let Some(ids) = ws::all_window_ids() else {
             self.pending_drop = Some(drop);
             return;
@@ -240,10 +241,10 @@ impl Manager {
             return;
         }
         let tab = *drop.tab.take().unwrap();
-        self.commit_tab_transfer(drop, tab);
+        self.commit_tab_transfer(drop, tab, frame);
     }
 
-    fn commit_tab_transfer(&mut self, drop: PendingDrop, tab: Transfer) {
+    fn commit_tab_transfer(&mut self, drop: PendingDrop, tab: Transfer, frame: NSRect) {
         let id = drop.id;
         self.cancel_window_placement(id);
         if let Some(source) = self.desktops.get_mut(&drop.source) {
@@ -266,6 +267,18 @@ impl Manager {
             },
         );
         self.applied.insert(id, tab.frame);
+        // A new native mouse-down can arrive after this window has already
+        // moved again, before the next membership scan. Keep the confirmed
+        // compositor frame in its new workspace, not the requested target.
+        self.observed_frames.insert(
+            id,
+            ObservedFrame {
+                pid: drop.pid,
+                space: drop.destination,
+                area: tab.destination_area,
+                frame,
+            },
+        );
         self.queue_direct(drop.destination, id);
         self.queue_direct(drop.source, id);
         self.invalidate();

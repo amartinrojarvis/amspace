@@ -2,6 +2,8 @@
 
 `--check-tab-transfer` pasó en Apple Silicon con dos monitores físicos, uno en vertical, y Spaces separados. Con tres ventanas AppKit desechables se verificaron la previsualización sin mover la ventana, la cancelación, la soltada fuera del área útil, la entrada de una pestaña oculta en un mosaico vacío, el apilado en destino y el regreso independiente con ⌥. Se contrastaron el grupo que queda en origen y el Space y los marcos finales por AX y WindowServer. El diagnóstico entrega eventos locales a AppKit; no mide el gesto físico ni verifica la configuración de Space compartido.
 
+Se reprodujo sobre 0.10.27 que una ventana recién separada en otra pantalla no ofrecía intercambio si el `mouseDown` global llegaba después de que ya se había desplazado el marco. El mismo diagnóstico pasa tras corregirlo: comprueba el intercambio por la barra de título antes de cualquier nuevo inventario y el posterior regreso de esa ventana a la otra pantalla. Las ventanas y los marcos AX/WindowServer son reales; el fixture entrega los eventos localmente y simula la transición nativa de Space al cruzar con la barra de título.
+
 `--check-tab-close` volvió a pasar sus 246 variantes locales. Su soltada inválida se prueba fuera de todos los mosaicos visibles: salir del área de origen ya no significa cancelar si el puntero está sobre otro mosaico. En una copia sin cambios ajenos pasaron 344 pruebas y se compiló el bundle universal; no se ejecutó en un Mac Intel.
 
 ## Desarrollo — Guía magnética fija
