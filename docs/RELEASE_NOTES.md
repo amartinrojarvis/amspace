@@ -1,14 +1,14 @@
-AMSpace 0.10.26 — Guía magnética fija
+AMSpace 0.10.27 — Arrastra pestañas entre pantallas
 
-El brillo marca una posición fija: un tercio, la mitad o dos tercios, en vertical y horizontal. Solo se mueve el borde real de la ventana: al acercarse, el imán lo atrae hacia la guía; si sigues tirando, vuelve suavemente hacia el puntero.
+Arrastra una pestaña activa u oculta directamente al mosaico visible de otra pantalla, incluso si está vacío. La previsualización indica dónde quedará antes de soltarla. No hace falta separarla primero.
 
-La guía queda detrás de la ventana para no tapar el contorno. Reducir movimiento desactiva el rebote. Puedes desactivar el imán en Ajustes → Mosaico → Bordes magnéticos.
+Puedes apilarla en el destino o mantener ⌥ al soltar para dejarla como ventana independiente. Las dos distribuciones se actualizan cuando macOS confirma el traslado.
 
 English
 
-The highlight marks a fixed position: one third, halfway or two thirds, on either axis. Only the real window edge moves: it is pulled toward the guide as it approaches and eases back toward the pointer when you pull away.
+Drag an active or inactive tab directly into the visible tiling layout on another display, even if it is empty. The preview shows where the window will land. No need to detach it first.
 
-The guide sits behind the window and leaves its outline crisp. Reduce Motion disables the bounce. Turn snapping off under Settings → Mosaic → Magnetic edges.
+Drop it into a stack or hold ⌥ on release to keep it as a separate tile. Both layouts update once macOS confirms the move.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
