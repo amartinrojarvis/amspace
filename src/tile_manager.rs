@@ -33,6 +33,7 @@ pub mod diagnostics;
 mod drag_diagnostics;
 pub(crate) mod organization;
 pub(crate) mod scenes;
+mod tab_transfer;
 pub(crate) mod window_diagnosis;
 
 fn centered_resize_request(
@@ -330,11 +331,19 @@ struct TabDrag {
     destination: Option<Desktop>,
     targets: Vec<(u32, NSRect)>,
     intent: Option<DropIntent>,
+    remote: Option<TabDestination>,
     grouped: bool,
     proposed: Option<Desktop>,
     reorder: Option<usize>,
     float_drop_enabled: bool,
     float_hover: bool,
+}
+
+struct TabDestination {
+    space: Workspace,
+    area: NSRect,
+    baseline: Desktop,
+    targets: TileFrames,
 }
 
 impl TabDrag {
@@ -359,20 +368,40 @@ impl TabDrag {
         minimums: &HashMap<u32, objc2_foundation::NSSize>,
         final_sample: bool,
     ) -> bool {
-        let intent = (self.reorder.is_none() && !self.float_hover && contains(self.area, point))
-            .then(|| crate::tiling::slot_drop_intent(&self.targets, point, self.grouped))
-            .flatten()
-            .map(|intent| match intent {
-                DropIntent::Group(id) if id == self.id && self.destination.is_some() => {
-                    DropIntent::Window(id, Zone::Center)
+        let intent = if self.reorder.is_some() || self.float_hover {
+            None
+        } else if let Some(remote) = &self.remote {
+            if remote.baseline.order.is_empty() {
+                Some(DropIntent::Screen(Zone::Center))
+            } else {
+                crate::tiling::slot_drop_intent(&remote.targets, point, self.grouped)
+            }
+        } else if contains(self.area, point) {
+            crate::tiling::slot_drop_intent(&self.targets, point, self.grouped).map(|intent| {
+                match intent {
+                    DropIntent::Group(id) if id == self.id && self.destination.is_some() => {
+                        DropIntent::Window(id, Zone::Center)
+                    }
+                    _ => intent,
                 }
-                _ => intent,
-            });
+            })
+        } else {
+            None
+        };
         if intent == self.intent && !final_sample {
             return false;
         }
         self.intent = intent;
         self.proposed = intent.and_then(|intent| {
+            if let Some(remote) = &self.remote {
+                return arrival_proposal(
+                    &remote.baseline,
+                    self.id,
+                    Some(intent),
+                    remote.area,
+                    Some(minimums),
+                );
+            }
             let (desktop, intent) = match intent {
                 DropIntent::Group(target) => {
                     // The provisional independent tile does not exist yet.
@@ -393,6 +422,9 @@ impl TabDrag {
     /// Explain an already rejected proposal using its original destination.
     fn rejection(&self) -> Option<&'static str> {
         let intent = self.intent?;
+        if let Some(remote) = &self.remote {
+            return Some(drop_rejection(&remote.baseline, self.id, Some(intent)));
+        }
         let desktop = match intent {
             // The provisional independent tile does not exist yet.
             DropIntent::Group(_) => &self.baseline,
@@ -404,15 +436,21 @@ impl TabDrag {
     /// The virtual hit box the hovered intent was resolved against, so a
     /// rejected hover still gets a plate of the right shape.
     fn hovered_slot(&self) -> Option<NSRect> {
+        let (targets, area) = self
+            .remote
+            .as_ref()
+            .map_or((self.targets.as_slice(), self.area), |remote| {
+                (remote.targets.as_slice(), remote.area)
+            });
         let id = match self.intent? {
             DropIntent::Group(id) | DropIntent::Window(id, _) => id,
-            DropIntent::Screen(_) => return Some(self.area),
+            DropIntent::Screen(_) => return Some(area),
         };
-        self.targets
+        targets
             .iter()
             .find(|(member, _)| *member == id)
             .map(|(_, frame)| *frame)
-            .or(Some(self.area))
+            .or(Some(area))
     }
 }
 
@@ -605,7 +643,9 @@ struct PendingDrop {
     destination: Workspace,
     intent: Option<DropIntent>,
     expires: Instant,
+    tab: Option<Box<tab_transfer::Transfer>>,
 }
+
 #[derive(Clone, Copy)]
 struct MonitorHandoff {
     destination: Workspace,
@@ -1712,6 +1752,7 @@ impl Manager {
                     destination,
                     targets,
                     intent: None,
+                    remote: None,
                     grouped,
                     proposed: None,
                     reorder: members.iter().position(|member| *member == id),
@@ -1750,18 +1791,7 @@ impl Manager {
                 let Some(ids) = ws::all_window_ids() else {
                     return Rejected;
                 };
-                if drag
-                    .baseline
-                    .order
-                    .iter()
-                    .chain(drag.baseline.groups().iter().flat_map(|g| &g.members))
-                    .any(|member| {
-                        !self
-                            .windows
-                            .get(member)
-                            .is_some_and(|w| ids.contains(&(w.pid, *member)))
-                    })
-                {
+                if !self.tab_members_present(drag.space, &drag.baseline, &ids) {
                     return Rejected;
                 }
                 let window = &self.windows[&id];
@@ -1786,10 +1816,18 @@ impl Manager {
                 }
                 if drag.proposed.is_none() {
                     if drag.intent.is_some() {
-                        self.interaction_error =
-                            Some(drop_rejection(&drag.baseline, id, drag.intent).to_string());
+                        self.interaction_error = drag.rejection().map(str::to_owned);
                     }
                     return Rejected;
+                }
+                if drag.remote.is_some() {
+                    return match self.start_tab_transfer(drag, &ids) {
+                        Ok(()) => Tracking,
+                        Err(error) => {
+                            self.interaction_error = Some(error.into());
+                            Rejected
+                        }
+                    };
                 }
                 if !ax::focus(window.element.0, window.pid) {
                     return Rejected;
@@ -1811,23 +1849,55 @@ impl Manager {
         }) else {
             return;
         };
-        let reorder = strip.reorder_target(drag.id, location, scroll);
+        let source = drag.space;
         let point = NSPoint::new(
             strip.frame.origin.x + location.x,
             strip.frame.origin.y + strip.frame.size.height - location.y,
         );
+        let remote = self
+            .active_areas
+            .iter()
+            .find(|(space, area)| *space != source && contains(*area, point))
+            .and_then(|&(space, area)| Some((space, area, self.desktops.get(&space)?)));
+        let reorder = if remote.is_some() {
+            strip.clear_marker();
+            None
+        } else {
+            strip.reorder_target(drag.id, location, scroll)
+        };
         let drag = self.tab_drag.as_mut().unwrap();
+        let switched = match (&drag.remote, remote) {
+            (None, None) => false,
+            (Some(old), Some((space, area, desktop)))
+                if old.space == space && old.area == area && &old.baseline == desktop =>
+            {
+                false
+            }
+            (_, remote) => {
+                drag.remote = remote.map(|(space, area, desktop)| TabDestination {
+                    space,
+                    area,
+                    baseline: desktop.clone(),
+                    targets: desktop.frames(area, 10.),
+                });
+                drag.intent = None;
+                drag.proposed = None;
+                true
+            }
+        };
         let old_hover = drag.float_hover;
         let old_reorder = drag.reorder;
         drag.reorder = reorder;
         let hint = drag.update_float_zone(point, float_enabled);
+        let target_area = drag.remote.as_ref().map_or(drag.area, |remote| remote.area);
         let changed = drag.update_destination(point, &self.minimum_sizes, !scroll)
+            || switched
             || reorder != old_reorder
             || old_hover != drag.float_hover;
         let frame = if changed {
             drag.proposed.as_ref().and_then(|desktop| {
                 desktop
-                    .window_frames(drag.area, 10.)
+                    .window_frames(target_area, 10.)
                     .into_iter()
                     .find_map(|(id, frame)| (id == drag.id).then_some(frame))
             })
@@ -2722,6 +2792,11 @@ impl Manager {
         self.space_quiet_until = Some(until);
         self.space_settle = Some(until + Duration::from_millis(600));
         self.membership_grace.since.clear();
+        // A tab's destination was chosen against two specific visible models.
+        // Unlike a native window drag, it may not span a presentation change.
+        if self.tab_transfer_pending() {
+            self.pending_drop = None;
+        }
         if let Some(drop) = &mut self.pending_drop {
             drop.expires = drop.expires.max(until + Duration::from_millis(700));
         }
@@ -4804,6 +4879,27 @@ impl Manager {
         if self.waiting_for_space(Instant::now()) {
             return;
         }
+        if self.tab_transfer_pending() {
+            if !place_windows {
+                return;
+            }
+            let drop = self.pending_drop.take().unwrap();
+            match input {
+                Some((true, _, _)) => self.invalidate(),
+                Some((false, _, _)) => {
+                    self.step_tab_transfer(drop);
+                    return;
+                }
+                None => {
+                    if buttons() == 0 {
+                        self.step_tab_transfer(drop);
+                    } else {
+                        self.invalidate();
+                    }
+                    return;
+                }
+            }
+        }
         let down: usize = input.map_or_else(
             || {
                 if self.gesture_captured() || self.pressed {
@@ -5411,6 +5507,7 @@ impl Manager {
                         destination,
                         intent,
                         expires: Instant::now() + Duration::from_millis(700),
+                        tab: None,
                     });
                 }
             }
@@ -9914,6 +10011,7 @@ mod tests {
             destination,
             intent: None,
             expires: now + Duration::from_millis(700),
+            tab: None,
         });
         manager.handoffs.insert(
             1,
@@ -11032,6 +11130,7 @@ mod tests {
                 destination: (2, 8),
                 intent: Some(DropIntent::Screen(Zone::Top)),
                 expires: Instant::now() + Duration::from_millis(700),
+                tab: None,
             }),
             ..Default::default()
         };
@@ -11471,6 +11570,7 @@ mod tests {
             destination,
             targets,
             intent: None,
+            remote: None,
             grouped: true,
             proposed: Some(proposed),
             reorder: None,
@@ -11958,6 +12058,7 @@ mod tab_destination_tests {
             destination,
             targets,
             intent: None,
+            remote: None,
             grouped: true,
             proposed: None,
             reorder: None,

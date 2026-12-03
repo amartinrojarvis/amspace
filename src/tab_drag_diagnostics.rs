@@ -34,8 +34,19 @@ fn finish_placements(manager: &mut Manager, expected: &[(u32, NSRect)]) -> Resul
             return Ok(());
         }
         if Instant::now() >= deadline {
+            let actual: Vec<_> = expected
+                .iter()
+                .map(|(id, _)| {
+                    (
+                        *id,
+                        geometry(manager, *id),
+                        ws::bounds(*id),
+                        spaces::window_space(*id),
+                    )
+                })
+                .collect();
             return Err(format!(
-                "La colocación AX/WindowServer no llegó al destino: {expected:?}"
+                "La colocación AX/WindowServer no llegó al destino: {expected:?}; observado (ID, AX, WS, Space): {actual:?}"
             ));
         }
         super::diagnostics::pump(0.012);
@@ -103,6 +114,15 @@ fn button(manager: &Manager, id: u32) -> Result<Retained<AnyObject>, String> {
         let button: Option<Retained<AnyObject>> = msg_send![document, viewWithTag:id as isize];
         button.ok_or_else(|| format!("Sin control E2E del miembro {id}"))
     }
+}
+
+fn outside_workspaces(manager: &Manager, y: f64) -> NSPoint {
+    let leftmost = manager
+        .active_areas
+        .iter()
+        .map(|(_, area)| area.origin.x)
+        .fold(f64::INFINITY, f64::min);
+    NSPoint::new(leftmost - 30., y)
 }
 
 fn end_of_tab(button: &AnyObject) -> NSPoint {
@@ -478,6 +498,164 @@ pub(super) fn check(
     Ok(())
 }
 
+pub(super) fn check_transfer(
+    manager: &mut Manager,
+    ids: &[u32],
+    source: Workspace,
+    source_area: NSRect,
+) -> Result<(), String> {
+    let (destination, destination_area) = manager
+        .active_areas
+        .iter()
+        .copied()
+        .find(|(key, _)| key.0 != source.0)
+        .ok_or("La prueba requiere dos pantallas con escritorios visibles normales.")?;
+    let empty = Desktop::configured(Layout::Grid, None);
+    manager.desktops.insert(destination, empty.clone());
+    prepare(manager, ids, source, source_area, Layout::Spiral, false)?;
+    let source_before = manager.desktops[&source].clone();
+    let id = ids[0];
+    let initial = geometry(manager, id)?;
+    let target = NSPoint::new(
+        destination_area.origin.x + destination_area.size.width * 0.5,
+        destination_area.origin.y + destination_area.size.height * 0.7,
+    );
+    let outside = outside_workspaces(manager, target.y);
+    for (release, delivery) in [
+        (outside, TabPanDelivery::Reentrant),
+        (target, TabPanDelivery::Cancelled),
+    ] {
+        let control = button(manager, id)?;
+        check_tab_pan(manager, &control, target, release, delivery, true, |_| {
+            Ok(())
+        })?;
+        if manager.pending_drop.is_some()
+            || manager.desktops[&source] != source_before
+            || manager.desktops[&destination] != empty
+            || spaces::window_space(id) != Some(source.1)
+            || !near(geometry(manager, id)?, initial)
+        {
+            return Err("Cancelar o soltar fuera del área útil movió la pestaña.".into());
+        }
+        assert_finished(manager)?;
+    }
+
+    // Hidden tab to an empty grid; active tab into the top third of that
+    // tile; active tab back to an occupied grid with Option at release.
+    let active = source_before.groups()[0]
+        .leaf()
+        .ok_or("Sin activa inicial")?;
+    if id == active {
+        return Err("La primera pestaña de prueba debe estar oculta.".into());
+    }
+    let point = |frame: NSRect, fraction| {
+        NSPoint::new(
+            frame.origin.x + frame.size.width * 0.5,
+            frame.origin.y + frame.size.height * fraction,
+        )
+    };
+    for (id, from, to, target_id, fraction, grouped) in [
+        (id, source, destination, None, 0.7, false),
+        (active, source, destination, Some(id), 0.15, true),
+        (active, destination, source, Some(ids[1]), 0.15, false),
+    ] {
+        let to_area = if to == source {
+            source_area
+        } else {
+            destination_area
+        };
+        let from_before = manager.desktops[&from].clone();
+        let to_before = manager.desktops[&to].clone();
+        let tile = target_id
+            .map(|target| {
+                to_before
+                    .frames(to_area, 10.)
+                    .into_iter()
+                    .find(|(id, _)| *id == target)
+                    .map(|(_, frame)| frame)
+                    .ok_or("Sin tile de destino")
+            })
+            .transpose()?
+            .unwrap_or(to_area);
+        let p = point(tile, fraction);
+        let window_before = geometry(manager, id)?;
+        let control = button(manager, id)?;
+        let delivery = if target_id.is_some() && !grouped {
+            TabPanDelivery::Modifiers {
+                hover: false,
+                release: true,
+            }
+        } else {
+            TabPanDelivery::Reentrant
+        };
+        check_tab_pan(manager, &control, p, p, delivery, true, |hover| {
+            if hover
+                .tab_drag
+                .as_ref()
+                .and_then(|drag| drag.remote.as_ref())
+                .map(|r| r.space)
+                != Some(to)
+                || !hover.preview.iter().any(|panel| unsafe {
+                    let shown: bool = msg_send![&**panel, isVisible];
+                    let frame: NSRect = msg_send![&**panel, frame];
+                    shown && overlap(ax_screen_rect(frame, primary_height()), to_area) > 0.
+                })
+                || hover.pending_drop.is_some()
+                || hover.desktops[&from] != from_before
+                || hover.desktops[&to] != to_before
+                || spaces::window_space(id) != Some(from.1)
+                || !near(geometry(hover, id)?, window_before)
+            {
+                return Err(
+                    "La guía no anticipó la pantalla o movió la ventana antes de soltar.".into(),
+                );
+            }
+            Ok(())
+        })?;
+        while let Some(drop) = manager.pending_drop.take() {
+            manager.step_tab_transfer(drop);
+            super::diagnostics::pump(0.032);
+        }
+        if let Some(error) = manager.interaction_error.take() {
+            return Err(format!(
+                "El puente de pestañas no confirmó {from:?} → {to:?}: {error}"
+            ));
+        }
+        let mut expected_from = from_before;
+        expected_from.remove(id);
+        let after = &manager.desktops[&to];
+        if manager.desktops[&from] != expected_from
+            || !after.order.contains(&id)
+            || (grouped && after.tab_strip(id).map(|(members, _)| members.len()) != Some(2))
+            || (!grouped && after.tab_strip(id).is_some())
+            || manager.windows[&id].space != to
+            || spaces::window_space(id) != Some(to.1)
+            || manager.floating.contains(&id)
+        {
+            return Err(format!(
+                "La soltada no confirmó el reparto esperado: {id} {from:?} → {to:?}."
+            ));
+        }
+        let mut frames = Vec::new();
+        let mut strips = 0;
+        for (key, area) in [(source, source_area), (destination, destination_area)] {
+            let desktop = &manager.desktops[&key];
+            let windows = desktop.window_frames(area, 10.);
+            frames.extend(hidden_tab_frames(desktop, &windows));
+            frames.extend(windows.iter().copied());
+            strips = manager.draw_strips(key, &windows, primary_height(), strips, false);
+        }
+        while manager.drain_direct() {}
+        finish_placements(manager, &frames)?;
+        manager.trim_overlays(strips, 0);
+        assert_finished(manager)?;
+    }
+    println!(
+        "PASS: los pans AppKit operaron en dos pantallas físicas: cancelación, fuera de área, pestaña oculta a mosaico vacío, apilado y regreso independiente con ⌥; Space y marcos AX/WindowServer confirmados."
+    );
+    Ok(())
+}
+
 fn check_destinations(
     manager: &mut Manager,
     ids: &[u32],
@@ -633,7 +811,8 @@ fn check_destinations(
         let dragged = button(manager, ids[0])?;
         let (_, targets) = tab_drag_layout(&baseline, ids[0], area);
         let destination = point(targets.last().unwrap().1, 0.7);
-        let outside = NSPoint::new(area.origin.x + area.size.width + 30., destination.y);
+        // Leaving the origin alone can now be a valid drop on a neighbour.
+        let outside = outside_workspaces(manager, destination.y);
         check_tab_pan(
             manager,
             &dragged,
@@ -643,8 +822,11 @@ fn check_destinations(
             true,
             |_| Ok(()),
         )?;
-        if manager.desktops[&space] != baseline || !manager.floating.is_empty() {
-            return Err("Soltar fuera de la pantalla de origen confirmó un tile".into());
+        if manager.pending_drop.is_some()
+            || manager.desktops[&space] != baseline
+            || !manager.floating.is_empty()
+        {
+            return Err("Soltar fuera de todos los mosaicos inició un traslado".into());
         }
         assert_finished(manager)?;
         cases += 1;
@@ -660,6 +842,7 @@ fn check_destinations(
                     destination: space,
                     intent: Some(DropIntent::Group(ids[1])),
                     expires: Instant::now() + Duration::from_millis(700),
+                    tab: None,
                 });
             } else {
                 let frame = baseline

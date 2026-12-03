@@ -45,6 +45,7 @@ fn main() {
         matches!(
             a.as_str(),
             "--check-tab-close"
+                | "--check-tab-transfer"
                 | "--check-tab-focus"
                 | "--check-floating-tabs"
                 | "--check-floating-transfer"

@@ -61,7 +61,14 @@ impl Manager {
         }
         self.events.inventory = true;
     }
+    pub(super) fn cancel_direct_between(&mut self, source: Workspace, destination: Workspace) {
+        self.direct
+            .retain(|batch| batch.key != source && batch.key != destination);
+    }
     pub(crate) fn drain_direct(&mut self) -> bool {
+        if self.tab_transfer_pending() {
+            return false;
+        }
         let Some(mut batch) = self.direct.pop_front() else {
             return false;
         };

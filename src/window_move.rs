@@ -38,7 +38,7 @@ pub fn space_moves_available() -> bool {
         msg_send![class,instancesRespondToSelector:sel!(initWithWindows:spaceID:)]
     }) && crate::sky_bridge::asynchronous_operation().is_some()
 }
-fn request(id: u32, space: u64) -> bool {
+pub(crate) fn request(id: u32, space: u64) -> bool {
     if id == 0 || space == 0 {
         return false;
     }

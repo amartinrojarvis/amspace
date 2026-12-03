@@ -1147,7 +1147,7 @@ pub fn check(mode: &str) -> Result<(), String> {
         );
         return Ok(());
     }
-    if mode == "--check-tab-close" {
+    if matches!(mode, "--check-tab-close" | "--check-tab-transfer") {
         // The production mouse-up compares the whole current topology.
         // The manager still owns only the fixture's windows.
         manager.active_areas = visible_areas;
@@ -1356,6 +1356,9 @@ pub fn check(mode: &str) -> Result<(), String> {
             .ok_or("No se pudo agrupar fixture")?;
     }
     manager.desktops.insert(space, desktop);
+    if mode == "--check-tab-transfer" {
+        return super::drag_diagnostics::check_transfer(&mut manager, &ids, space, area);
+    }
     super::drag_diagnostics::check(&mut manager, &ids, space, area)?;
     send("rename", &mut input, &mut output)?;
     let frames = manager.desktops[&space].window_frames(area, 10.);

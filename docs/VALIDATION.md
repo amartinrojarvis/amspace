@@ -1,3 +1,9 @@
+## Desarrollo — Arrastre de pestañas entre pantallas
+
+`--check-tab-transfer` pasó en Apple Silicon con dos monitores físicos, uno en vertical, y Spaces separados. Con tres ventanas AppKit desechables se verificaron la previsualización sin mover la ventana, la cancelación, la soltada fuera del área útil, la entrada de una pestaña oculta en un mosaico vacío, el apilado en destino y el regreso independiente con ⌥. Se contrastaron el grupo que queda en origen y el Space y los marcos finales por AX y WindowServer. El diagnóstico entrega eventos locales a AppKit; no mide el gesto físico ni verifica la configuración de Space compartido.
+
+`--check-tab-close` volvió a pasar sus 246 variantes locales. Su soltada inválida se prueba fuera de todos los mosaicos visibles: salir del área de origen ya no significa cancelar si el puntero está sobre otro mosaico. En una copia sin cambios ajenos pasaron 344 pruebas y se compiló el bundle universal; no se ejecutó en un Mac Intel.
+
 ## Desarrollo — Guía magnética fija
 
 En Apple Silicon pasaron 19 variantes con dos ventanas AppKit desechables. Durante la entrada, retención, cesión, salida y reentrada se comprobó que el panel permaneciera centrado en la mitad o el tercio (con redondeo AppKit de hasta medio punto), que WindowServer lo ordenara detrás de la ventana y que el borde físico se desplazara de forma independiente. Se verificaron ambos ejes, los dos lados de cada divisor, Reducir movimiento, ajuste en vivo y desactivación durante el gesto. Pasaron 344 pruebas y se compiló el bundle universal. El diagnóstico no inyecta gestos globales ni acredita hardware Intel o consumo energético.

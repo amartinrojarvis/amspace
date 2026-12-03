@@ -211,6 +211,11 @@ impl Manager {
                 |t| (t + Duration::from_millis(350)).saturating_duration_since(now),
             ));
         }
+        if let Some(drop) = self.pending_drop.as_ref().filter(|drop| drop.tab.is_some()) {
+            return Some(
+                Duration::from_millis(32).min(drop.expires.saturating_duration_since(now)),
+            );
+        }
         if self.events.authority_missing && !self.events.inventory {
             return None;
         }
