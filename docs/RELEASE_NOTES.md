@@ -1,14 +1,10 @@
-AMSpace 0.10.27 — Arrastra pestañas entre pantallas
+AMSpace 0.10.28 — Arrastres consecutivos entre pantallas
 
-Arrastra una pestaña activa u oculta directamente al mosaico visible de otra pantalla, incluso si está vacío. La previsualización indica dónde quedará antes de soltarla. No hace falta separarla primero.
-
-Puedes apilarla en el destino o mantener ⌥ al soltar para dejarla como ventana independiente. Las dos distribuciones se actualizan cuando macOS confirma el traslado.
+Después de sacar una pestaña de un apilamiento y soltarla en el mosaico de otra pantalla, puedes volver a arrastrar esa ventana inmediatamente desde su barra de título, tanto dentro del mismo mosaico como hacia otra pantalla.
 
 English
 
-Drag an active or inactive tab directly into the visible tiling layout on another display, even if it is empty. The preview shows where the window will land. No need to detach it first.
-
-Drop it into a stack or hold ⌥ on release to keep it as a separate tile. Both layouts update once macOS confirms the move.
+After dropping a stacked tab into the tiling layout on another display, you can immediately drag that same window by its title bar again, either within the same layout or to another display.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
