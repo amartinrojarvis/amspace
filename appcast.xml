@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.26</title><pubDate>Wed, 02 Dec 2026 17:35:51 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.26 — Guía magnética fija
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.27</title><pubDate>Thu, 03 Dec 2026 05:09:21 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.27 — Arrastra pestañas entre pantallas
 
-El brillo marca una posición fija: un tercio, la mitad o dos tercios, en vertical y horizontal. Solo se mueve el borde real de la ventana: al acercarse, el imán lo atrae hacia la guía; si sigues tirando, vuelve suavemente hacia el puntero.
+Arrastra una pestaña activa u oculta directamente al mosaico visible de otra pantalla, incluso si está vacío. La previsualización indica dónde quedará antes de soltarla. No hace falta separarla primero.
 
-La guía queda detrás de la ventana para no tapar el contorno. Reducir movimiento desactiva el rebote. Puedes desactivar el imán en Ajustes → Mosaico → Bordes magnéticos.
+Puedes apilarla en el destino o mantener ⌥ al soltar para dejarla como ventana independiente. Las dos distribuciones se actualizan cuando macOS confirma el traslado.
 
 English
 
-The highlight marks a fixed position: one third, halfway or two thirds, on either axis. Only the real window edge moves: it is pulled toward the guide as it approaches and eases back toward the pointer when you pull away.
+Drag an active or inactive tab directly into the visible tiling layout on another display, even if it is empty. The preview shows where the window will land. No need to detach it first.
 
-The guide sits behind the window and leaves its outline crisp. Reduce Motion disables the bounce. Turn snapping off under Settings → Mosaic → Magnetic edges.
+Drop it into a stack or hold ⌥ on release to keep it as a separate tile. Both layouts update once macOS confirms the move.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.26/AMSpace-universal.zip" length="3905308" type="application/octet-stream" sparkle:version="134" sparkle:shortVersionString="0.10.26" sparkle:edSignature="F5d4uwJn5Rf2NNtFjOEe5jryI6z6D/DnoT8hJ4KzZWme1E+uS/BSriWfNt1uq3mzMsWlg3/PcBJMsc2Q0rplAg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: CWaCpOCOG0J2t645AoXiZD6oSNlMPUIoP+SEoCv51zUEBzqh017q3IS8RgeD578oOcs312wEuHneRrBZg1zDBA==
-length: 2211
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.27/AMSpace-universal.zip" length="3932626" type="application/octet-stream" sparkle:version="135" sparkle:shortVersionString="0.10.27" sparkle:edSignature="sY/KAdl6uxnMWSH611s537OVMG0N9w9XA5E7dV0FHaiRsh6NOIjQ1eW1cYK2JAaKyNSM0GVpWg9hIEls4N8kBw=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: aS7tm1BxdLWxwDJzqbKsclkeNILDcaR3lvILQzHObIj7Yf0JHyzbl0zj55tKoejBFvhkUG3Fgt4oXzIL6480CA==
+length: 2107
 -->
