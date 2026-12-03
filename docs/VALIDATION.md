@@ -1,3 +1,10 @@
+## 0.10.28/build 136 — Arrastres consecutivos entre pantallas
+
+- Código: [`9723c452`](https://github.com/amartinrojarvis/amspace/commit/9723c45212a9753e05271986d9facaa8c2bacf80). Pasaron 344 pruebas y la [CI de release](https://github.com/amartinrojarvis/amspace/actions/runs/47041888148). El bundle universal contiene `arm64` y `x86_64`; no se ejecutó en un Mac Intel.
+- El binario del bundle pasó `--check-tab-transfer` en Apple Silicon con dos monitores físicos y Spaces separados, incluidas las comprobaciones del arrastre por título dentro del mosaico y de vuelta a la otra pantalla. No se inyectó ratón global.
+- SHA-256 del ZIP firmado: `632a88299021c4e895976f03fd0aad85bb7d55be42421d471533560122dfd42b`.
+- Descargas públicas sin autenticación comprobadas: el ZIP de `updates` es idéntico al de GitHub Releases y su firma Ed25519 es válida. El DMG descargado se montó y se verificaron los recursos del instalador, el alias a Aplicaciones y la firma del bundle. No se instaló en la cuenta habitual.
+
 ## Desarrollo — Arrastre de pestañas entre pantallas
 
 `--check-tab-transfer` pasó en Apple Silicon con dos monitores físicos, uno en vertical, y Spaces separados. Con tres ventanas AppKit desechables se verificaron la previsualización sin mover la ventana, la cancelación, la soltada fuera del área útil, la entrada de una pestaña oculta en un mosaico vacío, el apilado en destino y el regreso independiente con ⌥. Se contrastaron el grupo que queda en origen y el Space y los marcos finales por AX y WindowServer. El diagnóstico entrega eventos locales a AppKit; no mide el gesto físico ni verifica la configuración de Space compartido.
