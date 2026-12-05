@@ -1,3 +1,10 @@
+## 0.10.29/build 137 — Iconos del escritorio
+
+- Código: [`096931f8`](https://github.com/amartinrojarvis/amspace/commit/096931f815fa4e05543d74e4b75c53448a175939). Pasaron 344 pruebas y la [CI de release](https://github.com/amartinrojarvis/amspace/actions/runs/47506547690). El bundle universal contiene `arm64` y `x86_64`; no se ejecutó en un Mac Intel.
+- En macOS 27.2.1, Apple Silicon y dos pantallas físicas, el botón de Ajustes, el menú de escritorios y la ruta de ⌥ + clic (evento AppKit local) ocultaron y mostraron los iconos en ambas pantallas. WindowManager confirmó los cambios en 112–153 ms en la pasada final. El PID de Finder, la aplicación activa, el Space y el modo de presentación no cambiaron. Se restauró la preferencia previa. No se cambió al Organizador visual ni se probaron sistemas anteriores.
+- El diagnóstico de Ajustes pasó en español e inglés con cuatro tamaños de área útil. La tarjeta nueva no reduce la altura de la lista de escritorios.
+- SHA-256 del ZIP firmado: `b41b1417b02e9a5253d7c44da38b85baf2ead335ba182dd25b1af19b8a3b4213`. El ZIP de `updates` es idéntico al de GitHub Releases y su firma Ed25519 es válida. El DMG público se montó en modo de solo lectura y se verificaron los recursos, el enlace a Aplicaciones y la firma del bundle. No se instaló en la cuenta habitual.
+
 ## 0.10.28/build 136 — Arrastres consecutivos entre pantallas
 
 - Código: [`9723c452`](https://github.com/amartinrojarvis/amspace/commit/9723c45212a9753e05271986d9facaa8c2bacf80). Pasaron 344 pruebas y la [CI de release](https://github.com/amartinrojarvis/amspace/actions/runs/47041888148). El bundle universal contiene `arm64` y `x86_64`; no se ejecutó en un Mac Intel.
