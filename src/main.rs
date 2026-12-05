@@ -5,6 +5,7 @@ mod accessibility;
 mod bar_background;
 mod border;
 mod custom_templates;
+mod desktop_icons;
 mod desktop_mode;
 mod desktop_preview;
 mod discovery;

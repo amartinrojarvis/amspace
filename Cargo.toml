@@ -1,6 +1,6 @@
 [package]
 name = "amspace"
-version = "0.10.28"
+version = "0.10.29"
 edition = "2024"
 rust-version = "1.85"
 description = "A quiet, native macOS menu bar companion for Spaces and focus"
@@ -11,7 +11,7 @@ repository = "https://github.com/amartinrojarvis/amspace"
 libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "NSRunLoop", "NSObjCRuntime", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "NSProcessInfo", "NSRunLoop", "NSObjCRuntime", "objc2-core-foundation"] }
 
 [profile.release]
 opt-level = "s"

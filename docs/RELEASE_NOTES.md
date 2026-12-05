@@ -1,10 +1,10 @@
-AMSpace 0.10.28 — Arrastres consecutivos entre pantallas
+AMSpace 0.10.29 — Iconos del escritorio a un clic
 
-Después de sacar una pestaña de un apilamiento y soltarla en el mosaico de otra pantalla, puedes volver a arrastrar esa ventana inmediatamente desde su barra de título, tanto dentro del mismo mosaico como hacia otra pantalla.
+Haz ⌥ + clic en AMSpace en la barra de menús para ocultar o volver a mostrar los iconos del escritorio. También está en Ajustes → Barra de menús. Disponible en macOS 14 o posterior; no mueve archivos ni reinicia Finder.
 
 English
 
-After dropping a stacked tab into the tiling layout on another display, you can immediately drag that same window by its title bar again, either within the same layout or to another display.
+Option-click AMSpace in the menu bar to hide or show desktop icons, or use Settings → Menu bar. Available on macOS 14 or later; it doesn't move files or restart Finder.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:

@@ -3,6 +3,18 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
         "Preferencias" => "Preferences",
         "Escritorio activo" => "Active desktop",
+        "Iconos del escritorio" => "Desktop icons",
+        "Mostrar u ocultar" => "Show or hide",
+        "Mostrar u ocultar iconos del escritorio" => "Show or hide desktop icons",
+        "⌥ + clic en AMSpace en la barra de menús" => "Option-click AMSpace in the menu bar",
+        "Iconos del escritorio ocultos" => "Desktop icons hidden",
+        "Iconos del escritorio visibles" => "Desktop icons visible",
+        "La organización gestiona la visibilidad de los iconos del escritorio." => {
+            "Your organization manages desktop icon visibility."
+        }
+        "No se pudo cambiar la visibilidad de los iconos del escritorio." => {
+            "Couldn't change desktop icon visibility."
+        }
         "Atajo para deshacer" => "Undo shortcut",
         "Deshacer organización" => "Undo layout change",
         "Portátil" => "Laptop",

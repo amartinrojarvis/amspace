@@ -1017,6 +1017,14 @@ impl App {
                 let _: () = msg_send![&item, setState:if snapshot.active == Some(index) {1isize} else {0isize}];
                 let _: () = msg_send![&menu, addItem:&*item];
             }
+            if crate::desktop_icons::supported() {
+                let item: Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
+                let title =
+                    NSString::from_str(crate::i18n::tr("Mostrar u ocultar iconos del escritorio"));
+                let item: Retained<AnyObject> = msg_send![item, initWithTitle:&*title, action:sel!(toggleDesktopIcons:), keyEquivalent:&*NSString::from_str("")];
+                let _: () = msg_send![&item, setTarget:&*self.target];
+                let _: () = msg_send![&menu, addItem:&*item];
+            }
             let settings: Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
             let settings: Retained<AnyObject> = msg_send![settings, initWithTitle:&*NSString::from_str(crate::i18n::tr("Ajustes…")), action:sel!(settings:), keyEquivalent:&*NSString::from_str("")];
             let _: () = msg_send![&settings, setTarget:&*self.target];
@@ -4020,12 +4028,42 @@ impl App {
                 12,
             );
             let _: () = msg_send![menu, selectItemAtIndex:space_style::mode(Retained::as_ptr(&self.defaults) as Obj)];
-            let scroll = alloc_view(class!(NSScrollView), rect(0., 68., width, height - 282.));
+            let desktop_icons = crate::desktop_icons::supported();
+            let scroll_bottom = if desktop_icons { 126. } else { 68. };
+            let scroll = alloc_view(
+                class!(NSScrollView),
+                rect(0., scroll_bottom, width, height - 214. - scroll_bottom),
+            );
             let _: () = msg_send![&scroll, setHasVerticalScroller:true];
             let _: () = msg_send![&scroll, setAutohidesScrollers:true];
             let _: () = msg_send![&scroll, setDrawsBackground:false];
             let _: () = msg_send![root, addSubview:&*scroll];
             self.space_scroll = Retained::as_ptr(&scroll) as Obj;
+            if desktop_icons {
+                label(
+                    root,
+                    rect(18., 94., width - 190., 22.),
+                    crate::i18n::tr("Iconos del escritorio"),
+                    12.,
+                    0.,
+                    false,
+                );
+                label(
+                    root,
+                    rect(18., 74., width - 190., 20.),
+                    crate::i18n::tr("⌥ + clic en AMSpace en la barra de menús"),
+                    11.,
+                    0.45,
+                    false,
+                );
+                let title = NSString::from_str(crate::i18n::tr("Mostrar u ocultar"));
+                let name =
+                    NSString::from_str(crate::i18n::tr("Mostrar u ocultar iconos del escritorio"));
+                let control: Retained<AnyObject> = msg_send![class!(NSButton), buttonWithTitle:&*title, target:target, action:sel!(toggleDesktopIcons:)];
+                let _: () = msg_send![&control, setAccessibilityLabel:&*name];
+                let _: () = msg_send![&control, setFrame:rect(width - 166., 82., 150., 30.)];
+                let _: () = msg_send![root, addSubview:&*control];
+            }
             label(
                 root,
                 rect(18., 40., width - 102., 22.),
@@ -5243,6 +5281,12 @@ extern "C-unwind" fn status_click(target: Obj, _: Sel, sender: Obj) {
             desktop_menu(target, sel!(desktopMenu:), sender);
             return;
         }
+        if flags & ((1 << 17) | (1 << 19) | (1 << 20)) == (1 << 19)
+            && crate::desktop_icons::supported()
+        {
+            toggle_desktop_icons(target, sel!(toggleDesktopIcons:), sender);
+            return;
+        }
         // The menu-bar host may forward a click at the item's centre.
         // Use the actual pointer location to identify its desktop segment.
         let cursor: NSPoint = msg_send![class!(NSEvent), mouseLocation];
@@ -5350,6 +5394,25 @@ extern "C-unwind" fn show_desktop_menu(_: Obj, _: Sel, _: Obj) {
 }
 extern "C-unwind" fn settings(_: Obj, _: Sel, _: Obj) {
     with_app(|a| a.show_settings());
+}
+extern "C-unwind" fn toggle_desktop_icons(_: Obj, _: Sel, _: Obj) {
+    use crate::{desktop_icons::Error, discovery::NoticeKind, i18n::tr};
+
+    with_app(|app| {
+        let (message, kind) = match crate::desktop_icons::toggle() {
+            Ok(true) => ("Iconos del escritorio ocultos", NoticeKind::Success),
+            Ok(false) => ("Iconos del escritorio visibles", NoticeKind::Success),
+            Err(Error::Managed) => (
+                "La organización gestiona la visibilidad de los iconos del escritorio.",
+                NoticeKind::Error,
+            ),
+            Err(Error::Unavailable) => (
+                "No se pudo cambiar la visibilidad de los iconos del escritorio.",
+                NoticeKind::Error,
+            ),
+        };
+        app.show_notice(tr(message), kind);
+    });
 }
 extern "C-unwind" fn desktop_menu_update(target: Obj, _: Sel, menu: Obj) {
     unsafe {
@@ -6119,6 +6182,7 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(menuNeedsUpdate:), desktop_menu_update),
                 (sel!(desktopMenu:), desktop_menu),
                 (sel!(showDesktopMenu:), show_desktop_menu),
+                (sel!(toggleDesktopIcons:), toggle_desktop_icons),
                 (sel!(switchStep:), switch_step),
                 (sel!(about:), about),
                 (sel!(checkUpdates:), check_updates),
