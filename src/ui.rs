@@ -3982,7 +3982,10 @@ impl App {
             let bounds: NSRect = msg_send![root, bounds];
             let width = bounds.size.width;
             let height = bounds.size.height;
-            card(root, rect(0., height - 144., width, 144.));
+            let desktop_icons = crate::desktop_icons::supported();
+            let widget_height = if desktop_icons { 88. } else { 144. };
+            let color_offset = if desktop_icons { 75. } else { 85. };
+            card(root, rect(0., height - widget_height, width, widget_height));
             label(
                 root,
                 rect(18., height - 38., width - 36., 22.),
@@ -3993,7 +3996,7 @@ impl App {
             );
             label(
                 root,
-                rect(18., height - 85., 90., 22.),
+                rect(18., height - color_offset, 90., 22.),
                 crate::i18n::tr("Color"),
                 13.,
                 0.,
@@ -4003,11 +4006,38 @@ impl App {
                 root,
                 target,
                 width - 67.,
-                height - 90.,
+                height - color_offset - 5.,
                 settings_colors::WIDGET,
                 crate::i18n::tr("Fondo del widget"),
                 self.bar_background(),
             );
+            if desktop_icons {
+                card(root, rect(0., height - 155., width, 55.));
+                label(
+                    root,
+                    rect(18., height - 126., width - 190., 22.),
+                    crate::i18n::tr("Iconos del escritorio"),
+                    12.,
+                    0.,
+                    false,
+                );
+                label(
+                    root,
+                    rect(18., height - 145., width - 190., 20.),
+                    crate::i18n::tr("⌥ + clic en AMSpace en la barra de menús"),
+                    11.,
+                    0.45,
+                    false,
+                );
+                let title = NSString::from_str(crate::i18n::tr("Mostrar u ocultar"));
+                let name =
+                    NSString::from_str(crate::i18n::tr("Mostrar u ocultar iconos del escritorio"));
+                let control: Retained<AnyObject> = msg_send![class!(NSButton), buttonWithTitle:&*title, target:target, action:sel!(toggleDesktopIcons:)];
+                let _: () = msg_send![&control, setAccessibilityLabel:&*name];
+                let _: () =
+                    msg_send![&control, setFrame:rect(width - 166., height - 142., 150., 30.)];
+                let _: () = msg_send![root, addSubview:&*control];
+            }
             label(
                 root,
                 rect(18., height - 189., width - 210., 22.),
@@ -4028,42 +4058,12 @@ impl App {
                 12,
             );
             let _: () = msg_send![menu, selectItemAtIndex:space_style::mode(Retained::as_ptr(&self.defaults) as Obj)];
-            let desktop_icons = crate::desktop_icons::supported();
-            let scroll_bottom = if desktop_icons { 126. } else { 68. };
-            let scroll = alloc_view(
-                class!(NSScrollView),
-                rect(0., scroll_bottom, width, height - 214. - scroll_bottom),
-            );
+            let scroll = alloc_view(class!(NSScrollView), rect(0., 68., width, height - 282.));
             let _: () = msg_send![&scroll, setHasVerticalScroller:true];
             let _: () = msg_send![&scroll, setAutohidesScrollers:true];
             let _: () = msg_send![&scroll, setDrawsBackground:false];
             let _: () = msg_send![root, addSubview:&*scroll];
             self.space_scroll = Retained::as_ptr(&scroll) as Obj;
-            if desktop_icons {
-                label(
-                    root,
-                    rect(18., 94., width - 190., 22.),
-                    crate::i18n::tr("Iconos del escritorio"),
-                    12.,
-                    0.,
-                    false,
-                );
-                label(
-                    root,
-                    rect(18., 74., width - 190., 20.),
-                    crate::i18n::tr("⌥ + clic en AMSpace en la barra de menús"),
-                    11.,
-                    0.45,
-                    false,
-                );
-                let title = NSString::from_str(crate::i18n::tr("Mostrar u ocultar"));
-                let name =
-                    NSString::from_str(crate::i18n::tr("Mostrar u ocultar iconos del escritorio"));
-                let control: Retained<AnyObject> = msg_send![class!(NSButton), buttonWithTitle:&*title, target:target, action:sel!(toggleDesktopIcons:)];
-                let _: () = msg_send![&control, setAccessibilityLabel:&*name];
-                let _: () = msg_send![&control, setFrame:rect(width - 166., 82., 150., 30.)];
-                let _: () = msg_send![root, addSubview:&*control];
-            }
             label(
                 root,
                 rect(18., 40., width - 102., 22.),
