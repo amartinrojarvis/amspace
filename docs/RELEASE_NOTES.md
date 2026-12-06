@@ -1,14 +1,14 @@
-AMSpace 0.10.32 — Corrección del menú de la barra
+AMSpace 0.10.33 — Escritorio privado para grabar
 
-El menú de clic derecho y Control-clic se abre debajo de la barra de la pantalla donde pulsas. Esto evita que macOS intercepte la selección de la primera fila, «Ocultar/Mostrar iconos de Finder».
+Activa «Escritorio privado para grabar» con clic derecho en AMSpace. Cubre los iconos y widgets con un fondo liso incluso en «Mostrar escritorio», sin modificar archivos. Vuelve a pulsarlo para desactivarlo.
 
-Los widgets siguen teniendo un control independiente. No se reinicia Finder ni se modifican archivos.
+Comprobado con ScreenCaptureKit en dos pantallas. Antes de grabar o compartir, revisa la vista previa: una fuente que excluya la capa de AMSpace puede mostrar el escritorio real. Mantén AMSpace abierto.
 
 English
 
-The right-click and Control-click menu now opens below the menu bar on the display you clicked. This prevents macOS from intercepting clicks on the first row, “Hide/Show Finder icons”.
+Enable “Private desktop for recording” from the AMSpace right-click menu. A solid backdrop covers icons and widgets even in Show Desktop, without changing files. Select it again to turn it off.
 
-Desktop widgets still have a separate control. The change does not restart Finder or modify files.
+Verified with ScreenCaptureKit on two displays. Check your preview before recording or sharing: a capture source that excludes the AMSpace layer can expose the desktop. Keep AMSpace open.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
