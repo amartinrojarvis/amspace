@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.31</title><pubDate>Sun, 06 Dec 2026 06:03:11 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.31 — Iconos de Finder y widgets por separado
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.32</title><pubDate>Sun, 06 Dec 2026 07:02:04 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.32 — Corrección del menú de la barra
 
-Haz clic derecho o Control-clic en AMSpace en la barra de menús. Ahora puedes ocultar o mostrar de forma independiente los iconos de Finder (archivos, carpetas y discos) y los widgets del escritorio.
+El menú de clic derecho y Control-clic se abre debajo de la barra de la pantalla donde pulsas. Esto evita que macOS intercepte la selección de la primera fila, «Ocultar/Mostrar iconos de Finder».
 
-Los controles usan los ajustes de macOS 14 o posterior, sin mover archivos, cubrir el fondo ni reiniciar Finder. Si macOS vuelve a revelar estos elementos con «Mostrar escritorio», vuelve a la vista normal.
+Los widgets siguen teniendo un control independiente. No se reinicia Finder ni se modifican archivos.
 
 English
 
-Right-click or Control-click AMSpace in the menu bar. You can now independently hide or show Finder icons (files, folders and disks) and desktop widgets.
+The right-click and Control-click menu now opens below the menu bar on the display you clicked. This prevents macOS from intercepting clicks on the first row, “Hide/Show Finder icons”.
 
-The controls use the settings in macOS 14 or later; they don't move files, cover the wallpaper or restart Finder. If macOS reveals these items again in Show Desktop, return to the normal view.
+Desktop widgets still have a separate control. The change does not restart Finder or modify files.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.31/AMSpace-universal.zip" length="3952211" type="application/octet-stream" sparkle:version="139" sparkle:shortVersionString="0.10.31" sparkle:edSignature="nkukm11W9xo+MZXLDdTj1gu4246q07Rz8KXft7NZyT3tinqVoSubS220j+G2a37Qo5LuR/kAm+zMdK8KDOuaAQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: W7LkMUcvCGzDHTda/9cyVCuhvYM419TMWM1lSphc5ZMqeao78s6PQ81nvdoiul/WCcegli8JYjr7FSqi7PamCg==
-length: 2181
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.32/AMSpace-universal.zip" length="3953135" type="application/octet-stream" sparkle:version="140" sparkle:shortVersionString="0.10.32" sparkle:edSignature="aP8KII4TZibREVRr9u8RETM5wGa0nhhnpoHW0oXzOvdEbYsu9EPoXiN5EF9jQ64WpI1nn/e1/2Gry0oGfSixBQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: AdIa0o6RCadjuhAbpYtQP9kzl56IOhIg/jRoPZ7W9oarQB/lnOaPnoUg9dskVcnvLsOKqcW8+QfbXtOdpfx9Cw==
+length: 2008
 -->
