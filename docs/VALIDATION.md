@@ -1,3 +1,8 @@
+## Escritorio privado para grabaciones
+
+- En macOS 27.2.1, Apple Silicon y dos pantallas físicas, un fixture disparó la acción AppKit real de «Escritorio privado para grabar» con preferencias aisladas. Con «Mostrar escritorio» activo, una lectura de pantalla completa de ScreenCaptureKit encontró exclusivamente el color del fondo privado en el interior muestreado de ambas pantallas. La segunda ejecución de la acción desactivó el modo. No se guardaron capturas. `./scripts/check.sh`: 344 aprobadas, 11 ignoradas, Clippy y plist correctos.
+- Una sonda previa excluyó deliberadamente los dos paneles de su filtro de captura: reapareció el escritorio subyacente. No es una garantía contra cualquier grabador ni cuando AMSpace se cierra. No se verificaron emisiones en OBS, QuickTime, Meet o Zoom, ni todos los fotogramas durante el cambio de pantalla o Space.
+
 ## Visibilidad habitual y «Mostrar escritorio»
 
 - En 0.10.32 instalada, con macOS 27.2.1, Apple Silicon y dos pantallas físicas, las dos filas del menú cambiaron sus preferencias de WindowManager. Con ambas preferencias marcadas como ocultas, Finder y el Centro de notificaciones no dibujaron iconos ni widgets en la vista normal. Al activar «Mostrar escritorio», la pantalla principal volvió a mostrar 87.918 píxeles no transparentes de iconos y tres superficies de widgets sin que cambiaran las preferencias. Al salir del modo volvieron a desaparecer. La pantalla secundaria no tenía elementos de partida; no se comprobó el Organizador visual.

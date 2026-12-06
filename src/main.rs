@@ -8,6 +8,7 @@ mod custom_templates;
 mod desktop_icons;
 mod desktop_mode;
 mod desktop_preview;
+mod desktop_privacy;
 mod discovery;
 mod focus;
 mod i18n;

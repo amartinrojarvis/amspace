@@ -9,6 +9,10 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "⌥ + clic en AMSpace en la barra de menús" => "Option-click AMSpace in the menu bar",
         "Visibilidad habitual del escritorio" => "Regular desktop visibility",
         "«Mostrar escritorio» revela los elementos" => "Show Desktop reveals hidden items",
+        "Escritorio privado para grabar" => "Private desktop for recording",
+        "Fondo privado activado. Comprueba la vista previa de tu grabador antes de compartir." => {
+            "Private backdrop enabled. Check your recorder's preview before sharing."
+        }
         "Ocultar iconos de Finder" => "Hide Finder icons",
         "Iconos de Finder (ajuste gestionado)" => "Finder icons (managed setting)",
         "Iconos de Finder (no disponible)" => "Finder icons (unavailable)",

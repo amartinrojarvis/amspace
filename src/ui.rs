@@ -253,6 +253,7 @@ struct App {
     status_buttons: Vec<Retained<AnyObject>>,
     status_ids: Vec<u64>,
     desktop_preview: crate::desktop_preview::Preview,
+    desktop_privacy: crate::desktop_privacy::Backdrop,
     switching: Option<space_switch::Switch>,
     hover_resume: Instant,
     explicit_focus_point: Option<NSPoint>,
@@ -800,6 +801,7 @@ impl App {
                 status_buttons: vec![],
                 status_ids: vec![],
                 desktop_preview: Default::default(),
+                desktop_privacy: Default::default(),
                 switching: None,
                 hover_resume: Instant::now(),
                 explicit_focus_point: None,
@@ -1005,6 +1007,17 @@ impl App {
             }
         }
     }
+    fn desktop_privacy_enabled(&self) -> bool {
+        let defaults = Retained::as_ptr(&self.defaults) as Obj;
+        crate::tile_manager::pref(defaults, "desktop.privacy") != 0
+    }
+
+    fn refresh_desktop_privacy(&mut self) {
+        let enabled = self.desktop_privacy_enabled();
+        self.desktop_privacy
+            .update(enabled, &self.screen_configuration);
+    }
+
     fn status_menu(&self, include_desktops: bool) -> Retained<AnyObject> {
         use crate::{desktop_icons, i18n::tr};
 
@@ -1032,6 +1045,7 @@ impl App {
                     separator();
                 }
             }
+            let private = self.desktop_privacy_enabled();
             let desktop_controls = desktop_icons::supported();
             if desktop_controls {
                 use desktop_icons::{Error, Item};
@@ -1062,7 +1076,7 @@ impl App {
                     let _: () = msg_send![&row, setTag:isize::from(matches!(state, Ok(false)))];
                     let _: () = msg_send![&row, setState:isize::from(matches!(state, Ok(true)))];
                 }
-                if desktop_items_temporarily_revealed() {
+                if !private && desktop_items_temporarily_revealed() {
                     let note: Retained<AnyObject> = msg_send![
                         class!(NSMenuItem), sectionHeaderWithTitle:&*NSString::from_str(tr("«Mostrar escritorio» revela los elementos"))
                     ];
@@ -1070,6 +1084,13 @@ impl App {
                 }
                 separator();
             }
+            let privacy = add(
+                "Escritorio privado para grabar",
+                sel!(setDesktopPrivacy:),
+                true,
+            );
+            let _: () = msg_send![&privacy, setState:isize::from(private)];
+            let _: () = msg_send![&privacy, setTag:isize::from(!private)];
             let defaults = Retained::as_ptr(&self.defaults) as Obj;
             let mosaic = crate::tile_manager::pref(defaults, "tile.enabled") != 0;
             if mosaic {
@@ -1083,10 +1104,7 @@ impl App {
                     true,
                 );
             }
-            let count: isize = msg_send![&menu, numberOfItems];
-            if count != 0 && !include_desktops && (mosaic || !desktop_controls) {
-                separator();
-            }
+            separator();
             add("Ajustes…", sel!(settings:), true);
             add(
                 "Buscar actualizaciones…",
@@ -5526,6 +5544,22 @@ extern "C-unwind" fn set_desktop_widgets(_: Obj, _: Sel, item: Obj) {
     let tag: isize = unsafe { msg_send![item, tag] };
     change_desktop_items(crate::desktop_icons::Item::Widgets, Some(tag == 1));
 }
+extern "C-unwind" fn set_desktop_privacy(_: Obj, _: Sel, item: Obj) {
+    let tag: isize = unsafe { msg_send![item, tag] };
+    with_app(|app| {
+        use crate::{discovery::NoticeKind, i18n::tr};
+
+        let defaults = Retained::as_ptr(&app.defaults) as Obj;
+        crate::tile_manager::save(defaults, "desktop.privacy", tag);
+        app.refresh_desktop_privacy();
+        if tag != 0 {
+            app.show_notice(
+                tr("Fondo privado activado. Comprueba la vista previa de tu grabador antes de compartir."),
+                NoticeKind::Info,
+            );
+        }
+    });
+}
 fn desktop_items_temporarily_revealed() -> bool {
     crate::window_server::presentation_mode() == Some(crate::desktop_mode::Mode::Desktop)
 }
@@ -6135,6 +6169,7 @@ extern "C-unwind" fn screens_changed(target: Obj, selector: Sel, _: Obj) {
                     new.id != old.id || new.frame != old.frame || new.scale != old.scale
                 });
         a.screen_configuration = configuration;
+        a.refresh_desktop_privacy();
         a.dismiss_notice();
         keyboard::invalidate();
         a.cancel_tile_inputs();
@@ -6242,6 +6277,7 @@ extern "C-unwind" fn deliver_power(target: Obj, selector: Sel, _: Obj) {
         }
         if change != PowerChange::Sleep {
             a.sleeping = false;
+            a.refresh_desktop_privacy();
             crate::desktop_mode::refresh();
             a.update_presentation_timer();
             if !a.refresh_permission() {
@@ -6341,6 +6377,7 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(toggleDesktopIcons:), toggle_desktop_icons),
                 (sel!(setDesktopIcons:), set_desktop_icons),
                 (sel!(setDesktopWidgets:), set_desktop_widgets),
+                (sel!(setDesktopPrivacy:), set_desktop_privacy),
                 (sel!(switchStep:), switch_step),
                 (sel!(about:), about),
                 (sel!(checkUpdates:), check_updates),
@@ -6509,6 +6546,7 @@ pub fn run() {
         let state = App::new(target);
         APP.with(|cell| *cell.borrow_mut() = Some(state));
         with_app(|a| {
+            a.refresh_desktop_privacy();
             let _: () = msg_send![&a.target, performSelector:sel!(initialHelp:), withObject:ptr::null::<AnyObject>(), afterDelay:0f64];
         });
         app
