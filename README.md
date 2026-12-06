@@ -3,7 +3,7 @@
 <p align="center">Tu espacio. Tu foco.<br>Un compañero discreto para la barra de menús de macOS, escrito en Rust.</p>
 <p align="center"><a href="README.md">Español</a> · <a href="README.en.md">English</a></p>
 
-AMSpace muestra dónde estás con un vistazo: números, puntos o iconos por escritorio. El activo destaca y los demás aparecen atenuados. Haz clic izquierdo en un número, punto o icono para cambiar a ese escritorio. El clic derecho abre unos ajustes nativos, compactos y adaptados al aspecto claro u oscuro del sistema.
+AMSpace muestra dónde estás con un vistazo: números, puntos o iconos por escritorio. El activo destaca y los demás aparecen atenuados. Haz clic izquierdo en un número, punto o icono para cambiar a ese escritorio. Haz clic derecho o Control-clic para abrir el menú de acciones.
 
 ## Idioma
 
@@ -26,8 +26,8 @@ Proyecto personal desarrollado por **Alberto Martín** para su propio uso, utili
 ## Funciones
 
 - **Escritorio actual.** Tres modos: Puntos, Números e Iconos. 30 iconos nativos (trabajo, código, vídeo, fotografía, comunicaciones, audio, tareas, etc.) y la opción de mantener un número en cada escritorio. El activo destaca en blanco en modo oscuro; el color se adapta al aspecto del sistema. A partir de diez escritorios se compacta a `3 / 12`.
-- **Cambio de escritorio desde la barra.** Cada número, punto o icono es un botón. El clic izquierdo selecciona ese escritorio y el derecho abre ajustes. Con más de nueve escritorios, el indicador compacto abre una lista de selección.
-- **Mostrar u ocultar los iconos del escritorio.** En macOS 14 o posterior, haz **⌥ + clic** en AMSpace en la barra de menús o usa **Ajustes → Barra de menús → Iconos del escritorio**. Cambia la visibilidad de los iconos en las pantallas sin mover archivos ni reiniciar Finder. Usa el ajuste nativo del modo activo: escritorio normal u Organizador visual.
+- **Menú de la barra.** El clic izquierdo selecciona ese escritorio. Con más de nueve escritorios, el indicador compacto abre una lista. El clic derecho ofrece Ajustes, Buscar actualizaciones, Pausar/Reanudar Mosaico (si está activo), Instalación y ayuda, y Salir.
+- **Mostrar u ocultar los iconos del escritorio.** En macOS 14 o posterior, usa el menú de clic derecho, **⌥ + clic** en AMSpace o **Ajustes → Barra de menús → Iconos del escritorio**. Cambia el ajuste nativo del modo activo (escritorio normal u Organizador visual) sin mover archivos ni reiniciar Finder. Si macOS muestra los iconos temporalmente al usar **Mostrar escritorio**, vuelve a la vista normal.
 - **Preview de escritorios.** Al mantener el cursor sobre un indicador aparece una miniatura de la distribución de ventanas, con los iconos de sus aplicaciones. Popup compacto y translúcido, sin capturar contenido ni pedir Grabación de pantalla. Se desactiva en Barra de menús. Disponible con los indicadores individuales (hasta nueve escritorios).
 - **Borde de la ventana activa.** Contorno interior sin separación, con radio de esquina leído del sistema, transparente al ratón, color libre y grosor de 1 a 6 puntos, en pasos de 0,5.
 - **Foco bajo el cursor.** Activa el teclado de la ventana tras detener el ratón unos 240–390 ms, incluso entre ventanas de una misma aplicación, sin cambiar su orden. Se pausa al arrastrar o mantener ⌥ y omite las propias ventanas de AMSpace. Salir de sus ajustes con el cursor permite enfocar otra app.
@@ -52,7 +52,7 @@ La distribución actual está firmada **ad hoc**, sin certificado Developer ID n
 Abre el **DMG**, arrastra AMSpace a **Aplicaciones** y lee **Léeme primero.rtf** antes de abrir la copia instalada. La ventana explica los pasos y el permiso necesario. Consulta la [guía de instalación, permisos y privacidad](docs/INSTALLATION.md). También está disponible el [ZIP](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-universal.zip).
 
 1. Abre AMSpace. Solo aparece en la barra de menús, sin icono permanente en el Dock.
-2. Haz clic derecho en un escritorio de la barra para abrir los ajustes.
+2. Haz clic derecho en el indicador de la barra y elige **Ajustes…**.
 3. Pulsa **Accesibilidad…** y autoriza AMSpace en **Ajustes del Sistema → Privacidad y seguridad → Accesibilidad**. Si no aparece, añádelo con `+` desde Aplicaciones.
 4. Vuelve a los ajustes de AMSpace y activa Borde, Foco o Mosaico cuando lo desees. Si macOS solicita reiniciar la app, sal y ábrela de nuevo.
 5. Activa **Abrir al iniciar sesión** si lo deseas. macOS puede solicitar confirmar el ítem de inicio.
@@ -96,7 +96,7 @@ Para regenerar los iconos: `./scripts/make-icon.sh`. El empaquetado local usa fi
 
 ## Uso y comportamiento
 
-El clic izquierdo selecciona el escritorio pulsado; pulsar el escritorio actual no hace nada. El clic derecho abre ajustes sin cambiar de escritorio. El cambio es directo, sin abrir la vista de Mission Control, y respeta el ajuste de desplazamiento natural. Para un destino lejano recorre los espacios intermedios y confirma cada cambio. El foco automático y el borde se pausan durante esa transición. No se modifican los atajos ni la configuración del sistema.
+El clic izquierdo selecciona el escritorio pulsado; pulsar el escritorio actual no hace nada. Elegir **Ajustes…** en el menú de clic derecho abre el panel sin cambiar de escritorio. La navegación no abre Mission Control y respeta el ajuste de desplazamiento natural. Para un destino lejano recorre los espacios intermedios y confirma cada cambio. El foco automático y el borde se pausan durante esa transición. La navegación no modifica los atajos ni la configuración del sistema.
 
 Los ajustes se organizan en **Ventanas**, **Barra de menús**, **Mosaico**, **Atajos** y **General**. En Barra de menús elige Iconos y configura cada escritorio con su menú; puedes mezclar símbolos y números. Las elecciones se guardan por ID del escritorio, no por su posición, para acompañarlo al reordenarlo. Un escritorio nuevo obtiene su propia elección inicial.
 

@@ -7,8 +7,14 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Mostrar u ocultar" => "Show or hide",
         "Mostrar u ocultar iconos del escritorio" => "Show or hide desktop icons",
         "⌥ + clic en AMSpace en la barra de menús" => "Option-click AMSpace in the menu bar",
-        "Iconos del escritorio ocultos" => "Desktop icons hidden",
-        "Iconos del escritorio visibles" => "Desktop icons visible",
+        "Mostrar iconos del escritorio" => "Show desktop icons",
+        "Ocultar iconos del escritorio" => "Hide desktop icons",
+        "Iconos del escritorio (ajuste gestionado)" => "Desktop icons (managed setting)",
+        "Iconos del escritorio (no disponible)" => "Desktop icons (unavailable)",
+        "Ajuste guardado. macOS puede volver a mostrar los iconos en «Mostrar escritorio»." => {
+            "Setting saved. macOS may reveal the icons again in Show Desktop."
+        }
+        "Ajuste guardado: mostrar iconos del escritorio." => "Setting saved: show desktop icons.",
         "La organización gestiona la visibilidad de los iconos del escritorio." => {
             "Your organization manages desktop icon visibility."
         }
@@ -133,7 +139,7 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Salir" => "Quit",
         "Secciones de ajustes" => "Settings sections",
         "Aplicación" => "Application",
-        "AMSpace · abrir ajustes" => "AMSpace · open settings",
+        "AMSpace · menú de acciones" => "AMSpace · actions menu",
         "Ajustes de AMSpace" => "AMSpace Settings",
         "Ajustes…" => "Settings…",
         // Status item and desktop menu.

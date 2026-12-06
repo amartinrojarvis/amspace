@@ -3,7 +3,7 @@
 <p align="center">Your space. Your focus.<br>A discreet companion for the macOS menu bar, written in Rust.</p>
 <p align="center"><a href="README.md">Español</a> · <a href="README.en.md">English</a></p>
 
-AMSpace shows where you are at a glance: numbers, dots or icons per desktop. The active one stands out and the others appear dimmed. Left-click a number, dot or icon to switch to that desktop. Right-click opens native settings, compact and adapted to the system's light or dark appearance.
+AMSpace shows where you are at a glance: numbers, dots or icons per desktop. The active one stands out and the others appear dimmed. Left-click a number, dot or icon to switch to that desktop. Right-click or Control-click for the actions menu.
 
 ## Language
 
@@ -24,8 +24,8 @@ A personal project developed by **Alberto Martín** for his own use, using **Ast
 ## Features
 
 - **Current desktop.** Three modes: Dots, Numbers and Icons. 30 native icons (work, code, video, photography, communications, audio, tasks, etc.) and the option to keep a number on each desktop. The active one stands out in white in dark mode; the color adapts to the system appearance. From ten desktops it compacts to `3 / 12`.
-- **Desktop switching from the bar.** Each number, dot or icon is a button. Left-click selects that desktop and right-click opens settings. With more than nine desktops, the compact indicator opens a selection list.
-- **Show or hide desktop icons.** On macOS 14 or later, **Option-click** AMSpace in the menu bar or use **Settings → Menu bar → Desktop icons**. Changes icon visibility across displays without moving files or restarting Finder. Uses the native setting for the current mode: standard desktop or Stage Manager.
+- **Menu bar actions.** Left-click to select a desktop. With more than nine desktops, the compact indicator opens a list. Right-click for Settings, Check for Updates, Pause/Resume Tiling (if enabled), Installation and Help, and Quit.
+- **Show or hide desktop icons.** On macOS 14 or later, use the right-click menu, **Option-click** AMSpace, or go to **Settings → Menu bar → Desktop icons**. Changes the native setting for the current mode (standard desktop or Stage Manager) without moving files or restarting Finder. If macOS temporarily reveals the icons in **Show Desktop**, return to the normal view.
 - **Desktop preview.** Holding the cursor over an indicator shows a thumbnail of the window layout, with its applications' icons. Compact, translucent popup, without capturing content or requiring Screen Recording. Disabled in Menu bar. Available with individual indicators (up to nine desktops).
 - **Active window border.** Inner outline with no separation, with corner radius read from the system, mouse-transparent, free color or four palettes and thickness from 1 to 6 points, in steps of 0.5.
 - **Focus under cursor.** Activates the keyboard of the window after the mouse stops for about 240–390 ms, even between windows of the same application, without changing their order. Paused while dragging or holding ⌥, and it skips AMSpace's own windows. Leaving its settings with the cursor lets you focus another app.
@@ -50,7 +50,7 @@ The current distribution is signed **ad hoc**, without a Developer ID certificat
 Open the **DMG**, drag AMSpace to **Applications** and read **Léeme primero.rtf** before opening the installed copy. The window explains the steps and the required permission. See the [installation, permissions and privacy guide](docs/INSTALLATION.md). The [ZIP](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-universal.zip) is also available.
 
 1. Open AMSpace. It only appears in the menu bar, with no permanent Dock icon.
-2. Right-click a desktop in the bar to open settings.
+2. Right-click the menu bar indicator and choose **Settings…**.
 3. Press **Accessibility…** and authorize AMSpace in **System Settings → Privacy & Security → Accessibility**. If it does not appear, add it with `+` from Applications.
 4. Return to AMSpace's settings and enable Border, Focus or Tiling whenever you wish. If macOS asks to restart the app, quit and open it again.
 5. Enable **Open at login** if you wish. macOS may ask to confirm the login item.
@@ -94,7 +94,7 @@ To regenerate the icons: `./scripts/make-icon.sh`. Local builds use ad hoc signi
 
 ## Usage and behavior
 
-Left-click selects the pressed desktop; pressing the current desktop does nothing. Right-click opens settings without switching desktop. The switch is direct, without opening the Mission Control view, and it respects the natural scrolling setting. For a distant destination it walks through the intermediate spaces and confirms each change. The automatic focus and the border are paused during that transition. Shortcuts and system settings are not modified.
+Left-click selects the pressed desktop; pressing the current desktop does nothing. Choose **Settings…** from the right-click menu to open it without switching desktops. Navigation does not open Mission Control and respects the natural scrolling setting. For a distant destination it walks through the intermediate spaces and confirms each change. The automatic focus and the border pause during that transition. Navigation does not change shortcuts or system settings.
 
 Settings are organized into **Windows**, **Menu bar**, **Tiling**, **Shortcuts** and **General**. In Menu bar choose Icons and configure each desktop with its menu; you can mix symbols and numbers. Choices are saved per desktop ID, not by position, to follow it when reordered. A new desktop gets its own initial choice.
 

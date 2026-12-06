@@ -5,8 +5,8 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Pestañas y gestos" => "Tabs and gestures",
         "Privacidad y seguridad" => "Privacy and security",
         "1. Copia AMSpace a Aplicaciones" => "1. Copy AMSpace to Applications",
-        "En el DMG, arrastra AMSpace a Aplicaciones. Expulsa el disco y abre la copia instalada. La app vive en la barra de menús: clic derecho en su indicador para abrir Ajustes." => {
-            "In the DMG, drag AMSpace to Applications. Eject the disk and open the installed copy. The app lives in the menu bar: right-click its indicator to open Settings."
+        "En el DMG, arrastra AMSpace a Aplicaciones. Expulsa el disco y abre la copia instalada. Haz clic derecho en el indicador de la barra de menús y elige Ajustes." => {
+            "In the DMG, drag AMSpace to Applications. Eject the disk and open the installed copy. Right-click the menu bar indicator and choose Settings."
         }
         "2. Si macOS bloquea la primera apertura" => "2. If macOS blocks the first launch",
         "La distribución actual tiene firma ad hoc, sin Developer ID ni notarización. Solo si confías en la descarga oficial: Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente. No ignores una advertencia de malware ni desactives Gatekeeper." => {

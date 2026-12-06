@@ -687,7 +687,7 @@ impl App {
             let _: () = msg_send![b, setTarget:&*target];
             let _: () = msg_send![b, setAction:sel!(statusClick:)];
             let _: usize = msg_send![b, sendActionOn:((1usize << 2) | (1usize << 4))];
-            let _: () = msg_send![b, setAccessibilityLabel:&*NSString::from_str(crate::i18n::tr("AMSpace · abrir ajustes"))];
+            let _: () = msg_send![b, setAccessibilityLabel:&*NSString::from_str(crate::i18n::tr("AMSpace · menú de acciones"))];
             let border = window(rect(0., 0., 100., 100.), 128);
             let clear: Obj = msg_send![class!(NSColor), clearColor];
             let _: () = msg_send![&border, setBackgroundColor:clear];
@@ -920,7 +920,7 @@ impl App {
                 } else {
                     let _: () = msg_send![b, setToolTip:ptr::null::<AnyObject>()];
                 }
-                let _: () = msg_send![b, setAccessibilityLabel:&*NSString::from_str(&crate::tr_format!("{} · clic derecho para ajustes", "{} · right-click for settings", s.detail))];
+                let _: () = msg_send![b, setAccessibilityLabel:&*NSString::from_str(&crate::tr_format!("{} · clic derecho para el menú", "{} · right-click for the menu", s.detail))];
                 self.status_detail = s.detail;
             }
             self.refresh_space_rows(false);
@@ -995,8 +995,8 @@ impl App {
                 let _: () = msg_send![button, setAccessibilityLabel:&*NSString::from_str(&label)];
                 if show_tooltips {
                     let tip = NSString::from_str(&crate::tr_format!(
-                        "{label} · clic derecho para ajustes",
-                        "{label} · right-click for settings"
+                        "{label} · clic derecho para el menú",
+                        "{label} · right-click for the menu"
                     ));
                     let _: () = msg_send![button, setToolTip:&*tip];
                 } else {
@@ -1005,30 +1005,73 @@ impl App {
             }
         }
     }
-    fn desktop_menu(&self) -> Retained<AnyObject> {
+    fn status_menu(&self, include_desktops: bool) -> Retained<AnyObject> {
+        use crate::{desktop_icons, i18n::tr};
+
         unsafe {
             let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
-            let snapshot = spaces::snapshot();
-            for (index, id) in snapshot.desktops.iter().enumerate() {
-                let item: Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
-                let item: Retained<AnyObject> = msg_send![item, initWithTitle:&*NSString::from_str(&crate::tr_format!("Escritorio {}", "Desktop {}", index + 1)), action:sel!(selectDesktop:), keyEquivalent:&*NSString::from_str("")];
-                let _: () = msg_send![&item, setTarget:&*self.target];
-                let _: () = msg_send![&item, setTag:*id as isize];
-                let _: () = msg_send![&item, setState:if snapshot.active == Some(index) {1isize} else {0isize}];
+            let _: () = msg_send![&menu, setAutoenablesItems:false];
+            let separator = || {
+                let item: Retained<AnyObject> = msg_send![class!(NSMenuItem), separatorItem];
                 let _: () = msg_send![&menu, addItem:&*item];
-            }
-            if crate::desktop_icons::supported() {
+            };
+            let add = |title: &str, action: Sel, enabled: bool| -> Retained<AnyObject> {
                 let item: Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
-                let title =
-                    NSString::from_str(crate::i18n::tr("Mostrar u ocultar iconos del escritorio"));
-                let item: Retained<AnyObject> = msg_send![item, initWithTitle:&*title, action:sel!(toggleDesktopIcons:), keyEquivalent:&*NSString::from_str("")];
+                let item: Retained<AnyObject> = msg_send![item, initWithTitle:&*NSString::from_str(tr(title)), action:action, keyEquivalent:ns_string!("")];
                 let _: () = msg_send![&item, setTarget:&*self.target];
+                let _: () = msg_send![&item, setEnabled:enabled];
                 let _: () = msg_send![&menu, addItem:&*item];
+                item
+            };
+            if include_desktops {
+                let target = Retained::as_ptr(&self.target) as Obj;
+                let menu_ptr = Retained::as_ptr(&menu) as Obj;
+                desktop_menu_update(target, sel!(menuNeedsUpdate:), menu_ptr);
+                let count: isize = msg_send![&menu, numberOfItems];
+                if count != 0 {
+                    separator();
+                }
             }
-            let settings: Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
-            let settings: Retained<AnyObject> = msg_send![settings, initWithTitle:&*NSString::from_str(crate::i18n::tr("Ajustes…")), action:sel!(settings:), keyEquivalent:&*NSString::from_str("")];
-            let _: () = msg_send![&settings, setTarget:&*self.target];
-            let _: () = msg_send![&menu, addItem:&*settings];
+            if desktop_icons::supported() {
+                let state = desktop_icons::hidden();
+                let title = match state {
+                    Ok(true) => "Mostrar iconos del escritorio",
+                    Ok(false) => "Ocultar iconos del escritorio",
+                    Err(desktop_icons::Error::Managed) => {
+                        "Iconos del escritorio (ajuste gestionado)"
+                    }
+                    Err(desktop_icons::Error::Unavailable) => {
+                        "Iconos del escritorio (no disponible)"
+                    }
+                };
+                let item = add(title, sel!(setDesktopIcons:), state.is_ok());
+                let _: () = msg_send![&item, setTag:isize::from(matches!(state, Ok(false)))];
+            }
+            let defaults = Retained::as_ptr(&self.defaults) as Obj;
+            if crate::tile_manager::pref(defaults, "tile.enabled") != 0 {
+                add(
+                    if self.tiling_paused {
+                        "Reanudar Mosaico"
+                    } else {
+                        "Pausar Mosaico"
+                    },
+                    sel!(toggleMosaicPause:),
+                    true,
+                );
+            }
+            let count: isize = msg_send![&menu, numberOfItems];
+            if count != 0 && !include_desktops {
+                separator();
+            }
+            add("Ajustes…", sel!(settings:), true);
+            add(
+                "Buscar actualizaciones…",
+                sel!(checkUpdates:),
+                self.updater.is_some(),
+            );
+            add("Instalación y ayuda…", sel!(showGuide:), true);
+            separator();
+            add("Salir de AMSpace", sel!(quit:), true);
             menu
         }
     }
@@ -5272,8 +5315,8 @@ extern "C-unwind" fn status_click(target: Obj, _: Sel, sender: Obj) {
         let event: Obj = msg_send![app, currentEvent];
         let kind: usize = msg_send![event, type];
         let flags: usize = msg_send![event, modifierFlags];
-        if kind == 4 || flags & (1 << 18) != 0 {
-            settings(target, sel!(settings:), sender);
+        if kind == 4 || (kind == 2 && flags & (1 << 18) != 0) {
+            defer_status_menu(target, sel!(showStatusMenu:));
             return;
         }
         if kind != 2 {
@@ -5375,20 +5418,34 @@ extern "C-unwind" fn switch_step(target: Obj, _: Sel, _: Obj) {
     }
 }
 extern "C-unwind" fn desktop_menu(target: Obj, _: Sel, _: Obj) {
+    defer_status_menu(target, sel!(showDesktopMenu:));
+}
+fn defer_status_menu(target: Obj, selector: Sel) {
     unsafe {
-        let _: () = msg_send![target, performSelector:sel!(showDesktopMenu:), withObject:ptr::null::<AnyObject>(), afterDelay:0f64];
+        let _: () = msg_send![target, performSelector:selector, withObject:ptr::null::<AnyObject>(), afterDelay:0f64];
     }
 }
-extern "C-unwind" fn show_desktop_menu(_: Obj, _: Sel, _: Obj) {
-    let mut menu = None;
-    let mut parent: Obj = ptr::null_mut();
-    with_app(|a| {
-        menu = Some(a.desktop_menu());
-        parent = unsafe { msg_send![&a.status, button] };
-    });
-    if let Some(menu) = menu {
+extern "C-unwind" fn show_desktop_menu(target: Obj, selector: Sel, _: Obj) {
+    show_status_popup(target, selector, true);
+}
+extern "C-unwind" fn show_status_menu(target: Obj, selector: Sel, _: Obj) {
+    show_status_popup(target, selector, false);
+}
+fn show_status_popup(target: Obj, selector: Sel, include_desktops: bool) {
+    let mut popup = None;
+    if !try_with_app(|app| {
+        let button: Retained<AnyObject> = unsafe { msg_send![&app.status, button] };
+        popup = Some((app.status_menu(include_desktops), button));
+    }) {
+        schedule_app_callback(target, selector, 0.01);
+        return;
+    }
+    if let Some((menu, button)) = popup {
+        // AppKit runs a nested tracking loop; actions must be able to borrow APP.
         unsafe {
-            let _: bool = msg_send![&menu, popUpMenuPositioningItem:ptr::null::<AnyObject>(), atLocation:NSPoint::new(0., 0.), inView:parent];
+            let _: () = msg_send![&button, highlight:true];
+            let _: bool = msg_send![&menu, popUpMenuPositioningItem:ptr::null::<AnyObject>(), atLocation:NSPoint::ZERO, inView:&*button];
+            let _: () = msg_send![&button, highlight:false];
         }
     }
 }
@@ -5396,23 +5453,34 @@ extern "C-unwind" fn settings(_: Obj, _: Sel, _: Obj) {
     with_app(|a| a.show_settings());
 }
 extern "C-unwind" fn toggle_desktop_icons(_: Obj, _: Sel, _: Obj) {
+    change_desktop_icons(None);
+}
+extern "C-unwind" fn set_desktop_icons(_: Obj, _: Sel, item: Obj) {
+    let tag: isize = unsafe { msg_send![item, tag] };
+    change_desktop_icons(Some(tag == 1));
+}
+fn change_desktop_icons(requested: Option<bool>) {
     use crate::{desktop_icons::Error, discovery::NoticeKind, i18n::tr};
 
-    with_app(|app| {
-        let (message, kind) = match crate::desktop_icons::toggle() {
-            Ok(true) => ("Iconos del escritorio ocultos", NoticeKind::Success),
-            Ok(false) => ("Iconos del escritorio visibles", NoticeKind::Success),
-            Err(Error::Managed) => (
-                "La organización gestiona la visibilidad de los iconos del escritorio.",
-                NoticeKind::Error,
-            ),
-            Err(Error::Unavailable) => (
-                "No se pudo cambiar la visibilidad de los iconos del escritorio.",
-                NoticeKind::Error,
-            ),
-        };
-        app.show_notice(tr(message), kind);
-    });
+    let (message, kind) = match crate::desktop_icons::change(requested) {
+        Ok(true) => (
+            "Ajuste guardado. macOS puede volver a mostrar los iconos en «Mostrar escritorio».",
+            NoticeKind::Info,
+        ),
+        Ok(false) => (
+            "Ajuste guardado: mostrar iconos del escritorio.",
+            NoticeKind::Success,
+        ),
+        Err(Error::Managed) => (
+            "La organización gestiona la visibilidad de los iconos del escritorio.",
+            NoticeKind::Error,
+        ),
+        Err(Error::Unavailable) => (
+            "No se pudo cambiar la visibilidad de los iconos del escritorio.",
+            NoticeKind::Error,
+        ),
+    };
+    with_app(|app| app.show_notice(tr(message), kind));
 }
 extern "C-unwind" fn desktop_menu_update(target: Obj, _: Sel, menu: Obj) {
     unsafe {
@@ -6182,7 +6250,9 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(menuNeedsUpdate:), desktop_menu_update),
                 (sel!(desktopMenu:), desktop_menu),
                 (sel!(showDesktopMenu:), show_desktop_menu),
+                (sel!(showStatusMenu:), show_status_menu),
                 (sel!(toggleDesktopIcons:), toggle_desktop_icons),
+                (sel!(setDesktopIcons:), set_desktop_icons),
                 (sel!(switchStep:), switch_step),
                 (sel!(about:), about),
                 (sel!(checkUpdates:), check_updates),

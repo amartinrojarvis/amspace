@@ -16,9 +16,9 @@ El instalador en desarrollo muestra las instrucciones en ambos idiomas y el alia
 2. Abre el DMG y arrastra **AMSpace** sobre **Aplicaciones**. La ventana muestra los pasos y contiene **Léeme primero.rtf**, que se puede leer sin ejecutar la app. Si ya está abierta, sal de AMSpace antes de sustituirla.
 3. Espera a que termine la copia y expulsa el disco.
 4. Abre **Aplicaciones/AMSpace.app**, no la copia del DMG ni la de Descargas.
-5. AMSpace aparece en la barra de menús, sin icono permanente en el Dock. **Clic derecho en el indicador** abre Ajustes.
+5. AMSpace aparece en la barra de menús, sin icono permanente en el Dock. **Clic derecho en el indicador → Ajustes…**.
 
-Con el ZIP, descomprímelo y mueve `AMSpace.app` a Aplicaciones; los pasos de apertura y permisos son los mismos. Para actualizar una instalación existente, también puedes usar General → Buscar ahora.
+Con el ZIP, descomprímelo y mueve `AMSpace.app` a Aplicaciones; los pasos de apertura y permisos son los mismos. Para actualizar una instalación existente, haz clic derecho en el indicador y elige **Buscar actualizaciones…**.
 
 ## Si macOS bloquea la primera apertura
 

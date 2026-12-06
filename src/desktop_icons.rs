@@ -59,7 +59,13 @@ fn active_key(domain: Cf) -> Result<Cf, Error> {
     }))
 }
 
-pub(crate) fn toggle() -> Result<bool, Error> {
+/// Reads the active mode on demand; don't cache a System Settings switch.
+pub(crate) fn hidden() -> Result<bool, Error> {
+    let (key, domain) = writable_preference()?;
+    flag(key, domain)
+}
+
+fn writable_preference() -> Result<(Cf, Cf), Error> {
     if !supported() {
         return Err(Error::Unavailable);
     }
@@ -68,7 +74,17 @@ pub(crate) fn toggle() -> Result<bool, Error> {
     if unsafe { CFPreferencesAppValueIsForced(key, domain) } != 0 {
         return Err(Error::Managed);
     }
-    let hidden = !flag(key, domain)?;
+    Ok((key, domain))
+}
+
+/// A menu action carries its explicit intent, not a stale toggle.
+pub(crate) fn change(requested: Option<bool>) -> Result<bool, Error> {
+    let (key, domain) = writable_preference()?;
+    let current = flag(key, domain)?;
+    let hidden = requested.unwrap_or(!current);
+    if current == hidden {
+        return Ok(hidden);
+    }
     unsafe {
         CFPreferencesSetAppValue(
             key,

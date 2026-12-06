@@ -48,7 +48,7 @@ impl Guide {
                         (
                             crate::i18n::tr("1. Copia AMSpace a Aplicaciones"),
                             crate::i18n::tr(
-                                "En el DMG, arrastra AMSpace a Aplicaciones. Expulsa el disco y abre la copia instalada. La app vive en la barra de menús: clic derecho en su indicador para abrir Ajustes.",
+                                "En el DMG, arrastra AMSpace a Aplicaciones. Expulsa el disco y abre la copia instalada. Haz clic derecho en el indicador de la barra de menús y elige Ajustes.",
                             ),
                         ),
                         (

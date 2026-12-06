@@ -708,33 +708,89 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
                 pid
             };
             let front = foreground();
-            let show = || -> Result<(), String> {
-                // Feed a local NSEvent to currentEvent, then dispatch the
-                // status button's actual target/action without global input.
-                let right_up: Option<Retained<AnyObject>> = msg_send![class!(NSEvent),
-                    mouseEventWithType:4usize, location:NSPoint::ZERO, modifierFlags:0usize,
+            let show = |control_click: bool, choose_settings: bool| -> Result<(), String> {
+                // Deliver only in-process AppKit input; never navigate the user's Spaces.
+                let kind = if control_click { 2usize } else { 4 };
+                let flags = if control_click { 1usize << 18 } else { 0 };
+                let click: Option<Retained<AnyObject>> = msg_send![class!(NSEvent),
+                    mouseEventWithType:kind, location:NSPoint::ZERO, modifierFlags:flags,
                     timestamp:0f64, windowNumber:0isize, context:ptr::null::<AnyObject>(),
                     eventNumber:0isize, clickCount:1isize, pressure:0f32];
-                let event = right_up.ok_or("No se pudo crear el clic derecho local.")?;
+                let event = click.ok_or("No se pudo crear el clic contextual local.")?;
                 let _: () = msg_send![application, postEvent:&*event, atStart:true];
                 let now: Obj = msg_send![class!(NSDate), date];
-                let event: Obj = msg_send![application, nextEventMatchingMask:1usize<<4, untilDate:now, inMode:objc2_foundation::NSDefaultRunLoopMode, dequeue:true];
+                let event: Obj = msg_send![application, nextEventMatchingMask:1usize<<kind, untilDate:now, inMode:objc2_foundation::NSDefaultRunLoopMode, dequeue:true];
                 let current: Obj = msg_send![application, currentEvent];
                 if event.is_null() || event != current {
-                    return Err("AppKit no entregó el clic derecho local.".into());
+                    return Err("AppKit no entregó el clic contextual local.".into());
                 }
+                let panel_was_visible: bool = msg_send![&panel, isVisible];
+                let panel = panel.clone();
+                let target = target.clone();
+                let tracked = std::rc::Rc::new(Cell::new(None));
+                let tracked_in_menu = tracked.clone();
+                let click_target = target.clone();
+                let on_tracking = block2::RcBlock::new(move |notification: Obj| {
+                    let menu: Retained<AnyObject> = msg_send![notification, object];
+                    let index = |action: Sel| -> isize {
+                        msg_send![&menu, indexOfItemWithTarget:&*click_target, andAction:action]
+                    };
+                    let settings = index(sel!(settings:));
+                    if settings < 0 {
+                        return;
+                    }
+                    let commands_ok = index(sel!(checkUpdates:)) > settings
+                        && index(sel!(quit:)) > settings
+                        && index(sel!(selectDesktop:)) < 0
+                        && (!crate::desktop_icons::supported()
+                            || index(sel!(setDesktopIcons:)) >= 0);
+                    let timer = block2::RcBlock::new({
+                        let tracked = tracked_in_menu.clone();
+                        let panel = panel.clone();
+                        move |_: Obj| {
+                            let visible: bool = msg_send![&panel, isVisible];
+                            let valid = commands_ok && visible == panel_was_visible;
+                            tracked.set(Some(valid));
+                            let _: () = msg_send![&menu, cancelTrackingWithoutAnimation];
+                            if choose_settings && valid {
+                                let _: () = msg_send![&menu, performActionForItemAtIndex:settings];
+                            }
+                        }
+                    });
+                    let timer: Retained<AnyObject> = msg_send![class!(NSTimer),
+                        timerWithTimeInterval:0.03f64, repeats:false, block:&*timer];
+                    let run: Obj = msg_send![class!(NSRunLoop), mainRunLoop];
+                    add_common_timer(run, &timer);
+                });
+                let center: Obj = msg_send![class!(NSNotificationCenter), defaultCenter];
+                let observer: Retained<AnyObject> = msg_send![center, addObserverForName:ns_string!("NSMenuDidBeginTrackingNotification"),
+                    object:ptr::null::<AnyObject>(), queue:ptr::null::<AnyObject>(), usingBlock:&*on_tracking];
                 let action: Sel = msg_send![button, action];
                 let delivered: bool =
                     msg_send![application, sendAction:action, to:&*target, from:button];
-                if !delivered {
-                    return Err("El widget no entregó la acción de Ajustes.".into());
+                if delivered {
+                    pump(0.15);
                 }
-                pump(0.12);
+                let _: () = msg_send![center, removeObserver:&*observer];
+                if !delivered || tracked.get() != Some(true) {
+                    return Err(
+                        "El indicador no mostró su menú contextual nativo con los comandos esperados."
+                            .into(),
+                    );
+                }
+                check_active()?;
+                if foreground() != front {
+                    return Err("El menú contextual activó otra aplicación.".into());
+                }
                 Ok(())
             };
             let border = APP.with(|cell| cell.borrow().as_ref().unwrap().border.clone());
             let _: () = msg_send![&border, orderFrontRegardless];
-            show()?;
+            show(false, false)?;
+            if msg_send![&panel, isVisible] {
+                return Err("Cerrar el menú sin elegir nada abrió Ajustes.".into());
+            }
+            show(false, true)?;
             if msg_send![&border, isVisible] {
                 return Err("El borde externo siguió visible al abrir Ajustes.".into());
             }
@@ -783,7 +839,7 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
             if on_active {
                 return Err("El fixture no quedó oculto en el Space de origen.".into());
             }
-            show()?;
+            show(true, true)?;
             await_space(source)?;
             let key: bool = msg_send![&panel, isKeyWindow];
             let on_active: bool = msg_send![&panel, isOnActiveSpace];
@@ -794,7 +850,7 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
             let tabs = APP.with(|cell| cell.borrow().as_ref().unwrap().tabs);
             let _: () = msg_send![tabs, selectTabViewItemAtIndex:3usize];
             let _: () = msg_send![&panel, close];
-            show()?;
+            show(false, true)?;
             await_space(source)?;
             let selected: Obj = msg_send![tabs, selectedTabViewItem];
             let index: isize = msg_send![tabs, indexOfTabViewItem:selected];
@@ -803,7 +859,7 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
                 return Err("Reabrir Ajustes no conservó el panel y su pestaña.".into());
             }
             println!(
-                "PASS: Settings recalled from a real hidden Space without switching desktops or activating the app."
+                "PASS: right-click and Control-click tracked the native menu; Settings returned from a hidden Space without switching desktops or activating AMSpace."
             );
             Ok(())
         })();
