@@ -1,4 +1,4 @@
-## Desarrollo — Menú contextual de la barra
+## 0.10.30/build 138 — Menú contextual de la barra
 
 - En Apple Silicon con dos pantallas y macOS 27.2.1, clic derecho y Control-clic locales abrieron el menú AppKit. Cerrarlo sin elegir nada no abrió Ajustes; elegirlo recuperó el panel desde un Space oculto sin cambiar de escritorio ni activar AMSpace. Se conservó su pestaña al cerrar y reabrir.
 - Las acciones del menú cambiaron de «Ocultar» a «Mostrar» según la preferencia del escritorio normal. Una captura desechable de las superficies de Finder, sin guardar imágenes, midió cero píxeles no transparentes en su interior al ocultar y 9.641 al mostrar en la pantalla principal. La secundaria no tenía iconos ya de partida. Se restauró la preferencia sin reiniciar Finder ni cambiar de aplicación activa o Space. No se probó el Organizador visual ni hardware Intel.
