@@ -7,20 +7,31 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Mostrar u ocultar" => "Show or hide",
         "Mostrar u ocultar iconos del escritorio" => "Show or hide desktop icons",
         "⌥ + clic en AMSpace en la barra de menús" => "Option-click AMSpace in the menu bar",
-        "Mostrar iconos del escritorio" => "Show desktop icons",
-        "Ocultar iconos del escritorio" => "Hide desktop icons",
-        "Iconos del escritorio (ajuste gestionado)" => "Desktop icons (managed setting)",
-        "Iconos del escritorio (no disponible)" => "Desktop icons (unavailable)",
-        "Ajuste guardado. macOS puede volver a mostrar los iconos en «Mostrar escritorio»." => {
-            "Setting saved. macOS may reveal the icons again in Show Desktop."
+        "Mostrar iconos de Finder" => "Show Finder icons",
+        "Ocultar iconos de Finder" => "Hide Finder icons",
+        "Iconos de Finder (ajuste gestionado)" => "Finder icons (managed setting)",
+        "Iconos de Finder (no disponible)" => "Finder icons (unavailable)",
+        "Mostrar widgets del escritorio" => "Show desktop widgets",
+        "Ocultar widgets del escritorio" => "Hide desktop widgets",
+        "Widgets del escritorio (ajuste gestionado)" => "Desktop widgets (managed setting)",
+        "Widgets del escritorio (no disponible)" => "Desktop widgets (unavailable)",
+        "Ajuste guardado. Sal de «Mostrar escritorio» para que macOS oculte los elementos." => {
+            "Setting saved. Exit Show Desktop for macOS to hide the items."
         }
-        "Ajuste guardado: mostrar iconos del escritorio." => "Setting saved: show desktop icons.",
-        "La organización gestiona la visibilidad de los iconos del escritorio." => {
-            "Your organization manages desktop icon visibility."
+        "Ajuste guardado: ocultar iconos de Finder. Los widgets tienen su propio control." => {
+            "Setting saved: hide Finder icons. Desktop widgets have their own control."
         }
-        "No se pudo cambiar la visibilidad de los iconos del escritorio." => {
-            "Couldn't change desktop icon visibility."
+        "Ajuste guardado: mostrar iconos de Finder." => "Setting saved: show Finder icons.",
+        "Ajuste guardado: ocultar widgets del escritorio." => {
+            "Setting saved: hide desktop widgets."
         }
+        "Ajuste guardado: mostrar widgets del escritorio." => {
+            "Setting saved: show desktop widgets."
+        }
+        "La organización gestiona este ajuste del escritorio." => {
+            "Your organization manages this desktop setting."
+        }
+        "No se pudo cambiar este ajuste del escritorio." => "Couldn't change this desktop setting.",
         "Atajo para deshacer" => "Undo shortcut",
         "Deshacer organización" => "Undo layout change",
         "Portátil" => "Laptop",

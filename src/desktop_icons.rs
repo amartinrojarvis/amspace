@@ -12,10 +12,16 @@ unsafe extern "C" {
     static kCFBooleanFalse: Cf;
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Error {
     Unavailable,
     Managed,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Item {
+    Icons,
+    Widgets,
 }
 
 pub(crate) fn supported() -> bool {
@@ -49,37 +55,44 @@ fn flag(key: Cf, domain: Cf) -> Result<bool, Error> {
         .ok_or(Error::Unavailable)
 }
 
-fn active_key(domain: Cf) -> Result<Cf, Error> {
-    synchronize(domain)?;
-    // Standard desktop and Stage Manager are independent System Settings switches.
-    Ok(cf(if flag(cf(ns_string!("GloballyEnabled")), domain)? {
-        ns_string!("HideDesktop")
-    } else {
-        ns_string!("StandardHideDesktopIcons")
-    }))
-}
-
-/// Reads the active mode on demand; don't cache a System Settings switch.
-pub(crate) fn hidden() -> Result<bool, Error> {
-    let (key, domain) = writable_preference()?;
-    flag(key, domain)
-}
-
-fn writable_preference() -> Result<(Cf, Cf), Error> {
+fn current_stage_manager(domain: Cf) -> Result<bool, Error> {
     if !supported() {
         return Err(Error::Unavailable);
     }
-    let domain = cf(ns_string!("com.apple.WindowManager"));
-    let key = active_key(domain)?;
+    synchronize(domain)?;
+    flag(cf(ns_string!("GloballyEnabled")), domain)
+}
+
+fn writable_key(domain: Cf, stage_manager: bool, item: Item) -> Result<Cf, Error> {
+    // Both item types have independent standard desktop and Stage Manager settings.
+    let key = cf(match (item, stage_manager) {
+        (Item::Icons, false) => ns_string!("StandardHideDesktopIcons"),
+        (Item::Icons, true) => ns_string!("HideDesktop"),
+        (Item::Widgets, false) => ns_string!("StandardHideWidgets"),
+        (Item::Widgets, true) => ns_string!("StageManagerHideWidgets"),
+    });
     if unsafe { CFPreferencesAppValueIsForced(key, domain) } != 0 {
         return Err(Error::Managed);
     }
-    Ok((key, domain))
+    Ok(key)
+}
+
+/// Read both independent switches from the same active mode on menu opening.
+pub(crate) fn visibility() -> [(Item, Result<bool, Error>); 2] {
+    let domain = cf(ns_string!("com.apple.WindowManager"));
+    let stage_manager = current_stage_manager(domain);
+    [Item::Icons, Item::Widgets].map(|item| {
+        let hidden = stage_manager
+            .and_then(|stage| writable_key(domain, stage, item))
+            .and_then(|key| flag(key, domain));
+        (item, hidden)
+    })
 }
 
 /// A menu action carries its explicit intent, not a stale toggle.
-pub(crate) fn change(requested: Option<bool>) -> Result<bool, Error> {
-    let (key, domain) = writable_preference()?;
+pub(crate) fn change(item: Item, requested: Option<bool>) -> Result<bool, Error> {
+    let domain = cf(ns_string!("com.apple.WindowManager"));
+    let key = writable_key(domain, current_stage_manager(domain)?, item)?;
     let current = flag(key, domain)?;
     let hidden = requested.unwrap_or(!current);
     if current == hidden {

@@ -1033,19 +1033,31 @@ impl App {
                 }
             }
             if desktop_icons::supported() {
-                let state = desktop_icons::hidden();
-                let title = match state {
-                    Ok(true) => "Mostrar iconos del escritorio",
-                    Ok(false) => "Ocultar iconos del escritorio",
-                    Err(desktop_icons::Error::Managed) => {
-                        "Iconos del escritorio (ajuste gestionado)"
-                    }
-                    Err(desktop_icons::Error::Unavailable) => {
-                        "Iconos del escritorio (no disponible)"
-                    }
-                };
-                let item = add(title, sel!(setDesktopIcons:), state.is_ok());
-                let _: () = msg_send![&item, setTag:isize::from(matches!(state, Ok(false)))];
+                use desktop_icons::{Error, Item};
+                for (item, state) in desktop_icons::visibility() {
+                    let (title, action) = match item {
+                        Item::Icons => (
+                            match state {
+                                Ok(true) => "Mostrar iconos de Finder",
+                                Ok(false) => "Ocultar iconos de Finder",
+                                Err(Error::Managed) => "Iconos de Finder (ajuste gestionado)",
+                                Err(Error::Unavailable) => "Iconos de Finder (no disponible)",
+                            },
+                            sel!(setDesktopIcons:),
+                        ),
+                        Item::Widgets => (
+                            match state {
+                                Ok(true) => "Mostrar widgets del escritorio",
+                                Ok(false) => "Ocultar widgets del escritorio",
+                                Err(Error::Managed) => "Widgets del escritorio (ajuste gestionado)",
+                                Err(Error::Unavailable) => "Widgets del escritorio (no disponible)",
+                            },
+                            sel!(setDesktopWidgets:),
+                        ),
+                    };
+                    let row = add(title, action, state.is_ok());
+                    let _: () = msg_send![&row, setTag:isize::from(matches!(state, Ok(false)))];
+                }
             }
             let defaults = Retained::as_ptr(&self.defaults) as Obj;
             if crate::tile_manager::pref(defaults, "tile.enabled") != 0 {
@@ -5453,30 +5465,55 @@ extern "C-unwind" fn settings(_: Obj, _: Sel, _: Obj) {
     with_app(|a| a.show_settings());
 }
 extern "C-unwind" fn toggle_desktop_icons(_: Obj, _: Sel, _: Obj) {
-    change_desktop_icons(None);
+    change_desktop_items(crate::desktop_icons::Item::Icons, None);
 }
 extern "C-unwind" fn set_desktop_icons(_: Obj, _: Sel, item: Obj) {
     let tag: isize = unsafe { msg_send![item, tag] };
-    change_desktop_icons(Some(tag == 1));
+    change_desktop_items(crate::desktop_icons::Item::Icons, Some(tag == 1));
 }
-fn change_desktop_icons(requested: Option<bool>) {
-    use crate::{desktop_icons::Error, discovery::NoticeKind, i18n::tr};
+extern "C-unwind" fn set_desktop_widgets(_: Obj, _: Sel, item: Obj) {
+    let tag: isize = unsafe { msg_send![item, tag] };
+    change_desktop_items(crate::desktop_icons::Item::Widgets, Some(tag == 1));
+}
+fn change_desktop_items(item: crate::desktop_icons::Item, requested: Option<bool>) {
+    use crate::{
+        desktop_icons::{Error, Item},
+        discovery::NoticeKind,
+        i18n::tr,
+    };
 
-    let (message, kind) = match crate::desktop_icons::change(requested) {
-        Ok(true) => (
-            "Ajuste guardado. macOS puede volver a mostrar los iconos en «Mostrar escritorio».",
+    let (message, kind) = match (item, crate::desktop_icons::change(item, requested)) {
+        (_, Ok(true))
+            if crate::window_server::presentation_mode()
+                == Some(crate::desktop_mode::Mode::Desktop) =>
+        {
+            (
+                "Ajuste guardado. Sal de «Mostrar escritorio» para que macOS oculte los elementos.",
+                NoticeKind::Info,
+            )
+        }
+        (Item::Icons, Ok(true)) => (
+            "Ajuste guardado: ocultar iconos de Finder. Los widgets tienen su propio control.",
             NoticeKind::Info,
         ),
-        Ok(false) => (
-            "Ajuste guardado: mostrar iconos del escritorio.",
-            NoticeKind::Success,
+        (Item::Icons, Ok(false)) => (
+            "Ajuste guardado: mostrar iconos de Finder.",
+            NoticeKind::Info,
         ),
-        Err(Error::Managed) => (
-            "La organización gestiona la visibilidad de los iconos del escritorio.",
+        (Item::Widgets, Ok(true)) => (
+            "Ajuste guardado: ocultar widgets del escritorio.",
+            NoticeKind::Info,
+        ),
+        (Item::Widgets, Ok(false)) => (
+            "Ajuste guardado: mostrar widgets del escritorio.",
+            NoticeKind::Info,
+        ),
+        (_, Err(Error::Managed)) => (
+            "La organización gestiona este ajuste del escritorio.",
             NoticeKind::Error,
         ),
-        Err(Error::Unavailable) => (
-            "No se pudo cambiar la visibilidad de los iconos del escritorio.",
+        (_, Err(Error::Unavailable)) => (
+            "No se pudo cambiar este ajuste del escritorio.",
             NoticeKind::Error,
         ),
     };
@@ -6253,6 +6290,7 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(showStatusMenu:), show_status_menu),
                 (sel!(toggleDesktopIcons:), toggle_desktop_icons),
                 (sel!(setDesktopIcons:), set_desktop_icons),
+                (sel!(setDesktopWidgets:), set_desktop_widgets),
                 (sel!(switchStep:), switch_step),
                 (sel!(about:), about),
                 (sel!(checkUpdates:), check_updates),

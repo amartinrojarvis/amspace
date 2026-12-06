@@ -739,18 +739,25 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
                     if settings < 0 {
                         return;
                     }
-                    let commands_ok = index(sel!(checkUpdates:)) > settings
-                        && index(sel!(quit:)) > settings
-                        && index(sel!(selectDesktop:)) < 0
+                    let icons = index(sel!(setDesktopIcons:));
+                    let widgets = index(sel!(setDesktopWidgets:));
+                    let updates = index(sel!(checkUpdates:));
+                    let quit = index(sel!(quit:));
+                    let desktop = index(sel!(selectDesktop:));
+                    let commands_ok = updates > settings
+                        && quit > settings
+                        && desktop < 0
                         && (!crate::desktop_icons::supported()
-                            || index(sel!(setDesktopIcons:)) >= 0);
+                            || (icons >= 0 && icons < widgets && widgets < settings));
                     let timer = block2::RcBlock::new({
                         let tracked = tracked_in_menu.clone();
                         let panel = panel.clone();
                         move |_: Obj| {
                             let visible: bool = msg_send![&panel, isVisible];
                             let valid = commands_ok && visible == panel_was_visible;
-                            tracked.set(Some(valid));
+                            tracked.set(Some((
+                                valid, icons, widgets, settings, updates, quit, desktop, visible,
+                            )));
                             let _: () = msg_send![&menu, cancelTrackingWithoutAnimation];
                             if choose_settings && valid {
                                 let _: () = msg_send![&menu, performActionForItemAtIndex:settings];
@@ -772,11 +779,13 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
                     pump(0.15);
                 }
                 let _: () = msg_send![center, removeObserver:&*observer];
-                if !delivered || tracked.get() != Some(true) {
-                    return Err(
-                        "El indicador no mostró su menú contextual nativo con los comandos esperados."
-                            .into(),
-                    );
+                if !delivered || !tracked.get().is_some_and(|result| result.0) {
+                    return Err(format!(
+                        "Menú contextual (Control-clic={control_click}, Ajustes={choose_settings}): \
+                         entrega={delivered}, seguimiento (válido, iconos, widgets, ajustes, \
+                         actualizar, salir, escritorio, panel visible)={:?}",
+                        tracked.get(),
+                    ));
                 }
                 check_active()?;
                 if foreground() != front {

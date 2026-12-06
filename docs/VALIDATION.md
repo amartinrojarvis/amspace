@@ -1,3 +1,10 @@
+## Desarrollo — Iconos de Finder y widgets independientes
+
+- Tras el aviso sobre 0.10.30, una inspección de la sesión en macOS 27.2.1 (Apple Silicon, dos pantallas) encontró la preferencia de iconos desactivada, cero píxeles de Finder en el interior de ambas superficies y tres widgets del Centro de notificaciones. Esto describe el estado inspeccionado, no el instante exacto del clic.
+- Se accionaron las dos filas del menú AppKit y se comprobaron las cuatro combinaciones de visibilidad en escritorio normal. Una sonda de capturas aisladas contó píxeles de las superficies de Finder y de widgets, sin guardar imágenes: con ambos ocultos ambos dieron cero, y ocultar uno no eliminó el otro. Se restauraron ambas preferencias; Finder conservó su PID y no cambiaron la aplicación activa ni los Spaces visibles.
+- Pasaron 344 pruebas y se compiló el bundle para `arm64` y `x86_64`. El primer diagnóstico de seguimiento del menú no completó la interacción; con diagnóstico de fallo más preciso, la prueba pasó en depuración y en el bundle optimizado en español e inglés. No se ejecutó en un Mac Intel.
+- No se forzó «Mostrar escritorio» ni el Organizador visual en la sesión habitual. Apple confirma que [«Mostrar escritorio» puede revelar los elementos](https://support.apple.com/guide/mac-help/mchlp1119/mac). [DeskMat](https://blog.eternalstorms.at/2025/04/18/deskmat-the-post-mortem/) cubre el fondo con una captura; [Bare](https://www.orlandoascanio.com/notes/how-bare-hides-desktop-icons-macos) cambia flags de los archivos. AMSpace no adopta ninguno de esos mecanismos.
+
 ## 0.10.30/build 138 — Menú contextual de la barra
 
 - Código: [`f8c6b6a8`](https://github.com/amartinrojarvis/amspace/commit/f8c6b6a805464dc43f02ed4bb74a6d7d0cebef1b). Pasaron 344 pruebas y la [CI de release](https://github.com/amartinrojarvis/amspace/actions/runs/47614172886). El bundle universal contiene `arm64` y `x86_64`; el diagnóstico de Ajustes pasó con el bundle final en Apple Silicon.
