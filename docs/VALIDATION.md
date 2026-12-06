@@ -5,6 +5,7 @@
 - Las acciones del menú cambiaron de «Ocultar» a «Mostrar» según la preferencia del escritorio normal. Una captura desechable de las superficies de Finder, sin guardar imágenes, midió cero píxeles no transparentes en su interior al ocultar y 9.641 al mostrar en la pantalla principal. La secundaria no tenía iconos ya de partida. Se restauró la preferencia sin reiniciar Finder ni cambiar de aplicación activa o Space. No se probó el Organizador visual ni hardware Intel.
 - SHA-256 del ZIP firmado: `8ce1bdefa8e278f6f12fb7727ef4ee11023b419d76e807713b4d08b79ac80405`. La descarga pública de `updates` es idéntica a la de GitHub Releases y pasó la verificación Ed25519.
 - El DMG público se montó en modo de solo lectura y se comprobaron la disposición guardada, la guía, el enlace a Aplicaciones y la firma del bundle. No se instaló en la cuenta habitual.
+- El catálogo público coincidió byte a byte con el firmado, con y sin las cabeceras de Sparkle. Una sonda aislada con Sparkle 2.10.1 y los metadatos de 0.10.29 detectó 0.10.30/build 138 en la URL estable. Se comprobó el anuncio, no la instalación ni el reinicio por Sparkle.
 
 ## 0.10.29/build 137 — Iconos del escritorio
 
