@@ -5328,7 +5328,14 @@ extern "C-unwind" fn status_click(target: Obj, _: Sel, sender: Obj) {
         let kind: usize = msg_send![event, type];
         let flags: usize = msg_send![event, modifierFlags];
         if kind == 4 || (kind == 2 && flags & (1 << 18) != 0) {
-            defer_status_menu(target, sel!(showStatusMenu:));
+            let point: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+            let anchor: Retained<AnyObject> = msg_send![class!(NSValue), valueWithPoint:point];
+            defer_status_menu(
+                target,
+                sel!(showStatusMenu:),
+                Retained::as_ptr(&anchor) as Obj,
+                0.,
+            );
             return;
         }
         if kind != 2 {
@@ -5430,35 +5437,67 @@ extern "C-unwind" fn switch_step(target: Obj, _: Sel, _: Obj) {
     }
 }
 extern "C-unwind" fn desktop_menu(target: Obj, _: Sel, _: Obj) {
-    defer_status_menu(target, sel!(showDesktopMenu:));
+    defer_status_menu(target, sel!(showDesktopMenu:), ptr::null_mut(), 0.);
 }
-fn defer_status_menu(target: Obj, selector: Sel) {
+fn defer_status_menu(target: Obj, selector: Sel, anchor: Obj, delay: f64) {
     unsafe {
-        let _: () = msg_send![target, performSelector:selector, withObject:ptr::null::<AnyObject>(), afterDelay:0f64];
+        let _: () =
+            msg_send![target, performSelector:selector, withObject:anchor, afterDelay:delay];
     }
 }
 extern "C-unwind" fn show_desktop_menu(target: Obj, selector: Sel, _: Obj) {
-    show_status_popup(target, selector, true);
+    show_status_popup(target, selector, ptr::null_mut(), true);
 }
-extern "C-unwind" fn show_status_menu(target: Obj, selector: Sel, _: Obj) {
-    show_status_popup(target, selector, false);
+extern "C-unwind" fn show_status_menu(target: Obj, selector: Sel, anchor: Obj) {
+    show_status_popup(target, selector, anchor, false);
 }
-fn show_status_popup(target: Obj, selector: Sel, include_desktops: bool) {
+fn show_status_popup(target: Obj, selector: Sel, anchor: Obj, include_desktops: bool) {
     let mut popup = None;
     if !try_with_app(|app| {
         let button: Retained<AnyObject> = unsafe { msg_send![&app.status, button] };
         popup = Some((app.status_menu(include_desktops), button));
     }) {
-        schedule_app_callback(target, selector, 0.01);
+        defer_status_menu(target, selector, anchor, 0.01);
         return;
     }
     if let Some((menu, button)) = popup {
-        // AppKit runs a nested tracking loop; actions must be able to borrow APP.
+        // The menu-bar host can report a logical button frame unrelated to
+        // the clicked display. Use screen coordinates for pointer input so the
+        // menu bar cannot intercept a click on the first command.
+        // AppKit runs a nested tracking loop; do not hold an APP borrow.
         unsafe {
             let _: () = msg_send![&button, highlight:true];
-            let _: bool = msg_send![&menu, popUpMenuPositioningItem:ptr::null::<AnyObject>(), atLocation:NSPoint::ZERO, inView:&*button];
+            let item = ptr::null::<AnyObject>();
+            if anchor.is_null() {
+                let _: bool = msg_send![&menu, popUpMenuPositioningItem:item, atLocation:NSPoint::ZERO, inView:&*button];
+            } else {
+                let pointer: NSPoint = msg_send![anchor, pointValue];
+                let bar: Obj = msg_send![class!(NSStatusBar), systemStatusBar];
+                let thickness: f64 = msg_send![bar, thickness];
+                let point = status_menu_anchor(pointer, thickness);
+                let _: bool = msg_send![&menu, popUpMenuPositioningItem:item, atLocation:point, inView:ptr::null::<AnyObject>()];
+            }
             let _: () = msg_send![&button, highlight:false];
         }
+    }
+}
+fn status_menu_anchor(pointer: NSPoint, thickness: f64) -> NSPoint {
+    unsafe {
+        let screens: Obj = msg_send![class!(NSScreen), screens];
+        let count: usize = msg_send![screens, count];
+        for index in 0..count {
+            let screen: Obj = msg_send![screens, objectAtIndex:index];
+            let frame: NSRect = msg_send![screen, frame];
+            let top = frame.origin.y + frame.size.height;
+            if (frame.origin.x..frame.origin.x + frame.size.width).contains(&pointer.x)
+                && (frame.origin.y..top).contains(&pointer.y)
+            {
+                let visible: NSRect = msg_send![screen, visibleFrame];
+                let ceiling = (top - thickness).min(visible.origin.y + visible.size.height);
+                return NSPoint::new(pointer.x, pointer.y.min(ceiling));
+            }
+        }
+        pointer
     }
 }
 extern "C-unwind" fn settings(_: Obj, _: Sel, _: Obj) {

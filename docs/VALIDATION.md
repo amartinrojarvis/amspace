@@ -1,3 +1,9 @@
+## Desarrollo — La primera fila del menú vuelve a responder al ratón
+
+- En 0.10.31 instalada, seleccionar por coordenadas la primera fila no cambió `StandardHideDesktopIcons`; activar la misma fila por Accesibilidad sí cambió la preferencia. La posición reportada para la primera fila podía solaparse con la barra. Se corrigió el anclaje del menú, no el mecanismo de Finder.
+- En macOS 27.2.1, Apple Silicon y dos pantallas físicas (una en vertical), un fixture aislado abrió la ruta AppKit de clic derecho en la principal y la de Control-clic en la secundaria. La selección de la primera fila se hizo con eventos de ratón en las coordenadas del menú: la preferencia cambió en ambos sentidos, y la superficie con iconos pasó de cero píxeles a 84.948 y de vuelta a cero. La secundaria no tenía iconos visibles de partida. No cambiaron el PID de Finder ni la preferencia de widgets.
+- Pasaron 344 pruebas y se compiló el bundle para `arm64` y `x86_64`. `--check-settings-space` confirmó en el bundle optimizado, en español e inglés, que elegir Ajustes no cambia de escritorio ni activa AMSpace. No se instaló el bundle ni se probó en hardware Intel. Tampoco se probó el Organizador visual ni la revelación temporal del sistema con «Mostrar escritorio».
+
 ## 0.10.31/build 139 — Iconos de Finder y widgets independientes
 
 - Código del paquete: [`b6f70c43`](https://github.com/amartinrojarvis/amspace/commit/b6f70c4326967030f337806bcd07aa18a653ed99). Pasó la [CI de release](https://github.com/amartinrojarvis/amspace/actions/runs/47615851954). El diagnóstico de Ajustes pasó con el bundle final en español e inglés.
