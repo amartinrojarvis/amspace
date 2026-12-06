@@ -1,4 +1,4 @@
-## Desarrollo — Iconos de Finder y widgets independientes
+## 0.10.31/build 139 — Iconos de Finder y widgets independientes
 
 - Tras el aviso sobre 0.10.30, una inspección de la sesión en macOS 27.2.1 (Apple Silicon, dos pantallas) encontró la preferencia de iconos desactivada, cero píxeles de Finder en el interior de ambas superficies y tres widgets del Centro de notificaciones. Esto describe el estado inspeccionado, no el instante exacto del clic.
 - Se accionaron las dos filas del menú AppKit y se comprobaron las cuatro combinaciones de visibilidad en escritorio normal. Una sonda de capturas aisladas contó píxeles de las superficies de Finder y de widgets, sin guardar imágenes: con ambos ocultos ambos dieron cero, y ocultar uno no eliminó el otro. Se restauraron ambas preferencias; Finder conservó su PID y no cambiaron la aplicación activa ni los Spaces visibles.
