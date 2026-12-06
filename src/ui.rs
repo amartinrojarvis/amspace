@@ -1032,14 +1032,18 @@ impl App {
                     separator();
                 }
             }
-            if desktop_icons::supported() {
+            let desktop_controls = desktop_icons::supported();
+            if desktop_controls {
                 use desktop_icons::{Error, Item};
+                let header: Retained<AnyObject> = msg_send![
+                    class!(NSMenuItem), sectionHeaderWithTitle:&*NSString::from_str(tr("Visibilidad habitual del escritorio"))
+                ];
+                let _: () = msg_send![&menu, addItem:&*header];
                 for (item, state) in desktop_icons::visibility() {
                     let (title, action) = match item {
                         Item::Icons => (
                             match state {
-                                Ok(true) => "Mostrar iconos de Finder",
-                                Ok(false) => "Ocultar iconos de Finder",
+                                Ok(_) => "Ocultar iconos de Finder",
                                 Err(Error::Managed) => "Iconos de Finder (ajuste gestionado)",
                                 Err(Error::Unavailable) => "Iconos de Finder (no disponible)",
                             },
@@ -1047,8 +1051,7 @@ impl App {
                         ),
                         Item::Widgets => (
                             match state {
-                                Ok(true) => "Mostrar widgets del escritorio",
-                                Ok(false) => "Ocultar widgets del escritorio",
+                                Ok(_) => "Ocultar widgets del escritorio",
                                 Err(Error::Managed) => "Widgets del escritorio (ajuste gestionado)",
                                 Err(Error::Unavailable) => "Widgets del escritorio (no disponible)",
                             },
@@ -1057,10 +1060,19 @@ impl App {
                     };
                     let row = add(title, action, state.is_ok());
                     let _: () = msg_send![&row, setTag:isize::from(matches!(state, Ok(false)))];
+                    let _: () = msg_send![&row, setState:isize::from(matches!(state, Ok(true)))];
                 }
+                if desktop_items_temporarily_revealed() {
+                    let note: Retained<AnyObject> = msg_send![
+                        class!(NSMenuItem), sectionHeaderWithTitle:&*NSString::from_str(tr("«Mostrar escritorio» revela los elementos"))
+                    ];
+                    let _: () = msg_send![&menu, addItem:&*note];
+                }
+                separator();
             }
             let defaults = Retained::as_ptr(&self.defaults) as Obj;
-            if crate::tile_manager::pref(defaults, "tile.enabled") != 0 {
+            let mosaic = crate::tile_manager::pref(defaults, "tile.enabled") != 0;
+            if mosaic {
                 add(
                     if self.tiling_paused {
                         "Reanudar Mosaico"
@@ -1072,7 +1084,7 @@ impl App {
                 );
             }
             let count: isize = msg_send![&menu, numberOfItems];
-            if count != 0 && !include_desktops {
+            if count != 0 && !include_desktops && (mosaic || !desktop_controls) {
                 separator();
             }
             add("Ajustes…", sel!(settings:), true);
@@ -5514,6 +5526,10 @@ extern "C-unwind" fn set_desktop_widgets(_: Obj, _: Sel, item: Obj) {
     let tag: isize = unsafe { msg_send![item, tag] };
     change_desktop_items(crate::desktop_icons::Item::Widgets, Some(tag == 1));
 }
+fn desktop_items_temporarily_revealed() -> bool {
+    crate::window_server::presentation_mode() == Some(crate::desktop_mode::Mode::Desktop)
+}
+
 fn change_desktop_items(item: crate::desktop_icons::Item, requested: Option<bool>) {
     use crate::{
         desktop_icons::{Error, Item},
@@ -5522,15 +5538,10 @@ fn change_desktop_items(item: crate::desktop_icons::Item, requested: Option<bool
     };
 
     let (message, kind) = match (item, crate::desktop_icons::change(item, requested)) {
-        (_, Ok(true))
-            if crate::window_server::presentation_mode()
-                == Some(crate::desktop_mode::Mode::Desktop) =>
-        {
-            (
-                "Ajuste guardado. Sal de «Mostrar escritorio» para que macOS oculte los elementos.",
-                NoticeKind::Info,
-            )
-        }
+        (_, Ok(_)) if desktop_items_temporarily_revealed() => (
+            "Preferencia guardada. «Mostrar escritorio» revela los elementos temporalmente.",
+            NoticeKind::Info,
+        ),
         (Item::Icons, Ok(true)) => (
             "Ajuste guardado: ocultar iconos de Finder. Los widgets tienen su propio control.",
             NoticeKind::Info,

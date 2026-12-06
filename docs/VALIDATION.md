@@ -1,3 +1,10 @@
+## Visibilidad habitual y «Mostrar escritorio»
+
+- En 0.10.32 instalada, con macOS 27.2.1, Apple Silicon y dos pantallas físicas, las dos filas del menú cambiaron sus preferencias de WindowManager. Con ambas preferencias marcadas como ocultas, Finder y el Centro de notificaciones no dibujaron iconos ni widgets en la vista normal. Al activar «Mostrar escritorio», la pantalla principal volvió a mostrar 87.918 píxeles no transparentes de iconos y tres superficies de widgets sin que cambiaran las preferencias. Al salir del modo volvieron a desaparecer. La pantalla secundaria no tenía elementos de partida; no se comprobó el Organizador visual.
+- El menú distingue ahora la visibilidad habitual mediante dos marcas independientes e indica cuándo macOS está revelando los elementos. No se toca el modo de presentación ni se añade sondeo en segundo plano.
+- Un fixture AppKit abrió el menú actualizado y seleccionó ambas filas con clics por coordenadas, en ambos sentidos. Verificó las marcas en español e inglés, el aviso en «Mostrar escritorio», la independencia de los controles y la desaparición de ambas superficies al volver a la vista normal. No guardó imágenes de iconos ni widgets y restauró los valores originales. `./scripts/check.sh`: 344 pruebas aprobadas, 11 ignoradas, Clippy y plist correctos.
+- `--check-settings-space` pasó dentro del bundle de prueba: clic derecho, Control-clic y reapertura de Ajustes sin cambiar de Space ni activar AMSpace. El binario suelto no completó la confirmación de Space; no se instaló el bundle de prueba.
+
 ## 0.10.32/build 140 — La primera fila del menú vuelve a responder al ratón
 
 - En 0.10.31 instalada, seleccionar por coordenadas la primera fila no cambió `StandardHideDesktopIcons`; activar la misma fila por Accesibilidad sí cambió la preferencia. La posición reportada para la primera fila podía solaparse con la barra. Se corrigió el anclaje del menú, no el mecanismo de Finder.

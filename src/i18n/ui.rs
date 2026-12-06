@@ -7,16 +7,16 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Mostrar u ocultar" => "Show or hide",
         "Mostrar u ocultar iconos del escritorio" => "Show or hide desktop icons",
         "⌥ + clic en AMSpace en la barra de menús" => "Option-click AMSpace in the menu bar",
-        "Mostrar iconos de Finder" => "Show Finder icons",
+        "Visibilidad habitual del escritorio" => "Regular desktop visibility",
+        "«Mostrar escritorio» revela los elementos" => "Show Desktop reveals hidden items",
         "Ocultar iconos de Finder" => "Hide Finder icons",
         "Iconos de Finder (ajuste gestionado)" => "Finder icons (managed setting)",
         "Iconos de Finder (no disponible)" => "Finder icons (unavailable)",
-        "Mostrar widgets del escritorio" => "Show desktop widgets",
         "Ocultar widgets del escritorio" => "Hide desktop widgets",
         "Widgets del escritorio (ajuste gestionado)" => "Desktop widgets (managed setting)",
         "Widgets del escritorio (no disponible)" => "Desktop widgets (unavailable)",
-        "Ajuste guardado. Sal de «Mostrar escritorio» para que macOS oculte los elementos." => {
-            "Setting saved. Exit Show Desktop for macOS to hide the items."
+        "Preferencia guardada. «Mostrar escritorio» revela los elementos temporalmente." => {
+            "Setting saved. Show Desktop temporarily reveals hidden items."
         }
         "Ajuste guardado: ocultar iconos de Finder. Los widgets tienen su propio control." => {
             "Setting saved: hide Finder icons. Desktop widgets have their own control."
