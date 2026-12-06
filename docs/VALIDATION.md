@@ -2,6 +2,7 @@
 
 - En macOS 27.2.1, Apple Silicon y dos pantallas físicas, un fixture disparó la acción AppKit real de «Escritorio privado para grabar» con preferencias aisladas. Con «Mostrar escritorio» activo, una lectura de pantalla completa de ScreenCaptureKit encontró exclusivamente el color del fondo privado en el interior muestreado de ambas pantallas. La segunda ejecución de la acción desactivó el modo. No se guardaron capturas. `./scripts/check.sh`: 344 aprobadas, 11 ignoradas, Clippy y plist correctos.
 - Una sonda previa excluyó deliberadamente los dos paneles de su filtro de captura: reapareció el escritorio subyacente. No es una garantía contra cualquier grabador ni cuando AMSpace se cierra. No se verificaron emisiones en OBS, QuickTime, Meet o Zoom, ni todos los fotogramas durante el cambio de pantalla o Space.
+- El bundle de prueba pasó `./scripts/bundle.sh --universal`: firma válida y arquitecturas `arm64` y `x86_64`. No se instaló ni se ejecutó en hardware Intel.
 
 ## Visibilidad habitual y «Mostrar escritorio»
 
