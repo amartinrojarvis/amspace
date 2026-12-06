@@ -1,4 +1,4 @@
-## Desarrollo — La primera fila del menú vuelve a responder al ratón
+## 0.10.32/build 140 — La primera fila del menú vuelve a responder al ratón
 
 - En 0.10.31 instalada, seleccionar por coordenadas la primera fila no cambió `StandardHideDesktopIcons`; activar la misma fila por Accesibilidad sí cambió la preferencia. La posición reportada para la primera fila podía solaparse con la barra. Se corrigió el anclaje del menú, no el mecanismo de Finder.
 - En macOS 27.2.1, Apple Silicon y dos pantallas físicas (una en vertical), un fixture aislado abrió la ruta AppKit de clic derecho en la principal y la de Control-clic en la secundaria. La selección de la primera fila se hizo con eventos de ratón en las coordenadas del menú: la preferencia cambió en ambos sentidos, y la superficie con iconos pasó de cero píxeles a 84.948 y de vuelta a cero. La secundaria no tenía iconos visibles de partida. No cambiaron el PID de Finder ni la preferencia de widgets.

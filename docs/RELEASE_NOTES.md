@@ -1,14 +1,14 @@
-AMSpace 0.10.31 — Iconos de Finder y widgets por separado
+AMSpace 0.10.32 — Corrección del menú de la barra
 
-Haz clic derecho o Control-clic en AMSpace en la barra de menús. Ahora puedes ocultar o mostrar de forma independiente los iconos de Finder (archivos, carpetas y discos) y los widgets del escritorio.
+El menú de clic derecho y Control-clic se abre debajo de la barra de la pantalla donde pulsas. Esto evita que macOS intercepte la selección de la primera fila, «Ocultar/Mostrar iconos de Finder».
 
-Los controles usan los ajustes de macOS 14 o posterior, sin mover archivos, cubrir el fondo ni reiniciar Finder. Si macOS vuelve a revelar estos elementos con «Mostrar escritorio», vuelve a la vista normal.
+Los widgets siguen teniendo un control independiente. No se reinicia Finder ni se modifican archivos.
 
 English
 
-Right-click or Control-click AMSpace in the menu bar. You can now independently hide or show Finder icons (files, folders and disks) and desktop widgets.
+The right-click and Control-click menu now opens below the menu bar on the display you clicked. This prevents macOS from intercepting clicks on the first row, “Hide/Show Finder icons”.
 
-The controls use the settings in macOS 14 or later; they don't move files, cover the wallpaper or restart Finder. If macOS reveals these items again in Show Desktop, return to the normal view.
+Desktop widgets still have a separate control. The change does not restart Finder or modify files.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
