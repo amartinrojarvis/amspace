@@ -5,6 +5,7 @@
 - En macOS 27.2.1, Apple Silicon y dos pantallas físicas (una en vertical), un fixture aislado abrió la ruta AppKit de clic derecho en la principal y la de Control-clic en la secundaria. La selección de la primera fila se hizo con eventos de ratón en las coordenadas del menú: la preferencia cambió en ambos sentidos, y la superficie con iconos pasó de cero píxeles a 84.948 y de vuelta a cero. La secundaria no tenía iconos visibles de partida. No cambiaron el PID de Finder ni la preferencia de widgets.
 - Pasaron 344 pruebas y se compiló el bundle para `arm64` y `x86_64`. `--check-settings-space` confirmó en el bundle optimizado, en español e inglés, que elegir Ajustes no cambia de escritorio ni activa AMSpace. No se instaló el bundle ni se probó en hardware Intel. Tampoco se probó el Organizador visual ni la revelación temporal del sistema con «Mostrar escritorio».
 - El ZIP público de `updates` coincidió con GitHub Releases y pasó Ed25519; SHA-256 `358962cb90174e7c75bb76226e8140d18a279213133a843978691005d42b748a`. El DMG público se montó en modo de solo lectura y se comprobaron su firma, recursos y versión.
+- El catálogo firmado coincidió con las dos respuestas públicas (identidad y compresión). Sparkle 2.10.1 con los metadatos de 0.10.31/build 139 eligió 0.10.32/build 140; no se ejecutó la instalación.
 
 ## 0.10.31/build 139 — Iconos de Finder y widgets independientes
 
