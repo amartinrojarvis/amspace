@@ -1,9 +1,12 @@
 ## 0.10.31/build 139 — Iconos de Finder y widgets independientes
 
+- Código del paquete: [`b6f70c43`](https://github.com/amartinrojarvis/amspace/commit/b6f70c4326967030f337806bcd07aa18a653ed99). Pasó la [CI de release](https://github.com/amartinrojarvis/amspace/actions/runs/47615851954). El diagnóstico de Ajustes pasó con el bundle final en español e inglés.
 - Tras el aviso sobre 0.10.30, una inspección de la sesión en macOS 27.2.1 (Apple Silicon, dos pantallas) encontró la preferencia de iconos desactivada, cero píxeles de Finder en el interior de ambas superficies y tres widgets del Centro de notificaciones. Esto describe el estado inspeccionado, no el instante exacto del clic.
 - Se accionaron las dos filas del menú AppKit y se comprobaron las cuatro combinaciones de visibilidad en escritorio normal. Una sonda de capturas aisladas contó píxeles de las superficies de Finder y de widgets, sin guardar imágenes: con ambos ocultos ambos dieron cero, y ocultar uno no eliminó el otro. Se restauraron ambas preferencias; Finder conservó su PID y no cambiaron la aplicación activa ni los Spaces visibles.
 - Pasaron 344 pruebas y se compiló el bundle para `arm64` y `x86_64`. El primer diagnóstico de seguimiento del menú no completó la interacción; con diagnóstico de fallo más preciso, la prueba pasó en depuración y en el bundle optimizado en español e inglés. No se ejecutó en un Mac Intel.
 - No se forzó «Mostrar escritorio» ni el Organizador visual en la sesión habitual. Apple confirma que [«Mostrar escritorio» puede revelar los elementos](https://support.apple.com/guide/mac-help/mchlp1119/mac). [DeskMat](https://blog.eternalstorms.at/2025/04/18/deskmat-the-post-mortem/) cubre el fondo con una captura; [Bare](https://www.orlandoascanio.com/notes/how-bare-hides-desktop-icons-macos) cambia flags de los archivos. AMSpace no adopta ninguno de esos mecanismos.
+- SHA-256 del ZIP firmado: `763247432fdc46fe4c56578ed6ec3653b4602222a7d0486645ce6c2ca9ffea4d`. Descargado sin autenticación, el ZIP de `updates` es idéntico al de GitHub Releases y pasó la verificación Ed25519.
+- El DMG público pasó la verificación de hash y firma Ed25519. Se montó en modo de solo lectura y se comprobaron los recursos del instalador, el enlace a Aplicaciones y la firma y versión del bundle. No se instaló en la cuenta habitual.
 
 ## 0.10.30/build 138 — Menú contextual de la barra
 

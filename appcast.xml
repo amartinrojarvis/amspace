@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.30</title><pubDate>Sun, 06 Dec 2026 05:41:42 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.30 — Menú de acceso rápido
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.31</title><pubDate>Sun, 06 Dec 2026 06:03:11 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.31 — Iconos de Finder y widgets por separado
 
-Haz clic derecho o Control-clic en AMSpace en la barra de menús para abrir su menú nativo. Puedes ocultar o mostrar los iconos del escritorio, pausar o reanudar Mosaico, abrir Ajustes en el escritorio actual, buscar actualizaciones, consultar la ayuda o salir.
+Haz clic derecho o Control-clic en AMSpace en la barra de menús. Ahora puedes ocultar o mostrar de forma independiente los iconos de Finder (archivos, carpetas y discos) y los widgets del escritorio.
 
-El menú lee la preferencia actual de macOS al abrirse y ofrece la acción correspondiente. Ocultar iconos requiere macOS 14 o posterior, no mueve archivos ni reinicia Finder. «Mostrar escritorio» de macOS puede revelar temporalmente los iconos.
+Los controles usan los ajustes de macOS 14 o posterior, sin mover archivos, cubrir el fondo ni reiniciar Finder. Si macOS vuelve a revelar estos elementos con «Mostrar escritorio», vuelve a la vista normal.
 
 English
 
-Right-click or Control-click AMSpace in the menu bar to open its native menu. Hide or show desktop icons, pause or resume Tiling, open Settings on the current desktop, check for updates, get help, or quit.
+Right-click or Control-click AMSpace in the menu bar. You can now independently hide or show Finder icons (files, folders and disks) and desktop widgets.
 
-The menu reads the current macOS setting when it opens. Hiding icons requires macOS 14 or later and doesn't move files or restart Finder. macOS Show Desktop can temporarily reveal hidden icons.
+The controls use the settings in macOS 14 or later; they don't move files, cover the wallpaper or restart Finder. If macOS reveals these items again in Show Desktop, return to the normal view.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.30/AMSpace-universal.zip" length="3949056" type="application/octet-stream" sparkle:version="138" sparkle:shortVersionString="0.10.30" sparkle:edSignature="zpEtQrS+YRZ1jqpYb4tladWyybHuF7X3XvewvoFkurFKvmgldZC3lHMoQx1OMq3YNFD8sSfwyIP3QhuVgRbGCQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: NvfjhebSryPjiLzwNPGyDu3GfQRHyuxWdymCeq/6/WkLnrAXoY+l31mVyT77eW8nsY4+zdL4FK7d46EMC0DYCQ==
-length: 2319
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.31/AMSpace-universal.zip" length="3952211" type="application/octet-stream" sparkle:version="139" sparkle:shortVersionString="0.10.31" sparkle:edSignature="nkukm11W9xo+MZXLDdTj1gu4246q07Rz8KXft7NZyT3tinqVoSubS220j+G2a37Qo5LuR/kAm+zMdK8KDOuaAQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: W7LkMUcvCGzDHTda/9cyVCuhvYM419TMWM1lSphc5ZMqeao78s6PQ81nvdoiul/WCcegli8JYjr7FSqi7PamCg==
+length: 2181
 -->
