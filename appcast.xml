@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.32</title><pubDate>Sun, 06 Dec 2026 07:02:04 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.32 — Corrección del menú de la barra
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.33</title><pubDate>Sun, 06 Dec 2026 17:59:11 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.33 — Escritorio privado para grabar
 
-El menú de clic derecho y Control-clic se abre debajo de la barra de la pantalla donde pulsas. Esto evita que macOS intercepte la selección de la primera fila, «Ocultar/Mostrar iconos de Finder».
+Activa «Escritorio privado para grabar» con clic derecho en AMSpace. Cubre los iconos y widgets con un fondo liso incluso en «Mostrar escritorio», sin modificar archivos. Vuelve a pulsarlo para desactivarlo.
 
-Los widgets siguen teniendo un control independiente. No se reinicia Finder ni se modifican archivos.
+Comprobado con ScreenCaptureKit en dos pantallas. Antes de grabar o compartir, revisa la vista previa: una fuente que excluya la capa de AMSpace puede mostrar el escritorio real. Mantén AMSpace abierto.
 
 English
 
-The right-click and Control-click menu now opens below the menu bar on the display you clicked. This prevents macOS from intercepting clicks on the first row, “Hide/Show Finder icons”.
+Enable “Private desktop for recording” from the AMSpace right-click menu. A solid backdrop covers icons and widgets even in Show Desktop, without changing files. Select it again to turn it off.
 
-Desktop widgets still have a separate control. The change does not restart Finder or modify files.
+Verified with ScreenCaptureKit on two displays. Check your preview before recording or sharing: a capture source that excludes the AMSpace layer can expose the desktop. Keep AMSpace open.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.32/AMSpace-universal.zip" length="3953135" type="application/octet-stream" sparkle:version="140" sparkle:shortVersionString="0.10.32" sparkle:edSignature="aP8KII4TZibREVRr9u8RETM5wGa0nhhnpoHW0oXzOvdEbYsu9EPoXiN5EF9jQ64WpI1nn/e1/2Gry0oGfSixBQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: AdIa0o6RCadjuhAbpYtQP9kzl56IOhIg/jRoPZ7W9oarQB/lnOaPnoUg9dskVcnvLsOKqcW8+QfbXtOdpfx9Cw==
-length: 2008
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.33/AMSpace-universal.zip" length="3956249" type="application/octet-stream" sparkle:version="141" sparkle:shortVersionString="0.10.33" sparkle:edSignature="d5GsQaSDa/onicsTHwPYY9UK1QjVg/WmK+Z7muVfdswr+Z13IcZe8s2AQ6LOaU57GgPMTG6Vs3xNuz8FGARUCw=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: G/tdp9mhDmPQVXln1FXN4Ul7zrluP0QWG75z+AolFIrWCcBrG20KIoF11L1BgnDHqs2mN1tMOjedBwVfrlyCBw==
+length: 2217
 -->
