@@ -7,6 +7,7 @@
 - No se forzó «Mostrar escritorio» ni el Organizador visual en la sesión habitual. Apple confirma que [«Mostrar escritorio» puede revelar los elementos](https://support.apple.com/guide/mac-help/mchlp1119/mac). [DeskMat](https://blog.eternalstorms.at/2025/04/18/deskmat-the-post-mortem/) cubre el fondo con una captura; [Bare](https://www.orlandoascanio.com/notes/how-bare-hides-desktop-icons-macos) cambia flags de los archivos. AMSpace no adopta ninguno de esos mecanismos.
 - SHA-256 del ZIP firmado: `763247432fdc46fe4c56578ed6ec3653b4602222a7d0486645ce6c2ca9ffea4d`. Descargado sin autenticación, el ZIP de `updates` es idéntico al de GitHub Releases y pasó la verificación Ed25519.
 - El DMG público pasó la verificación de hash y firma Ed25519. Se montó en modo de solo lectura y se comprobaron los recursos del instalador, el enlace a Aplicaciones y la firma y versión del bundle. No se instaló en la cuenta habitual.
+- El catálogo público coincidió con el firmado tanto sin compresión como con las cabeceras de Sparkle. Una sonda aislada con Sparkle 2.10.1 y los metadatos de 0.10.30/build 138 detectó 0.10.31/build 139 en la URL estable. Se comprobó la detección, no la instalación ni el reinicio por Sparkle.
 
 ## 0.10.30/build 138 — Menú contextual de la barra
 
