@@ -31,6 +31,7 @@ pub(super) struct Clock {
     delivery: RcBlock<dyn Fn()>,
     deadline: Option<Deadline>,
     queued: bool,
+    waiting_for_mouse_up: bool,
     trace: Token,
 }
 impl Clock {
@@ -45,6 +46,7 @@ impl Clock {
             }),
             deadline: None,
             queued: false,
+            waiting_for_mouse_up: false,
             trace: Token::EMPTY,
         }
     }
@@ -52,6 +54,7 @@ impl Clock {
         self.queued || self.deadline.is_some()
     }
     fn clear(&mut self, target: Obj) {
+        self.waiting_for_mouse_up = false;
         if self.armed() {
             self.queued = false;
             self.trace = Token::EMPTY;
@@ -63,7 +66,7 @@ impl Clock {
     }
     fn signal(&mut self) {
         self.trace = self.trace.join(Token::current());
-        if self.queued {
+        if self.queued || self.waiting_for_mouse_up {
             return;
         }
         self.deadline = None;
@@ -93,6 +96,18 @@ impl Clock {
             self.deadline = Some(Deadline { at, timer });
         }
     }
+    fn wait_for_mouse_up(&mut self, target: Obj, now: Instant) {
+        self.waiting_for_mouse_up = true;
+        // Normally the native up resumes work. Reuse the slow coverage
+        // deadline so a missing up cannot leave pending work parked forever.
+        self.at(target, now + COVERAGE_RECHECK, now);
+    }
+
+    pub(super) fn mouse_released(&mut self) {
+        if std::mem::take(&mut self.waiting_for_mouse_up) {
+            self.deadline = None;
+        }
+    }
     fn arrived(&mut self, timer: Obj, now: Instant) -> bool {
         let valid = if timer.is_null() {
             // A one-shot that fired during AX reentry is redelivered without
@@ -106,6 +121,7 @@ impl Clock {
         if valid {
             self.deadline = None;
             self.queued = false;
+            self.waiting_for_mouse_up = false;
         }
         valid
     }
@@ -120,6 +136,7 @@ pub(super) fn check_clock(target: Obj) -> Result<(), String> {
         delivery: RcBlock::new(move || seen.set(seen.get() + 1)),
         deadline: None,
         queued: false,
+        waiting_for_mouse_up: false,
         trace: Token::EMPTY,
     };
     let now = Instant::now();
@@ -147,6 +164,42 @@ pub(super) fn check_clock(target: Obj) -> Result<(), String> {
     }
     println!(
         "PASS: 256 avisos, un turno en modos comunes; plazo sustituido y entrega cancelada sin reloj residual."
+    );
+    check_untracked_drag(target)?;
+    Ok(())
+}
+
+fn check_untracked_drag(target: Obj) -> Result<(), String> {
+    let mut resumed = false;
+    with_app(|app| {
+        let sleeping = std::mem::replace(&mut app.sleeping, false);
+        let active = std::mem::replace(&mut app.tile_active, true);
+        app.tile_manager.invalidate();
+        app.kick_tiling();
+        app.deliver_tiling_sample(target, ptr::null_mut(), || true);
+        let retry = app.tile_clock.deadline.as_ref().map(|deadline| deadline.at);
+        for _ in 0..256 {
+            app.kick_tiling();
+            app.update_tile_timer();
+        }
+        let parked = app.tile_clock.waiting_for_mouse_up
+            && !app.tile_clock.queued
+            && retry.is_some()
+            && retry == app.tile_clock.deadline.as_ref().map(|deadline| deadline.at)
+            && !app.tile_manager.gesture_captured();
+        app.tile_clock.mouse_released();
+        app.update_tile_timer();
+        resumed = parked && app.tile_clock.queued;
+        app.tile_clock.clear(target);
+        app.tile_active = active;
+        app.sleeping = sleeping;
+        app.tile_fallback_at = None;
+    });
+    if !resumed {
+        return Err("Un arrastre sin pulsación entregada no aplazó el mosaico o no recuperó su trabajo al soltar.".into());
+    }
+    println!(
+        "PASS: an untracked primary press parks tiling despite 256 wakes; release resumes the pending work without starting a gesture."
     );
     Ok(())
 }
@@ -265,6 +318,9 @@ impl App {
             self.tile_clock.clear(target);
             return;
         }
+        if self.tile_clock.waiting_for_mouse_up {
+            return;
+        }
         let now = Instant::now();
         self.tile_ws_covered = ws::tiling_covered();
         if (self.tile_ws_covered || self.tile_observers.covered())
@@ -298,6 +354,15 @@ impl App {
             && (self.tile_motion.is_some() || !self.tile_manager.native_pointer_captured())
     }
     pub(super) fn deliver_tiling(&mut self, target: Obj, timer: Obj) {
+        self.deliver_tiling_sample(target, timer, crate::tile_mouse::primary_button_down);
+    }
+
+    fn deliver_tiling_sample(
+        &mut self,
+        target: Obj,
+        timer: Obj,
+        primary_down: impl FnOnce() -> bool,
+    ) {
         let now = Instant::now();
         if !std::ptr::eq(Retained::as_ptr(&self.target), target)
             || !self.tile_clock.arrived(timer, now)
@@ -320,6 +385,13 @@ impl App {
                 self.tile_fallback_at = Some(now + COVERAGE_RECHECK);
             }
             self.update_tile_timer();
+            return;
+        }
+        if !self.tile_manager.gesture_captured() && primary_down() {
+            // A press can predate our monitor or be discarded at a topology
+            // change. It cannot authorize a drop, but native geometry still
+            // belongs to the gesture until release, not to background repair.
+            self.tile_clock.wait_for_mouse_up(target, now);
             return;
         }
         if self.tile_manager.drain_direct() {

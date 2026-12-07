@@ -191,6 +191,9 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
                 motion_delivery::end(app);
             }
             if let Some(event) = event {
+                if !event.down {
+                    app.tile_clock.mouse_released();
+                }
                 motion_delivery::end(app);
                 let _scope = trace::enter(event.token);
                 trace::mark(Stage::Delivered);

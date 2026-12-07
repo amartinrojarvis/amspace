@@ -8,6 +8,14 @@ use objc2_foundation::{NSPoint, NSRect};
 unsafe extern "C" {
     fn CGEventGetLocation(event: *const std::ffi::c_void) -> NSPoint;
     fn CGEventGetIntegerValueField(event: *const std::ffi::c_void, field: u32) -> i64;
+    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+}
+
+pub(super) fn primary_button_down() -> bool {
+    const COMBINED_SESSION_STATE: i32 = 0;
+    const LEFT_MOUSE_BUTTON: u32 = 0;
+    // Independent of delivery to the AppKit monitor.
+    unsafe { CGEventSourceButtonState(COMBINED_SESSION_STATE, LEFT_MOUSE_BUTTON) }
 }
 
 /// Preserve the recipient recorded when the native event was generated, even

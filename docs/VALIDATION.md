@@ -1,3 +1,10 @@
+## Arrastre nativo y colocación automática
+
+- En 0.10.33/build 141, una observación pasiva con dos pantallas registró que Finder seguía recibiendo el arrastre en el escritorio 3 mientras el marco retrocedía hacia su hueco con el botón aún presionado. Con Mosaico pausado, la misma ventana siguió el puntero y conservó su posición al soltar. Tras reanudarlo, reapareció el rebote. La traza no registra por qué la aplicación instalada dejó de reconocer el gesto.
+- La colocación programada cede aunque no exista captura si CoreGraphics indica que el botón principal sigue presionado. No se inventa una intención de apilar, intercambiar o hacer flotante. La cola de trabajo se conserva y se reanuda con el soltado; la recuperación sin evento comparte el plazo de 500 ms y no crea un reloj en reposo.
+- Pasaron 344 pruebas (11 ignoradas), Clippy y la validación del plist. `--check-tab-controls` aplazó trabajo al simular una pulsación física sin entrega del evento, mantuvo un solo plazo ante 256 avisos y reanudó el trabajo al soltar. `--check-first-drag` mostró apilar e intercambiar durante el primer arrastre de ventanas desechables, sin ejecutar el reparto. La versión corregida no se instaló para repetir el arrastre físico con Finder, Codex o DaVinci Resolve.
+- El bundle universal pasó la verificación de firma y contiene `arm64` y `x86_64`. No se ejecutó en un Mac Intel.
+
 ## Escritorio privado para grabaciones
 
 - En macOS 27.2.1, Apple Silicon y dos pantallas físicas, un fixture disparó la acción AppKit real de «Escritorio privado para grabar» con preferencias aisladas. Con «Mostrar escritorio» activo, una lectura de pantalla completa de ScreenCaptureKit encontró exclusivamente el color del fondo privado en el interior muestreado de ambas pantallas. La segunda ejecución de la acción desactivó el modo. No se guardaron capturas. `./scripts/check.sh`: 344 aprobadas, 11 ignoradas, Clippy y plist correctos.
