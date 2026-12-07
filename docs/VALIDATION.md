@@ -4,6 +4,8 @@
 - La colocación programada cede aunque no exista captura si CoreGraphics indica que el botón principal sigue presionado. No se inventa una intención de apilar, intercambiar o hacer flotante. La cola de trabajo se conserva y se reanuda con el soltado; la recuperación sin evento comparte el plazo de 500 ms y no crea un reloj en reposo.
 - Pasaron 344 pruebas (11 ignoradas), Clippy y la validación del plist. `--check-tab-controls` aplazó trabajo al simular una pulsación física sin entrega del evento, mantuvo un solo plazo ante 256 avisos y reanudó el trabajo al soltar. `--check-first-drag` mostró apilar e intercambiar durante el primer arrastre de ventanas desechables, sin ejecutar el reparto. La versión corregida no se instaló para repetir el arrastre físico con Finder, Codex o DaVinci Resolve.
 - El bundle universal pasó la verificación de firma y contiene `arm64` y `x86_64`. No se ejecutó en un Mac Intel.
+- Publicada como 0.10.34/build 142: código `4911250`, [CI aprobada](https://github.com/amartinrojarvis/amspace/actions/runs/47772436664). Las dos copias públicas del ZIP firmado coincidieron (SHA-256 `d5f1abae0ede1c4ddbc9c916917109c98b8bca92d45d2daaa16942c4a7233e2d`); el DMG descargado coincidió con el firmado y su bundle se verificó montado en solo lectura.
+- Las variantes públicas del catálogo coincidieron con el firmado. Sparkle 2.10.1 seleccionó 0.10.34/build 142 desde metadatos aislados de 0.10.33/build 141. No se instaló en la cuenta habitual.
 
 ## Escritorio privado para grabaciones
 
