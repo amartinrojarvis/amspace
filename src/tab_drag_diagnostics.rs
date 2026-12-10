@@ -1130,6 +1130,9 @@ fn check_native_boundaries(
                 if !manager.defer_native_release(None, false, Instant::now()) {
                     return Err("El reloj consumió el arrastre antes del soltado nativo".into());
                 }
+                // A display frame already queued for the last drag sample can
+                // run after the watchdog sees physical up, before AppKit up.
+                manager.mouse_motion(defaults, release, Duration::from_millis(16));
                 manager.mouse_event(defaults, false, release, None);
                 if manager.desktops[&space] != expected
                     || manager.drag.is_some()
@@ -1148,7 +1151,7 @@ fn check_native_boundaries(
                 cases += 1;
             }
             println!(
-                "PASS E2E: {layout:?}, intercambio y apilado al primer down/up diferido; flotante desactivado"
+                "PASS E2E: {layout:?}, intercambio y apilado al primer soltado, con un cuadro tardío entre el reloj y el up nativo"
             );
         }
         unsafe {

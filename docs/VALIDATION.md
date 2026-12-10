@@ -1,3 +1,8 @@
+## Intercambio en el primer soltado
+
+- Con ventanas AppKit desechables, `--check-tab-close` reprodujo un intercambio perdido en el código de 0.10.34 al entregar un cuadro de movimiento entre la detección física de botón suelto y el evento nativo. El cuadro atrasado cancelaba el gesto. Con la corrección, la misma secuencia confirmó intercambio y apilado en las ocho plantillas, sin repetir el arrastre.
+- Pasaron los 246 escenarios del diagnóstico nativo y las 344 pruebas de `./scripts/check.sh` (11 ignoradas), además de Clippy y la validación del plist. No se inyectó entrada global, no se movieron ventanas ajenas y no se instaló la corrección.
+
 ## Arrastre nativo y colocación automática
 
 - En 0.10.33/build 141, una observación pasiva con dos pantallas registró que Finder seguía recibiendo el arrastre en el escritorio 3 mientras el marco retrocedía hacia su hueco con el botón aún presionado. Con Mosaico pausado, la misma ventana siguió el puntero y conservó su posición al soltar. Tras reanudarlo, reapareció el rebote. La traza no registra por qué la aplicación instalada dejó de reconocer el gesto.

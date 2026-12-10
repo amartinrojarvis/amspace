@@ -148,7 +148,8 @@ impl Manager {
             .any(|d| d.id == id && pid.is_none_or(|pid| d.pid == pid))
     }
     pub(crate) fn animating_magnetic_edge(&self) -> bool {
-        !self.magnet_disabled
+        self.mouse_release_pending.is_none()
+            && !self.magnet_disabled
             && self
                 .drag
                 .as_ref()
@@ -156,7 +157,11 @@ impl Manager {
     }
 
     pub(crate) fn mouse_motion(&mut self, defaults: Obj, point: NSPoint, period: Duration) {
+        // A queued display/geometry sample describes motion before button-up.
+        // Once the watchdog sees up, only a real boundary may advance the
+        // gesture. Feeding the old sample in as "down" would cancel the drop.
         if !self.native_pointer_captured()
+            || self.mouse_release_pending.is_some()
             || self.tab_drag.is_some()
             || crate::ui::geometry_barrier_pending()
             || crate::desktop_mode::active()
