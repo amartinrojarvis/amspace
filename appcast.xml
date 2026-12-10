@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.34</title><pubDate>Mon, 07 Dec 2026 07:32:30 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.34 — Arrastre sin rebotes del mosaico
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.35</title><pubDate>Thu, 10 Dec 2026 07:39:08 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.35 — Intercambio al primer arrastre
 
-Mosaico aplaza las recolocaciones automáticas mientras el botón principal sigue pulsado, incluso si no recibió el inicio del arrastre. Al soltar, devuelve el turno al trabajo pendiente. Apilar e intercambiar siguen disponibles para los arrastres reconocidos.
+Un aviso atrasado de movimiento ya no cancela el intercambio o apilado al soltar una ventana sobre otra. Mosaico confirma el destino con el evento real de soltado.
 
 English
 
-Tiling defers automatic placement while the primary button is held, even if it missed the start of the drag. Pending work resumes on release. Recognized drags still offer stacking and swapping.
+A late motion update no longer cancels a swap or stack when dropping one window onto another. Tiling confirms the destination using the actual release event.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.34/AMSpace-universal.zip" length="3958249" type="application/octet-stream" sparkle:version="142" sparkle:shortVersionString="0.10.34" sparkle:edSignature="5lfLzbbukNXwMrQUJTy4QuDccmjPBuIaVg6e62sFMgZYIsMroJR2w53rhOzW+Wrha4ZmO+9TgpRXaNkvv26UDw=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: ng6oWLIgrYXNCclOHi2JPmJ+z+PWZIquCLGVqjJ9DJoha2G6hol0w0mfPdva9LL7yj/iOyY4Ap0ItBnFqM41DA==
-length: 1871
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.35/AMSpace-universal.zip" length="3959097" type="application/octet-stream" sparkle:version="143" sparkle:shortVersionString="0.10.35" sparkle:edSignature="rRYHJy7Ivk7AU6/ftCjm6zaPcuw7sz+/GuaGcODrciM5XeSRYexKk0OVDW21KyUZttDB9llxgrLGiaZDhLIODQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 9AslnZVKoHGa6n3xmOd9payxUk0YNEfblelrdqcMMXwxmiy0PngyYOFHm1zvmxzSubI9FUPqqIJ8B3JhQEvOBw==
+length: 1735
 -->
