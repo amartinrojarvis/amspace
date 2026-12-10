@@ -1,10 +1,10 @@
-AMSpace 0.10.34 — Arrastre sin rebotes del mosaico
+AMSpace 0.10.35 — Intercambio al primer arrastre
 
-Mosaico aplaza las recolocaciones automáticas mientras el botón principal sigue pulsado, incluso si no recibió el inicio del arrastre. Al soltar, devuelve el turno al trabajo pendiente. Apilar e intercambiar siguen disponibles para los arrastres reconocidos.
+Un aviso atrasado de movimiento ya no cancela el intercambio o apilado al soltar una ventana sobre otra. Mosaico confirma el destino con el evento real de soltado.
 
 English
 
-Tiling defers automatic placement while the primary button is held, even if it missed the start of the drag. Pending work resumes on release. Recognized drags still offer stacking and swapping.
+A late motion update no longer cancels a swap or stack when dropping one window onto another. Tiling confirms the destination using the actual release event.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 Pruebas realizadas y límites físicos / Executed checks and physical limits:
