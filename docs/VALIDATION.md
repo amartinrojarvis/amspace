@@ -2,6 +2,8 @@
 
 - Con ventanas AppKit desechables, `--check-tab-close` reprodujo un intercambio perdido en el código de 0.10.34 al entregar un cuadro de movimiento entre la detección física de botón suelto y el evento nativo. El cuadro atrasado cancelaba el gesto. Con la corrección, la misma secuencia confirmó intercambio y apilado en las ocho plantillas, sin repetir el arrastre.
 - Pasaron los 246 escenarios del diagnóstico nativo y las 344 pruebas de `./scripts/check.sh` (11 ignoradas), además de Clippy y la validación del plist. No se inyectó entrada global, no se movieron ventanas ajenas y no se instaló la corrección.
+- Publicada como 0.10.35/build 143 (`cf1dac2`): [CI aprobada](https://github.com/amartinrojarvis/amspace/actions/runs/48497246915), bundle universal y ZIP/DMG firmados. Las dos descargas del ZIP coincidieron (SHA-256 `3fcb36bf5a88e9863a107f6ec53985bcbb8ee8349af4d5def642410283277642`); el DMG público coincidió con el firmado y se verificó montado en solo lectura.
+- Las variantes públicas del catálogo coincidieron con el firmado. Sparkle 2.10.1 seleccionó 0.10.35/build 143 desde metadatos aislados de 0.10.34/build 142; no se ejecutó la instalación.
 
 ## Arrastre nativo y colocación automática
 
