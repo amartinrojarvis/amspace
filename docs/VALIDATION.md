@@ -1,3 +1,15 @@
+## AMSpace 1.0.0 · build 144 · 12 de diciembre de 2026
+
+Pruebas locales en Apple Silicon con macOS 27.2.1. El ejecutable universal contiene arm64 y x86_64. Se verificaron la firma ad hoc del paquete y las licencias incluidas.
+
+- `./scripts/check.sh` completó formato, Clippy, 362 pruebas y el plist. Se mantuvieron 12 pruebas ignoradas con requisitos específicos.
+- Una regresión reprodujo que, tras agotar los reintentos de una aplicación bloqueada, el movimiento de otra podía volver a disparar consultas AX. Tras el cambio, 120 movimientos consecutivos de la segunda aplicación no consultaron a la primera. Un aviso propio permitió recuperar la ventana.
+- El modelo de eventos recorrió 4.320 intervalos de un minuto con lotes de 5, 20, 50 y 100 ventanas, reutilización de identificadores, errores de lectura y cancelaciones. Al vaciar el inventario no quedaron filas, avisos, admisiones, esperas por proceso ni un despertar pendiente. Es una simulación de 72 horas. No mide la memoria de AppKit después de tres días reales.
+- Con el ejecutable final y un proceso AppKit desechable bloqueado durante 700 ms, se verificó la recuperación de las tres ventanas. En una pasada la lectura de marcos conocidos tardó 18,10 ms, el descubrimiento 18,39 ms y la verificación de destinos 18,19 ms. Las series comparativas se detallan más abajo.
+- En inglés y español, AppKit abrió las cinco secciones en cuatro tamaños de pantalla simulados. Los 16 destinos del menú «Ir a…» alcanzaron sus controles. Cuatro cambios sucesivos de tamaño mantuvieron la ventana y la sección, sin acumular botones. El deslizador actualizó la muestra de grosor. La inspección del modo claro detectó fondos oscuros en las miniaturas. Se corrigieron con colores dinámicos y se revisaron las capturas claras y oscuras.
+- La primera candidata fallaba al guardar una escena con Intro. Se reprodujo dos veces y se aisló la acción del menú respecto a la edición de escenas. Tras la corrección pasaron tanto la comprobación de la acción independiente como `--check-work-scenes` en depuración y en el paquete universal. Se restauraron marcos y grupos de pestañas, se preservaron las ventanas de la pantalla secundaria y se canceló una carga pendiente sin escrituras.
+- La prueba opcional de reapertura en un Space oculto no pudo realizarse porque el monitor del puntero solo tenía un escritorio. Siguen sin comprobarse en esta versión Intel físico, macOS 13 físico, el ciclo completo de suspensión y reconexión de monitores y una sesión continua de varios días.
+
 ## Esperas de Accesibilidad y recuperación por aplicación · 12 de diciembre de 2026
 
 Se comparó el motor del apartado siguiente con la revisión de las consultas AX en macOS 27.2.1 sobre Apple Silicon. Se usaron compilaciones optimizadas, cinco ejecuciones por caso y tres ventanas de un proceso AppKit desechable. Para medir las rutas que el diagnóstico anterior no cubría se instrumentó una copia del código anterior, sin cambiar sus funciones de producción. El diagnóstico actual se reproduce con `AMSPACE_BENCH_AX_SCAN=1 dist/AMSpace.app/Contents/MacOS/amspace --check-tiling-observers`.
