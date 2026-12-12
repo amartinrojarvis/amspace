@@ -19,7 +19,16 @@ impl Manager {
         ))
     }
 
-    pub(crate) fn native_title(&mut self, pid: i32, id: u32) {
+    pub(crate) fn native_titles(&mut self, titles: impl Iterator<Item = (i32, u32)>) {
+        let mut stalled = HashSet::new();
+        for (pid, id) in titles {
+            if !self.events.deferred(pid) && !stalled.contains(&pid) {
+                self.native_title(pid, id, &mut stalled);
+            }
+        }
+    }
+
+    fn native_title(&mut self, pid: i32, id: u32, stalled: &mut HashSet<i32>) {
         let Some(window) = self.windows.get(&id).filter(|w| w.pid == pid) else {
             return;
         };
@@ -40,12 +49,13 @@ impl Manager {
         let Some((cached, _)) = strip.signature.get_mut(index) else {
             return;
         };
-        if ax::window_id(window.element.0) != Some(id) {
-            return;
-        }
         // A failed AX read isn't an empty title. Don't discard a valid caption
         // or rebuild the button/recognizer under a currently pressed pointer.
-        let Some(mut title) = ax::attr(window.element.0, "AXTitle").and_then(owned_title) else {
+        let Ok(value) = ax::scan_title(window.element.0, Some(id)) else {
+            stalled.insert(pid);
+            return;
+        };
+        let Some(mut title) = value.and_then(owned_title) else {
             return;
         };
         if title.is_empty() {

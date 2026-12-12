@@ -1,3 +1,94 @@
+## Esperas de Accesibilidad y recuperación por aplicación · 12 de diciembre de 2026
+
+Se comparó el motor del apartado siguiente con la revisión de las consultas AX en macOS 27.2.1 sobre Apple Silicon. Se usaron compilaciones optimizadas, cinco ejecuciones por caso y tres ventanas de un proceso AppKit desechable. Para medir las rutas que el diagnóstico anterior no cubría se instrumentó una copia del código anterior, sin cambiar sus funciones de producción. El diagnóstico actual se reproduce con `AMSPACE_BENCH_AX_SCAN=1 dist/AMSpace.app/Contents/MacOS/amspace --check-tiling-observers`.
+
+### Cuando la aplicación deja de responder
+
+El proceso de prueba detuvo su hilo principal durante 700 ms en cada escenario. Se midió el tiempo hasta que AMSpace devolvió el control dejando el resultado pendiente o desconocido. Las cifras son medianas de cinco ejecuciones consecutivas por versión.
+
+| Operación con tres ventanas | Anterior | Actual | Reducción de la espera |
+|---|---:|---:|---:|
+| Lectura de marcos conocidos | 83,76 ms | 17,62 ms | 79,0 % |
+| Descubrimiento a partir de `AXWindows` | 83,32 ms | 16,37 ms | 80,4 % |
+| Verificación de tres destinos vencidos | 259,54 ms | 14,64 ms | 94,4 % |
+
+En cada pasada se agotó una consulta y se aplazaron dos. Una vez disponible el proceso, se recuperaron los tres marcos. La comprobación de destinos preparó verificaciones vencidas sin enviar escrituras y comprobó que no quedaran destinos aceptados, restricciones ni mínimos aprendidos. Los límites de 12, 32 y 80 ms son solicitudes por llamada AX. La duración de una operación incluye también el trabajo de macOS. Una app lenta puede tener que esperar a la siguiente revisión antes de completar la colocación.
+
+En una reproducción local de la secuencia de reentrada anterior, encadenar la lectura de un marco y `AXWindows` tras un bloqueo llevó 166,27 ms de mediana. Ahora la reentrada comparte la lectura que se detiene ante un error de transporte. La prueba mide las consultas, sin cronometrar el viaje físico a otro Space.
+
+En depuración, al redibujar la tira de pestañas tras detectar el bloqueo se perdieron los tres títulos en 312,03 ms. Tras la corrección se conservaron los tres en 2,48 ms. La comprobación corregida incluye la omisión de consultas de foco y títulos del proceso aplazado, el redibujado y, tras la recuperación, el cambio de título recibido por AX. El tramo durante el bloqueo tardó 1,27 ms de mediana en el bundle optimizado.
+
+### Cuando la aplicación responde
+
+Cada ejecución alternó 31 veces el orden entre leer los tres marcos conocidos y descubrir las tres ventanas con su admisión y geometría. La mediana de las cinco medianas pasó de 117 a 115 µs en la primera operación y de 795 a 595 µs en la segunda. La mediana de los p95 por ejecución pasó de 162 a 135 µs y de 3.177 a 864 µs, respectivamente. Los p95 variaron entre series. La diferencia de 2 µs en la lectura habitual es pequeña. Estas series locales no permiten deducir la latencia de un gesto completo, los fotogramas presentados o el ahorro de batería.
+
+### Ajuste de las ventanas vecinas durante el gesto
+
+En una pasada de `--check-tiling-interaction` y una de dos repeticiones se agotó dos veces el plazo previo a la primera escritura provisional (`PreflightBudget`). El caso era la división horizontal al desactivar el imán durante el gesto. Se detuvo el ajuste en vivo antes de soltar. En una copia instrumentada, una consulta a Quartz tardó 8,74 ms y aún se lanzaron las consultas del Space y del ID AX. En otra muestra la consulta del ID tardó 3,59 ms. Estos tiempos muestran cómo se puede agotar el presupuesto de 4 ms.
+
+Ahora se comprueba el plazo entre llamadas. Solo la segunda muestra, si la primera caducó sin escribir, admite hasta medio intervalo de refresco con tope de 8 ms. Las llamadas AX provisionales sobre vecinas pasan de un límite de 80 ms a 4 ms. El modelo comprueba los presupuestos con intervalos de 6, 8, 12, 16 y 33 ms. En depuración pasaron tres repeticiones de los 19 casos nativos. Si ambas validaciones se agotan, el ajuste provisional sigue cediendo a macOS y la comprobación al soltar es independiente.
+
+### Validación y límites
+
+- En una pasada intermedia llegó `AXWindowCreated` pero la comprobación inmediata del inventario falló. No se pudo aislar la causa. El diagnóstico exige ahora que el ID comunicado por la ventana AppKit aparezca junto con los tres originales en un inventario completo. Tiene un plazo de dos segundos y registra el primer desacuerdo. Las cinco mediciones finales confirmaron los cuatro ID en la primera lectura. El plazo adicional pertenece únicamente al diagnóstico.
+- `./scripts/check.sh` completó formato, Clippy, 359 pruebas y plist, con 12 pruebas ignoradas. El modelo comprueba el aislamiento entre procesos, 3.000 lecturas aplazadas, el agotamiento de los plazos, la recuperación sin un nuevo temporizador periódico, las referencias inválidas y la exclusión de diálogos.
+- `./scripts/bundle.sh --universal` generó `arm64` y `x86_64` con firma ad hoc verificada. El SHA-256 del ejecutable es `642c1958753edcb5570f474869306eebfe6fd9f7318aafd1254f0ad3ad3271f9`.
+- En el bundle final pasaron los 15 casos de `./scripts/e2e.sh dist/AMSpace.app/Contents/MacOS/amspace`, con 246 escenarios de arrastre y retorno y los 19 de redimensionado. La prueba que había agotado la validación movió la vecina antes de soltar y confirmó el reparto final por AX y WindowServer 45,21 ms después de soltar.
+- En dos pantallas físicas, `--check-tab-transfer` confirmó cancelación, salida de área, traslado de pestaña oculta, apilado, retorno independiente y nuevo cruce por el título. En `--check-window-motion` se confirmaron los tres destinos en 251,14 ms. La comparación del dominio persistente antes y después de las mediciones, la batería y cada diagnóstico adicional mantuvo las 88 claves y sus valores.
+- Con `AMSPACE_TAB_IDLE_SECONDS=28` en `--check-tab-controls`, el muestreo de 24 s de la tira visible con `scripts/benchmark.py` registró 0,000 s de CPU a la precisión del informe, entre 88,24 y 88,66 MiB de huella física y 0,625 despertares por interrupción por segundo. El proceso incluía los controles del diagnóstico. Esta muestra corta no representa el consumo de la aplicación en una jornada de trabajo.
+
+Se mantuvo activa la instalación anterior en Aplicaciones. Esta compilación local no se instaló ni se publicó. Quedan sin comprobar una jornada de uso real de la revisión, suspensión y reanudación físicas, la batería opcional de traslados entre Spaces y la ejecución en hardware Intel. Las esperas reproducidas pueden contribuir a una ralentización, pero no identifican por sí solas la causa de la degradación tras varias horas.
+
+## Cálculo de mosaicos y asignación de pantalla · 12 de diciembre de 2026
+
+Se comparó el árbol de trabajo inmediatamente anterior a esta optimización con el nuevo motor en el mismo Mac Apple Silicon. Ambos incluían la reutilización del árbol en la propuesta de intercambio y los ajustes de recuperación descritos en el apartado siguiente. La comparación se hizo en `release`, con cinco pares de ejecuciones alternando el orden de los binarios. Cada cifra es la mediana de las cinco medianas de siete lotes de `benchmark_layout_scan`.
+
+| Plantilla y ventanas | Reconciliación anterior (µs) | Reconciliación nueva (µs) | Reducción del tiempo |
+|---|---:|---:|---:|
+| Espiral, 5 | 0,492 | 0,172 | 65,0 % |
+| Principal centrada, 5 | 3,868 | 0,654 | 83,1 % |
+| Cuatro bandas editadas, 8 | 0,734 | 0,147 | 80,0 % |
+| Tres bandas en vertical, 12 | 9,385 | 1,353 | 85,6 % |
+| Cuadrícula, 32 | 35,430 | 3,572 | 89,9 % |
+| Principal, 32 | 71,301 | 3,723 | 94,8 % |
+| Principal, 64 | 276,351 | 8,806 | 96,8 % |
+
+Se midió `reconcile_scan` con las mismas ventanas visibles y un área constante en cada serie. Cuatro bandas usó un inventario en orden inverso. Los dos casos de Principal usaron áreas sintéticas grandes para que las cadenas de divisiones cupieran con todos sus mínimos. En `benchmark_first_drop_solution` con cinco ventanas, la primera propuesta de intercambio pasó de 969 a 373 ns, la agrupación de 1.241 a 794 ns y el rechazo por mínimo de 1.022 a 834 ns. Los comandos están en [Desarrollo](DEVELOPMENT.md). Estos resultados miden trabajo del modelo en CPU. No incluyen consultas a macOS, escrituras AX, presentación de fotogramas ni consumo energético.
+
+### Regresiones y contraste de geometría
+
+- Antes del cambio, dos ventanas en un área de 1.200 pt con mínimos de 660 y 460 pt y rejilla de seis columnas ignoraban el arrastre de la división desde 660 a 695 pt. La prueba corregida obtiene anchos de 695 y 495 pt con 10 pt entre ambos. La asignación de una ventana a partes iguales entre dos pantallas de un Space compartido dependía del orden de enumeración. Se verificó el empate en ambos órdenes, con y sin pertenencia anterior y con un tercer monitor de otro Space.
+- El modelo comprueba una sola visita de medición a cada una de 64 hojas y la reutilización de sus límites. Una prueba por plantilla contrasta la distribución editada con su árbol completo al cambiar de área, rechaza un mínimo imposible y recupera la distribución al retirarlo.
+- En una comparación local adicional se cotejaron 10.240 combinaciones de las ocho plantillas, 1 a 16 ventanas, cinco áreas, cuatro configuraciones de rejilla y cuatro variantes de restricciones o grupos. Coincidieron los marcos físicos y la distribución serializada en los casos comprobados. Se contrastaron además 6.452 propuestas de intercambio. En otra comprobación del modelo, 59.395 redimensionados sintéticos respetaron mínimos, límites de pantalla y ausencia de solapamiento. Los gestos pueden conservar su tamaño por límites o ajuste a rejilla.
+- `./scripts/check.sh` completó formato, Clippy, 355 pruebas y plist, con 12 pruebas ignoradas. Los dos diagnósticos de rendimiento se ejecutaron explícitamente por separado.
+
+### Comprobación nativa
+
+El bundle local de `./scripts/bundle.sh --universal` contiene `arm64` y `x86_64`, con firma ad hoc verificada. El SHA-256 del ejecutable es `543fa7d5de7c1da8753488276615e135932963c070a0ef9b52f3b24b5376c637`. En macOS 27.2.1 sobre Apple Silicon pasaron los 15 casos de `./scripts/e2e.sh dist/AMSpace.app/Contents/MacOS/amspace` y la comparación de preferencias, incluidos 246 escenarios de arrastre y retorno, el primer arrastre aislado, redimensionado, foco y escenas.
+
+En `--check-tab-transfer` se ejercitaron con dos pantallas físicas la cancelación, la salida de área, el movimiento de una pestaña oculta, el apilado y el regreso independiente. Se confirmaron pertenencia nativa y marcos por AX y WindowServer. En `--check-window-motion` se verificaron los tres destinos en 245 ms. El dominio persistente se mantuvo idéntico. El empate de monitores con Space compartido se simuló en el modelo. Quedan fuera de esta prueba el hardware Intel, una jornada real de uso y la batería opcional de traslados entre Spaces. Se mantuvo la instalación anterior en ejecución.
+
+## Recursos y recuperación en sesiones largas · 12 de diciembre de 2026
+
+Pruebas locales en macOS 27.2.1 sobre Apple Silicon. Se mantuvo en ejecución la instalación 0.10.35 (143). El código en revisión conserva esa numeración y los cambios de `src/tiling.rs` que ya había en el árbol de trabajo. El ejecutable de prueba tiene SHA-256 `fa6f3d2400ad08a11044f5b4134861355da3e82cae3662690a0734a322cfe3ba`. No se instaló ni se publicó.
+
+### Observaciones y medidas
+
+- La aplicación instalada llevaba 56 h 51 min abierta. `sample` indicó 56,1 M de huella física y un máximo de 64,4 M. En 60 s se observó un 0,028 % de un núcleo y entre 52,03 y 55,38 MiB de RSS. En otros 25 s en reposo se observó un 0,006 % y 53,23 MiB de RSS estable. En ese intervalo no se reprodujo la ralentización de la sesión habitual. Se desconoce su causa exacta.
+- En `--check-tiling-observers`, un proceso AppKit desechable dejó de atender durante 700 ms. Leer la geometría de tres ventanas conocidas por separado llevó 258,9 ms en depuración. Con la espera compartida por PID fueron 84,6 ms en depuración y 89,2 ms en el bundle final. Se aplazaron dos lecturas y se recuperaron las tres ventanas. La cifra mide esa operación, sin incluir el resto del flujo de entrada.
+- Se ejecutó `AMSPACE_TRACE_TILING=1` con `--check-window-motion` cinco veces antes y cinco después de compartir la consulta de presentación, en compilaciones locales optimizadas. Para mover, redimensionar y combinar ambos cambios en tres ventanas, la mediana de `presentation_read` bajó de 21 a 9. La mediana del tiempo de confirmación por AX y WindowServer pasó de 248,6 a 247,8 ms. Las series fueron consecutivas. No permiten atribuir una mejora perceptible, de FPS o de batería.
+- Con `AMSPACE_TAB_IDLE_SECONDS=28` en `--check-tab-controls`, el muestreo de 24 s de la tira visible registró entre 88,41 y 88,63 MiB de huella física y 0,000 s de CPU a la precisión del informe. Este proceso incluía los controles del diagnóstico. No es comparable con la instancia de uso diario.
+
+### Regresiones y cobertura
+
+- Antes de las correcciones se reprodujeron el rearme a 65 ms al perder el inventario de escritorios durante la reentrada y un fallo de límites de la previsualización en una pantalla simulada de 240 pt de ancho. Las regresiones comprueban la espera compartida de recuperación durante 1.000 fallos y el encaje de la miniatura. También se ensayaron 20.000 cambios de PID, 10.000 activaciones, 10.000 retiradas con listas parciales y el agotamiento de los reintentos de un proceso bloqueado sin impedir lecturas de otro sano.
+- `./scripts/check.sh` completó formato, Clippy, 351 pruebas y plist, con 11 pruebas ignoradas. Las 64 sesiones de modelo sumaron 32.000 acciones. La matriz de 129.024 traslados aceptó 123.328 y rechazó 5.696 sin mutación indebida.
+- `./scripts/bundle.sh --universal` produjo `arm64` y `x86_64` con firma ad hoc verificada. Pasaron los 15 casos de `./scripts/e2e.sh dist/AMSpace.app/Contents/MacOS/amspace` y la comparación íntegra de preferencias. Esto incluye 246 escenarios de arrastre y retorno, escenas, observadores, redimensionado, atajos, foco, apilado, avisos e interfaz en ambos idiomas. Con 1.000 instantáneas iguales se evitó reconstruir el indicador nativo y se detectaron los cambios de selección, orden e icono.
+- En una primera pasada WindowServer no confirmó el movimiento de una ventana normal de `--check-first-drag`. Pasó al repetir el caso en nivel normal. La causa quedó sin confirmar. El E2E final usó `--isolated-first-drag` con tres ventanas elevadas del proceso de prueba y verificó las guías al primer arrastre. El modo normal sigue disponible para comprobar el filtrado de nivel cero con la app cerrada.
+- Pasaron además `--check-border`, `--check-window-motion`, `--check-transfer-preflight` y `--check-tab-transfer`. En dos pantallas físicas se verificaron el traslado de pestaña oculta, apilado, cancelación, retorno con ⌥ y cruce por el título. Las preferencias permanecieron idénticas. En `--check-settings-space` funcionó el menú, pero faltó un segundo escritorio de destino en el monitor del puntero para probar el retorno del panel oculto.
+
+Quedan sin medir una jornada de uso real del código nuevo, la suspensión y reanudación físicas, el consumo energético y la ejecución en hardware Intel. No se inyectó entrada global ni se realizó la batería opcional de traslados entre Spaces. El procedimiento de [diagnóstico y muestreo de jornada](DEVELOPMENT.md) permite registrar la evolución de la huella y los despertares sin añadir sondeo a la aplicación.
+
 ## Intercambio en el primer soltado
 
 - Con ventanas AppKit desechables, `--check-tab-close` reprodujo un intercambio perdido en el código de 0.10.34 al entregar un cuadro de movimiento entre la detección física de botón suelto y el evento nativo. El cuadro atrasado cancelaba el gesto. Con la corrección, la misma secuencia confirmó intercambio y apilado en las ocho plantillas, sin repetir el arrastre.

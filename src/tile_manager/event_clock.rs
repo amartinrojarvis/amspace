@@ -16,6 +16,17 @@ struct Admission {
     remaining: u8,
 }
 
+// Retained only while the original Quartz row is still present. A hung
+// process gets one geometry timeout per pass, not one per open document.
+struct BusyOwner {
+    id: u32,
+    epoch: u64,
+    attempts: u8,
+    recovered: bool,
+    full_after: Option<Instant>,
+    at: Option<Instant>,
+}
+
 #[derive(Default)]
 pub(super) struct Work {
     pub(super) reduced: bool,
@@ -26,6 +37,9 @@ pub(super) struct Work {
     pub(super) full: bool,
     pub(super) grace_at: Option<Instant>,
     epoch: u64,
+    busy: HashMap<i32, BusyOwner>,
+    pub(super) timeouts: u64,
+    pub(super) skipped: u64,
     rows: HashMap<u32, (i32, NSRect, u64)>,
     admissions: HashMap<(i32, Option<u32>), Admission>,
     hints: HashMap<(i32, Option<u32>), Admission>,
@@ -61,7 +75,87 @@ impl Work {
                 false
             }
         });
+        self.busy.retain(|pid, owner| {
+            // A partial scan still visits siblings on the same desktop.
+            // Respect the exhausted owner's cooldown on unrelated changes.
+            // Its own events and explicit full inventories can probe sooner.
+            if !self.full
+                && !self.owners.is_empty()
+                && !self.owners.contains(pid)
+                && owner.full_after.is_some_and(|at| now < at)
+            {
+                owner.epoch = generation;
+            }
+            !owner.recovered && self.rows.get(&owner.id).is_some_and(|row| row.0 == *pid)
+        });
     }
+
+    pub(super) fn deferred(&self, pid: i32) -> bool {
+        self.busy
+            .get(&pid)
+            .is_some_and(|b| b.epoch == self.epoch || b.at.is_some())
+    }
+
+    pub(super) fn scan_focus(&self, pid: i32) -> Result<Option<u32>, ()> {
+        if self.deferred(pid) {
+            return Err(());
+        }
+        ax::scan_focus(pid)
+    }
+
+    pub(super) fn read_frame<T>(
+        &mut self,
+        pid: i32,
+        id: u32,
+        read: impl FnOnce(ax::ReadBudget) -> Result<Option<T>, ()>,
+    ) -> Option<T> {
+        if self.deferred(pid) {
+            self.skipped = self.skipped.saturating_add(1);
+            return None;
+        }
+        let budget = self.busy.get(&pid).map_or(ax::ReadBudget::Quick, |owner| {
+            // Exhaustion must not turn every unrelated event into an 80 ms
+            // stall. Allow a longer probe only on a later real event.
+            if owner.full_after.is_some_and(|at| Instant::now() < at) {
+                ax::ReadBudget::Quick
+            } else {
+                ax::ReadBudget::for_attempt(owner.attempts.into())
+            }
+        });
+        let Ok(frame) = read(budget) else {
+            self.timeouts = self.timeouts.saturating_add(1);
+            let owner = self.busy.entry(pid).or_insert(BusyOwner {
+                id,
+                epoch: self.epoch,
+                attempts: 0,
+                recovered: false,
+                full_after: None,
+                at: None,
+            });
+            owner.id = id;
+            owner.recovered = false;
+            owner.epoch = self.epoch;
+            // Do not renew a spent budget on the retry itself. Subsequent
+            // real events can still recover without reactivating a timer.
+            if let Some(delay) = [250, 1000].get(owner.attempts as usize) {
+                owner.attempts += 1;
+                owner.at = Some(Instant::now() + Duration::from_millis(*delay));
+            } else if budget == ax::ReadBudget::Normal {
+                owner.full_after = Some(Instant::now() + Duration::from_secs(2));
+            }
+            return None;
+        };
+        // Commit recovery only on the next inventory. A different
+        // sibling can still time out during this pass.
+        if frame.is_some()
+            && let Some(owner) = self.busy.get_mut(&pid)
+            && owner.id == id
+        {
+            owner.recovered = true;
+        }
+        frame
+    }
+
     pub(super) fn admit_later(&mut self, pid: i32, id: Option<u32>, now: Instant) {
         let key = (pid, id);
         let observed = id.is_some_and(|id| self.rows.get(&id).is_some_and(|row| row.0 == pid));
@@ -93,6 +187,13 @@ impl Work {
         self.hints.remove(&(pid, Some(id)));
     }
     pub(super) fn due(&mut self, now: Instant) {
+        for (&pid, owner) in &mut self.busy {
+            if owner.at.is_some_and(|at| at <= now) {
+                owner.at = None;
+                self.owners.insert(pid);
+                self.inventory = true;
+            }
+        }
         let mut keep = |&(pid, _): &(i32, Option<u32>), entry: &mut Admission| {
             if now >= entry.expires {
                 return false;
@@ -122,6 +223,7 @@ impl Work {
     }
     pub(super) fn reset_pending(&mut self) {
         self.owners.clear();
+        self.busy.clear();
         self.reflow.clear();
         // Only interrupted admissions must look new on resume. Settled rows
         // remain valid diff baselines; cancelling a drag need not scan every app.
@@ -200,7 +302,10 @@ impl Manager {
             return Some(until.saturating_duration_since(now));
         }
         if self.space_reentry.is_some() {
-            return Some(Duration::from_millis(65));
+            // A missing Space can abort the tick before observe_reentry
+            // consumes an attempt. Let the shared coverage fallback wake us.
+            return (!self.events.authority_missing || self.events.inventory)
+                .then_some(Duration::from_millis(65));
         }
         if self.gesture_captured() {
             // Missing up cancels, never confirms by timeout. The visual clock
@@ -246,6 +351,7 @@ impl Manager {
             .values()
             .map(|v| v.due)
             .chain(self.events.grace_at)
+            .chain(self.events.busy.values().filter_map(|b| b.at))
             .chain(
                 self.events
                     .admissions
@@ -334,6 +440,284 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unrelated_motion_does_not_poll_an_exhausted_process() {
+        let now = Instant::now();
+        let frame = rect(0., 0., 800., 500.);
+        let mut rows = [(101, 1, frame), (202, 2, frame)];
+        let mut w = Work::default();
+        w.changes(&rows, now);
+        for (pid, id, _) in rows {
+            w.admitted(pid, id);
+        }
+        for attempt in 0..3 {
+            w.owners.clear();
+            assert_eq!(w.read_frame::<u32>(101, 1, |_| Err(())), None);
+            if attempt < 2 {
+                let deadline = w.busy[&101].at.unwrap();
+                w.due(deadline);
+                w.changes(&rows, deadline);
+            }
+        }
+        let start = w.busy[&101].full_after.unwrap() - Duration::from_secs(2);
+        for tick in 1..=120 {
+            w.owners.clear();
+            rows[1].2.origin.x += 8.;
+            w.changes(&rows, start + Duration::from_millis(tick * 10));
+            assert_eq!(
+                w.read_frame::<u32>(101, 1, |_| panic!("unrelated AX probe")),
+                None
+            );
+            assert_eq!(w.read_frame(202, 2, |_| Ok(Some(2))), Some(2));
+        }
+        assert_eq!((w.timeouts, w.skipped), (3, 120));
+        w.owners.insert(101);
+        w.changes(&rows, start + Duration::from_millis(1300));
+        assert_eq!(w.read_frame(101, 1, |_| Ok(Some(1))), Some(1));
+        w.changes(&rows, start + Duration::from_millis(1400));
+        assert!(w.busy.is_empty());
+    }
+
+    #[test]
+    fn three_simulated_days_of_owner_churn_reach_idle_without_retained_work() {
+        let start = Instant::now();
+        let mut m = Manager::default();
+        for minute in 0..72 * 60 {
+            let now = start + Duration::from_secs(minute * 60);
+            let count = [5, 20, 50, 100][minute as usize % 4];
+            let rows: Vec<_> = (1..=count)
+                .map(|id| {
+                    (
+                        100 + minute as i32 * 100 + id as i32,
+                        id,
+                        rect(0., 0., 800., 500.),
+                    )
+                })
+                .collect();
+            let w = &mut m.events;
+            w.due(now);
+            w.changes(&rows, now);
+            for &(pid, id, _) in &rows {
+                if id % 3 != 0 {
+                    w.admitted(pid, id);
+                }
+                if id % 5 == 0 {
+                    w.read_frame::<u32>(pid, id, |_| Err(()));
+                }
+                w.admit_later(pid, None, now);
+            }
+            assert_eq!(w.rows.len(), count as usize);
+            assert_eq!(w.busy.len(), count as usize / 5);
+            assert_eq!(w.admissions.len(), count as usize / 3);
+            assert!(w.hints.len() <= VAGUE_SLOTS);
+            w.owners.clear();
+            w.inventory = false;
+            if minute % 13 == 0 {
+                w.reset_pending();
+            }
+        }
+        let end = start + Duration::from_secs(72 * 3600);
+        m.events.due(end);
+        m.events.changes(&[], end);
+        m.events.owners.clear();
+        m.events.inventory = false;
+        assert!(m.events.rows.is_empty() && m.events.busy.is_empty());
+        assert!(m.events.hints.is_empty() && m.events.admissions.is_empty());
+        assert_eq!(m.next_wake(end, true), None);
+    }
+
+    #[test]
+    fn stalled_owner_yields_to_healthy_windows_and_exhausts_its_own_budget() {
+        let now = Instant::now();
+        let frame = rect(0., 0., 800., 500.);
+        let rows = [(101, 1, frame), (101, 2, frame), (202, 3, frame)];
+        let mut m = Manager::default();
+        let w = &mut m.events;
+        w.changes(&rows, now);
+        for (pid, id, _) in rows {
+            w.admitted(pid, id);
+        }
+        for pass in 0..3 {
+            w.inventory = false;
+            w.owners.clear();
+            // The one window that responds changes on every retry.
+            let stalled = 1 + pass % 2;
+            assert_eq!(
+                w.read_frame(101, 3 - stalled, |budget| {
+                    assert_eq!(budget, ax::ReadBudget::for_attempt(pass as usize));
+                    Ok(Some(1))
+                }),
+                Some(1)
+            );
+            assert_eq!(
+                w.read_frame::<u32>(101, stalled, |budget| {
+                    assert_eq!(budget, ax::ReadBudget::for_attempt(pass as usize));
+                    Err(())
+                }),
+                None
+            );
+            for _ in 0..1000 {
+                assert_eq!(
+                    w.read_frame::<u32>(101, 3 - stalled, |_| unreachable!()),
+                    None
+                );
+            }
+            assert_eq!(
+                w.read_frame(202, 3, |budget| {
+                    assert_eq!(budget, ax::ReadBudget::Quick);
+                    Ok(Some(2))
+                }),
+                Some(2)
+            );
+            if pass < 2 {
+                let deadline = w.busy[&101].at.unwrap();
+                w.due(deadline - Duration::from_nanos(1));
+                assert!(!w.inventory);
+                w.due(deadline);
+                assert!(w.inventory);
+                assert_eq!(w.owners, HashSet::from([101]));
+                w.changes(&rows, deadline);
+            }
+        }
+        assert_eq!((w.timeouts, w.skipped), (3, 3000));
+        assert_eq!(m.next_wake(now, true), None);
+        m.events.changes(&rows, now);
+        assert_eq!(
+            m.events.read_frame(101, 1, |budget| {
+                assert_eq!(budget, ax::ReadBudget::Quick);
+                Ok(Some(7))
+            }),
+            Some(7)
+        );
+        m.events.changes(&rows, now);
+        assert!(m.events.busy.is_empty());
+    }
+
+    #[test]
+    fn expired_budget_only_probes_again_on_an_event_and_resets_with_the_window() {
+        let frame = rect(0., 0., 800., 500.);
+        let now = Instant::now();
+        let mut work = Work::default();
+        let rows = [(41, 5, frame), (41, 6, frame)];
+        work.changes(&rows, now);
+        for (_, id, _) in rows {
+            work.admitted(41, id);
+        }
+        for expected in [
+            ax::ReadBudget::Quick,
+            ax::ReadBudget::Retry,
+            ax::ReadBudget::Normal,
+        ] {
+            assert_eq!(
+                work.read_frame::<u32>(41, 5, |budget| {
+                    assert_eq!(budget, expected);
+                    Err(())
+                }),
+                None
+            );
+            if let Some(at) = work.busy[&41].at {
+                work.due(at);
+            }
+            work.changes(&rows, now);
+        }
+        work.inventory = false;
+        work.owners.clear();
+        work.due(now + Duration::from_secs(30));
+        assert!(!work.inventory && work.owners.is_empty());
+        work.busy.get_mut(&41).unwrap().full_after = Some(now);
+        assert_eq!(
+            work.read_frame::<u32>(41, 5, |budget| {
+                assert_eq!(budget, ax::ReadBudget::Normal);
+                Err(())
+            }),
+            None
+        );
+        assert!(work.busy[&41].at.is_none());
+        work.changes(&rows[1..], now);
+        assert!(work.busy.is_empty());
+        assert_eq!(
+            work.read_frame(41, 6, |budget| {
+                assert_eq!(budget, ax::ReadBudget::Quick);
+                Ok(Some(12))
+            }),
+            Some(12)
+        );
+    }
+
+    #[test]
+    fn repeated_process_churn_and_pause_do_not_retain_old_geometry_retries() {
+        let now = Instant::now();
+        let frame = rect(0., 0., 800., 500.);
+        let mut w = Work::default();
+        for pid in 1..=20_000 {
+            w.changes(&[(pid, 1, frame)], now);
+            assert!(w.busy.is_empty());
+            assert_eq!(w.rows.len(), 1);
+            assert_eq!(w.admissions.len(), 1);
+            w.owners.clear();
+            w.admitted(pid, 1);
+            assert_eq!(w.read_frame::<u32>(pid, 1, |_| Err(())), None);
+            if pid % 7 == 0 {
+                w.reset_pending();
+                assert!(w.busy.is_empty());
+            }
+        }
+        w.changes(&[], now);
+        w.owners.clear();
+        w.due(now + Duration::from_secs(86_400));
+        assert!(w.owners.is_empty() && w.rows.is_empty() && w.busy.is_empty());
+        assert!(!w.inventory);
+    }
+
+    #[test]
+    fn unavailable_desktop_during_reentry_yields_to_slow_recovery() {
+        let start = Instant::now();
+        let mut m = Manager::default();
+        m.screens_changed();
+        for round in 0..1000 {
+            let now = start + Duration::from_millis(round * 500);
+            // No display yielded a usable Space. The failed read returns
+            // before observe_reentry can spend one of its bounded attempts.
+            m.missed_desktop_inventory();
+            assert_eq!(m.next_wake(now, true), None);
+            assert!(m.space_reentry.is_some());
+            m.fallback_scan();
+            assert!(m.next_wake(now, true).is_some());
+        }
+        m.events.authority_missing = false;
+        let sample = ReentrySample {
+            areas: vec![],
+            windows: vec![],
+            absent: vec![],
+        };
+        assert!(!m.observe_reentry(Some(sample.clone()), start));
+        assert!(m.observe_reentry(Some(sample), start + Duration::from_millis(65)));
+        assert!(m.space_reentry.is_none());
+        assert_eq!(m.next_wake(start, true), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn known_activation_reconciles_once_but_new_rows_keep_their_retries() {
+        let now = Instant::now();
+        let mut m = Manager::default();
+        let frame = rect(0., 0., 800., 500.);
+        let rows = [(101, 9, frame), (101, 10, frame)];
+        m.events.changes(&rows[..1], now);
+        m.events.admitted(101, 9);
+        m.events.owners.clear();
+        for _ in 0..10_000 {
+            assert!(m.native_change(Some(101), None, false));
+            assert!(m.events.inventory && !m.events.full);
+            assert_eq!(m.events.owners, HashSet::from([101]));
+            m.events.changes(&rows[..1], now);
+            m.events.owners.clear();
+            m.events.inventory = false;
+            assert_eq!(m.next_wake(now, true), None);
+        }
+        m.events.changes(&rows, now);
+        assert_eq!(m.next_wake(now, true), Some(FIRST_SAMPLE));
+    }
+
     #[test]
     fn settled_engine_has_no_deadline_and_stale_hints_do_not_change_membership() {
         let mut m = Manager::default();

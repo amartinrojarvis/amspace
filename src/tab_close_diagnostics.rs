@@ -35,6 +35,12 @@ extern "C-unwind" fn command(_: Obj, _: Sel, value: Obj) {
         let mut windows = windows.borrow_mut();
         let app: Obj = msg_send![class!(NSApplication), sharedApplication];
         match command.as_str() {
+            "slow-once" => {
+                println!("OK");
+                let _ = std::io::stdout().flush();
+                std::thread::sleep(Duration::from_millis(700));
+                return;
+            }
             "allow" => ALLOW_CLOSE.set(true),
             "delay-close-once" => DELAY_CLOSE.set(true),
             "disable-close" | "enable-close" => {
@@ -61,7 +67,11 @@ extern "C-unwind" fn command(_: Obj, _: Sel, value: Obj) {
                 let _:()=msg_send![&new,setTabbingMode:2isize];
                 let _:()=msg_send![&new,setLevel:3isize];
                 let _:()=msg_send![&new,orderFrontRegardless];
+                let id:isize=msg_send![&new,windowNumber];
                 windows.push(new);
+                println!("OK\n{id}");
+                let _ = std::io::stdout().flush();
+                return;
             }
             "minimize" => {
                 let _: () = msg_send![&*windows[0], miniaturize:ptr::null::<AnyObject>()];
@@ -139,6 +149,7 @@ pub fn run_fixture() {
         let manual = std::env::args().any(|arg| arg == "--resizable-float");
         let scene = std::env::args().any(|arg| arg == "--scene-fixture");
         let cold = std::env::args().any(|arg| arg == "--cold-drag-fixture");
+        let isolated = std::env::args().any(|arg| arg == "--isolated-first-drag");
         let app: Obj = msg_send![class!(NSApplication), sharedApplication];
         let _: bool = msg_send![app, setActivationPolicy:if cold || four_windows || mixed || fixed || scene { 0isize } else { 1isize }];
         let _: () = msg_send![app, finishLaunching];
@@ -195,7 +206,7 @@ pub fn run_fixture() {
                 );
                 let window: Retained<AnyObject> = msg_send![window, initWithContentRect:frame, styleMask:if fixed && !manual { 3usize } else { 15usize }, backing:2usize, defer:false];
                 let _: () = msg_send![&window, setReleasedWhenClosed:false];
-                let _: () = msg_send![&window, setLevel:if cold || (fixed && !manual) { 0isize } else { 3isize }];
+                let _: () = msg_send![&window, setLevel:if (cold && !isolated) || (fixed && !manual) { 0isize } else { 3isize }];
                 let _: () = msg_send![&window, setTabbingMode:2isize];
                 let _: () = msg_send![&window, setDelegate:&*delegate];
                 let _: () = msg_send![&window, setTitle:&*NSString::from_str(&format!("AMSpace · cierre temporal {index}"))];
@@ -926,7 +937,7 @@ fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Resu
         let mut spaces = HashMap::new();
         manager.verify_placements(&active, &visible, false, &mut spaces);
         if !manager.transitions.is_empty() {
-            manager.animate(&active, &visible, &mut spaces);
+            manager.animate(&active, &visible, &mut spaces, None);
             costs.push(tick.elapsed());
         }
         if manager.transitions.is_empty() && manager.verifications.is_empty() {
@@ -977,11 +988,14 @@ pub fn check(mode: &str) -> Result<(), String> {
         return check_mixed_app_tabs();
     }
     let two_displays = scenes_only && spaces::visible_desktops().len() >= 2;
+    let isolated =
+        mode == "--check-first-drag" && std::env::args().any(|arg| arg == "--isolated-first-drag");
     let mut fixture = Fixture(
         Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .arg("--tab-close-fixture")
             .args(scenes_only.then_some("--scene-fixture"))
             .args((mode == "--check-first-drag").then_some("--cold-drag-fixture"))
+            .args(isolated.then_some("--isolated-first-drag"))
             .args(two_displays.then_some("--second-scene-display"))
             .args(focus_only.then_some("--shared-app-tabs"))
             .args(
@@ -1079,6 +1093,9 @@ pub fn check(mode: &str) -> Result<(), String> {
         .ok_or("Sin área visible del fixture")?;
     let mut manager = Manager::default();
     if mode == "--check-first-drag" {
+        if isolated {
+            manager.drag_fixture_pid = Some(pid);
+        }
         let suite = NSString::from_str(&format!(
             "amspace.fixture.first-drag.{}",
             std::process::id()
@@ -1101,6 +1118,16 @@ pub fn check(mode: &str) -> Result<(), String> {
                 "Primer down con inventario vacío: no se conservó el destinatario nativo.".into(),
             );
         }
+        if isolated
+            && (manager.windows.len() != ids.len()
+                || ids
+                    .iter()
+                    .any(|id| manager.windows.get(id).is_none_or(|w| w.pid != pid)))
+        {
+            return Err(
+                "El inventario aislado debe contener solo las tres ventanas de prueba.".into(),
+            );
+        }
         let target = manager.desktops[&space]
             .frames(area, 10.)
             .into_iter()
@@ -1115,7 +1142,10 @@ pub fn check(mode: &str) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_secs(2);
         while !ws::bounds(ids[0]).is_some_and(|r| near(r, moved)) {
             if Instant::now() >= deadline {
-                return Err("WindowServer no publicó el movimiento del fixture.".into());
+                return Err(format!(
+                    "WindowServer no confirmó el movimiento del fixture. Esperado {moved:?}, observado {:?}.",
+                    ws::bounds(ids[0])
+                ));
             }
             pump(0.005);
         }
@@ -1188,6 +1218,180 @@ pub fn check(mode: &str) -> Result<(), String> {
         Ok(())
     };
     if mode == "--check-tiling-observers" {
+        let rows: Vec<_> = ids
+            .iter()
+            .map(|&id| (pid, id, manager.windows[&id].original))
+            .collect();
+        let budget = ax::ReadBudget::Quick;
+        if std::env::var_os("AMSPACE_BENCH_AX_SCAN").is_some() {
+            let mut timings = [Vec::new(), Vec::new()];
+            for round in 0..31 {
+                for stage in [round % 2, 1 - round % 2] {
+                    let started = Instant::now();
+                    let inventory = if stage == 1 {
+                        Some(
+                            ax::scan_inventory(pid, budget)
+                                .ok()
+                                .flatten()
+                                .ok_or("Sin inventario del proceso de prueba")?,
+                        )
+                    } else {
+                        None
+                    };
+                    for &id in &ids {
+                        let frame = if let Some(list) = &inventory {
+                            let window = list.windows.get(&id).ok_or("Falta ventana de prueba")?;
+                            ax::scan_tileable(window.0, budget)
+                        } else {
+                            ax::scan_geometry(manager.windows[&id].element.0, budget)
+                        };
+                        if frame.ok().flatten().map(|(p, s)| NSRect::new(p, s))
+                            != Some(manager.windows[&id].original)
+                        {
+                            return Err("La medición AX requiere tres marcos coincidentes.".into());
+                        }
+                    }
+                    timings[stage].push(started.elapsed().as_micros());
+                }
+            }
+            for (stage, times) in ["known", "discovery"].into_iter().zip(&mut timings) {
+                times.sort_unstable();
+                println!(
+                    "AX sample={stage} median_us={} p95_us={}",
+                    times[15], times[29]
+                );
+            }
+        }
+        for known in [true, false] {
+            send("slow-once", &mut input, &mut output)?;
+            let mut work = event_clock::Work::default();
+            let mut inventories = HashMap::new();
+            let started = Instant::now();
+            work.changes(&rows, started);
+            for &id in &ids {
+                if work
+                    .read_frame(pid, id, |limit| {
+                        let retained = known.then(|| &manager.windows[&id].element);
+                        scan_window(pid, id, retained, &mut inventories, limit)
+                    })
+                    .is_some()
+                {
+                    return Err("El fixture debía seguir ocupado.".into());
+                }
+            }
+            let elapsed = started.elapsed();
+            if work.timeouts != 1 || work.skipped != 2 {
+                return Err(format!(
+                    "Esperas AX: {}, lecturas aplazadas: {}",
+                    work.timeouts, work.skipped
+                ));
+            }
+            pump(0.75);
+            let now = Instant::now();
+            work.due(now);
+            work.changes(&rows, now);
+            let mut recovered = HashMap::new();
+            for &id in &ids {
+                let (_, frame) = work
+                    .read_frame(pid, id, |limit| {
+                        let retained = known.then(|| &manager.windows[&id].element);
+                        scan_window(pid, id, retained, &mut recovered, limit)
+                    })
+                    .ok_or("El fixture no recuperó la geometría al volver a responder.")?;
+                if frame != manager.windows[&id].original {
+                    return Err("La posición recuperada no corresponde al marco inicial.".into());
+                }
+            }
+            if recovered.len() != usize::from(!known) {
+                return Err("Inventarios inesperados al recuperar el propietario.".into());
+            }
+            println!(
+                "PASS: conocidas={known}, 3 ventanas, una espera AX ({elapsed:?}), dos lecturas aplazadas, recuperación de las tres."
+            );
+        }
+        // Verify the actual deadline path, including native Space checks.
+        // A missing AX reply cannot confirm a write or teach an app minimum.
+        let mut group = Desktop::default();
+        group.reconcile_at(&ids, area, 10., None);
+        for pair in ids.windows(2) {
+            group = group
+                .proposed_drop(pair[1], DropIntent::Group(pair[0]), area, 10.)
+                .ok_or("No se pudo preparar la tira del proceso de prueba.")?;
+        }
+        let frames = group.window_frames(area, 10.);
+        manager.desktops.insert(space, group);
+        let primary = primary_height();
+        if manager.draw_strips(space, &frames, primary, 0, false) != 1 {
+            return Err("Falta la tira de las tres ventanas de prueba.".into());
+        }
+        let captions = |m: &Manager| {
+            m.strips[0]
+                .signature
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        };
+        let original = captions(&manager);
+        if original.len() != 3 || original.iter().collect::<HashSet<_>>().len() != 3 {
+            return Err("Se necesitan tres títulos distintos del fixture.".into());
+        }
+        let visible: HashMap<_, _> = ids
+            .iter()
+            .map(|&id| ((pid, id), manager.windows[&id].original))
+            .collect();
+        for &id in &ids {
+            let frame = manager.windows[&id].original;
+            let mut pending = Verification::new(frame);
+            pending.accepted = true;
+            pending.retried = true;
+            pending.due = Instant::now();
+            manager.verifications.insert(id, pending);
+            manager.applied.insert(id, frame);
+        }
+        send("slow-once", &mut input, &mut output)?;
+        let started = Instant::now();
+        manager.verify_placements(&[(space, area)], &visible, false, &mut HashMap::new());
+        let elapsed = started.elapsed();
+        if !manager.verifications.is_empty()
+            || !manager.minimum_sizes.is_empty()
+            || !manager.applied.is_empty()
+            || !manager.constrained.is_empty()
+            || manager.events.timeouts != 1
+            || manager.events.skipped != 2
+        {
+            return Err("La verificación de una aplicación bloqueada repitió lecturas o confirmó una geometría desconocida.".into());
+        }
+        println!(
+            "PASS: verificación de tres destinos en {elapsed:?}, sin confirmar ni aprender mínimos durante el bloqueo."
+        );
+        let started = Instant::now();
+        if manager.events.scan_focus(pid).is_ok() {
+            return Err("Se trató el foco de un propietario bloqueado como conocido.".into());
+        }
+        manager.native_titles(ids.iter().map(|&id| (pid, id)));
+        manager.draw_strips(space, &frames, primary, 0, false);
+        if captions(&manager) != original {
+            return Err(format!(
+                "La tira perdió títulos tras el bloqueo en {:?}.",
+                started.elapsed()
+            ));
+        }
+        println!(
+            "PASS: se conservaron los tres títulos en {:?}.",
+            started.elapsed()
+        );
+        pump(0.75);
+        let now = Instant::now();
+        manager.events.due(now);
+        manager.events.changes(&rows, now);
+        for &id in &ids {
+            manager
+                .events
+                .read_frame(pid, id, |limit| {
+                    ax::scan_geometry(manager.windows[&id].element.0, limit)
+                })
+                .ok_or("La verificación no recuperó la lectura de geometría.")?;
+        }
         let probe = ax::ObserverProbe::new(pid)
             .ok_or("No se pudo instalar AXObserver sobre el fixture.")?;
         for (cmd, signal) in [
@@ -1209,12 +1413,48 @@ pub fn check(mode: &str) -> Result<(), String> {
                 pump(0.01);
             }
             println!("PASS: {signal} del propietario correcto, sin Borde ni acción de ratón.");
+            if cmd == "rename" {
+                manager.native_titles(std::iter::once((pid, id)));
+                if !captions(&manager).iter().any(|name| name == UPDATED_TITLE) {
+                    return Err("La tira no recuperó el título al recibir el aviso.".into());
+                }
+                manager.trim_overlays(0, 0);
+            }
         }
-        let all = ax::application_windows(pid).ok_or("Sin inventario AX tras alta.")?;
-        if all.len() != ids.len() + 1 || ids.iter().any(|id| !all.contains_key(id)) {
-            return Err("La notificación de alta no coincidió con el inventario real.".into());
+        // AXWindowCreated is an application-level hint. Check the exact
+        // NSWindow number independently, as production admission does.
+        let mut reply = String::new();
+        output.read_line(&mut reply).map_err(|e| e.to_string())?;
+        let created = reply.trim().parse::<u32>().map_err(|e| e.to_string())?;
+        if created == 0 || ids.contains(&created) {
+            return Err(format!("Identidad de alta inválida {created}."));
         }
-        return Ok(());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut retry = false;
+        loop {
+            let all = ax::application_windows(pid);
+            if all.as_ref().is_some_and(|windows| {
+                windows.len() == ids.len() + 1
+                    && windows.contains_key(&created)
+                    && ids.iter().all(|id| windows.contains_key(id))
+            }) {
+                println!("PASS: alta de {created} confirmada con los tres ID originales.");
+                return Ok(());
+            }
+            let expired = Instant::now() >= deadline;
+            if !retry || expired {
+                let observed = all.as_ref().map(|w| w.keys().copied().collect::<Vec<_>>());
+                let mismatch = format!(
+                    "Inventario tras alta de {created}, anteriores {ids:?}, AX {observed:?}."
+                );
+                if expired {
+                    return Err(mismatch);
+                }
+                eprintln!("{mismatch}");
+            }
+            retry = true;
+            pump(0.08);
+        }
     }
     if mode == "--check-floating-transfer" {
         use crate::window_move::{Destination, Pending, Progress};

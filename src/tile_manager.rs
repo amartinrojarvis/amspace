@@ -114,8 +114,7 @@ pub struct PickerContext {
 impl PickerContext {
     pub fn proposal(&self, layout: Layout) -> Option<Desktop> {
         let mut desktop = self.desktop.clone();
-        desktop.reset_template(layout, self.area);
-        let frames = desktop.window_frames(self.area, 10.);
+        let frames = desktop.reset_template_frames(layout, self.area);
         (frames.len() == desktop.order.len()).then_some(())?;
         frames
             .iter()
@@ -683,8 +682,7 @@ fn fitted_arrival(
     if let Some(minimums) = minimums {
         proposed.set_minimum_sizes(minimums);
     }
-    proposed.fit(area, 10.);
-    let frames = proposed.window_frames(area, 10.);
+    let frames = proposed.fit_window_frames(area, 10.);
     (frames.len() == proposed.order.len()
         && frames
             .iter()
@@ -707,8 +705,7 @@ fn fit_scan(
     minimums: &HashMap<u32, objc2_foundation::NSSize>,
 ) -> Result<TileFrames, &'static str> {
     desktop.set_minimum_sizes(minimums);
-    desktop.fit(area, 10.);
-    let frames = desktop.window_frames(area, 10.);
+    let frames = desktop.fit_window_frames(area, 10.);
     if frames.len() != desktop.order.len() {
         return Err(crate::i18n::tr(
             "Esta plantilla no admite los tamaños mínimos de estas ventanas; prueba otra o deja una ventana flotante.",
@@ -734,8 +731,13 @@ fn reconcile_scan(
     constrained: &HashMap<u32, (NSRect, NSRect)>,
 ) -> Result<(TileFrames, bool), &'static str> {
     let owns = |d: &Desktop, id| d.order.contains(&id) || d.tab_role(id).is_some();
-    if ids.iter().all(|id| owns(desktop, *id)) {
-        desktop.reconcile_at(ids, area, 10., focused);
+    // Exact equality proves that no active leaf can be inserted, removed or
+    // promoted. Still solve with this pass's area, grid and native minimums.
+    let same_order = ids == desktop.order;
+    if same_order || ids.iter().all(|id| owns(desktop, *id)) {
+        if !same_order {
+            desktop.reconcile_at(ids, area, 10., focused);
+        }
         return fit_retained_scan(desktop, area, minimums, constrained)
             .map(|(frames, excluded)| (frames, excluded.is_some()));
     }
@@ -1325,6 +1327,7 @@ pub struct Manager {
     floating: HashSet<u32>,
     scene_layouts: HashMap<Workspace, scenes::SceneLayout>,
     scene_fixture_only: bool,
+    drag_fixture_pid: Option<i32>,
     tab_groups: HashMap<u32, ax::Owned>,
     inactive_tabs: HashSet<u32>,
     applied: HashMap<u32, NSRect>,
@@ -2313,6 +2316,7 @@ impl Manager {
         else {
             return Vec::new();
         };
+        let mut stalled = HashSet::new();
         desktop
             .groups()
             .iter()
@@ -2324,7 +2328,7 @@ impl Manager {
                     title: self
                         .windows
                         .get(&leaf)
-                        .map(|window| window_label(window.element.0 as Obj, window.pid))
+                        .map(|w| window_label(w, &self.events, &mut stalled, None))
                         .unwrap_or_else(|| "Grupo no disponible".into()),
                     unavailable: group_rejection(
                         desktop,
@@ -2449,6 +2453,10 @@ impl Manager {
             self.transitions.len(),
             self.verifications.len()
         );
+        report.push_str(&format!(
+            "Inventory missing={} AX geometry timeouts={} deferred_reads={}\n",
+            self.events.authority_missing, self.events.timeouts, self.events.skipped
+        ));
         let mut keys: Vec<_> = self.desktops.keys().copied().collect();
         keys.sort_unstable();
         for key in keys {
@@ -2546,6 +2554,11 @@ impl Manager {
         crate::desktop_mode::refresh();
         self.set_presentation(crate::desktop_mode::current());
         self.presentation != crate::desktop_mode::Mode::Normal
+    }
+    pub fn needs_desktop_resume(&self) -> bool {
+        self.presentation != crate::desktop_mode::Mode::Normal
+            || self.restore_after_presentation
+            || !self.restore_spaces_after_presentation.is_empty()
     }
     pub fn finish_deferred_restores(&mut self, defaults: Obj) -> bool {
         self.set_presentation(crate::desktop_mode::current());
@@ -2841,6 +2854,11 @@ impl Manager {
         defaults: Obj,
         active: &[(Workspace, NSRect)],
     ) -> Option<ReentrySample> {
+        let budget = match self.space_reentry.as_ref().map_or(0, |r| r.attempts) {
+            0..=2 => ax::ReadBudget::Quick,
+            3..=5 => ax::ReadBudget::Retry,
+            _ => ax::ReadBudget::Normal,
+        };
         let snapshot = ws::transition_windows()?;
         self.observe_desktop_reentry_windows(&snapshot, Instant::now());
         let candidates: Vec<_> = snapshot
@@ -2886,14 +2904,15 @@ impl Manager {
             }
             // Switching an AppKit tab while inactive can replace the selected
             // NSWindow ID. Its shared group, not a missing old ID, owns the slot.
-            if let Some(group) = self
-                .tab_groups
-                .get(&id)
-                .cloned()
-                .or_else(|| ax::native_tab_group(w.element.0))
-            {
+            let group = match self.tab_groups.get(&id) {
+                Some(group) => Some(group.clone()),
+                None => ax::native_tab_group(w.element.0, budget).ok()?,
+            };
+            if let Some(group) = group {
+                let mut blocked = false;
                 let replaced = candidates.iter().any(|(pid, other, _)| {
-                    if *pid != w.pid
+                    if blocked
+                        || *pid != w.pid
                         || *other == id
                         || window_space_cached(*other, &mut space_of) != Some(w.space.1)
                     {
@@ -2910,17 +2929,28 @@ impl Manager {
                             let element = known.map(|w| &w.element).or_else(|| {
                                 app_windows
                                     .entry(*pid)
-                                    .or_insert_with(|| ax::window_inventory(*pid))
+                                    .or_insert_with(|| {
+                                        ax::scan_inventory(*pid, budget)
+                                            .inspect_err(|_| blocked = true)
+                                            .ok()
+                                            .flatten()
+                                    })
                                     .as_ref()?
                                     .windows
                                     .get(other)
                             })?;
-                            ax::native_tab_group(element.0)
+                            ax::native_tab_group(element.0, budget)
+                                .inspect_err(|_| blocked = true)
+                                .ok()
+                                .flatten()
                         });
                     other_group
                         .as_ref()
                         .is_some_and(|other| unsafe { ax::CFEqual(group.0, other.0) })
                 });
+                if blocked {
+                    return None;
+                }
                 if replaced {
                     continue;
                 }
@@ -2932,7 +2962,7 @@ impl Manager {
                 let app: Obj = msg_send![class!(NSRunningApplication),runningApplicationWithProcessIdentifier:w.pid];
                 !app.is_null() && msg_send![app, isHidden]
             };
-            if hidden || ax::flag(w.element.0, "AXMinimized") {
+            if hidden || ax::scan_minimized(w.element.0, budget)? {
                 continue;
             }
             if ordered == Some(true)
@@ -2977,12 +3007,12 @@ impl Manager {
             }
             let inventory = app_windows
                 .entry(entry.pid)
-                .or_insert_with(|| ax::window_inventory(entry.pid))
+                .or_insert_with(|| ax::scan_inventory(entry.pid, budget).ok().flatten())
                 .as_ref()?;
-            let pending = inventory.windows.get(&entry.id).map_or_else(
-                || !inventory.confirms_absence(entry.id),
-                |w| ax::tileable(w.0),
-            );
+            let pending = match inventory.windows.get(&entry.id) {
+                Some(w) => ax::scan_tileable(w.0, budget).ok()?.is_some(),
+                None => !inventory.confirms_absence(entry.id),
+            };
             if pending {
                 return None;
             }
@@ -3017,18 +3047,9 @@ impl Manager {
                 continue;
             }
             let ax = if let Some(w) = self.windows.get(&id).filter(|w| w.pid == pid) {
-                // AX wrappers can expire while inactive. Use the same fresh-ID
-                // recovery as reconciliation instead of waiting on a dead one.
-                let (p, s) = ax::geometry(w.element.0).or_else(|| {
-                    let fresh = app_windows
-                        .entry(pid)
-                        .or_insert_with(|| ax::window_inventory(pid))
-                        .as_ref()?
-                        .windows
-                        .get(&id)?;
-                    ax::tileable(fresh.0).then(|| ax::geometry(fresh.0))?
-                })?;
-                Some(NSRect::new(p, s))
+                let (_, frame) =
+                    scan_window(pid, id, Some(&w.element), &mut app_windows, budget).ok()??;
+                Some(frame)
             } else {
                 None
             };
@@ -3079,6 +3100,19 @@ impl Manager {
         }
         self.transitions.clear();
         self.verifications.clear();
+    }
+    fn missed_desktop_inventory(&mut self) {
+        // No context in which even the release of a gesture could be
+        // validated. Never leave AX geometry sessions open across the gap.
+        if let Some(reentry) = &mut self.space_reentry {
+            reentry.anchor = None;
+        }
+        if self.gesture_captured() || self.pressed || self.pending_drop.is_some() {
+            self.cancel_drag();
+        }
+        self.direct.clear();
+        self.missed_placement_snapshot();
+        self.last_area_update = None;
     }
     fn missed_placement_snapshot(&mut self) {
         // A failed WindowServer query is not an empty desktop. Keep its tree
@@ -3267,6 +3301,7 @@ impl Manager {
             .find_map(|(key, area)| (*key == space).then_some(*area));
         let groups: &[Group] = desktop.groups();
         let stack = std::cell::LazyCell::new(ws::visible_stack);
+        let mut stalled = HashSet::new();
         for group in groups {
             if group.members.len() < 2 {
                 continue;
@@ -3311,18 +3346,38 @@ impl Manager {
             let mut tabs: Vec<(String, Option<Retained<AnyObject>>)> =
                 Vec::with_capacity(group.members.len());
             let mut new_sources = Vec::new();
-            let sources = match existing {
-                Some(_) => &mut self.strips[used].icon_sources,
-                None => &mut new_sources,
+            let (sources, previous) = match existing {
+                Some(_) => {
+                    let strip = &mut self.strips[used];
+                    (
+                        &mut strip.icon_sources,
+                        Some((&strip.members, &strip.signature)),
+                    )
+                }
+                None => (&mut new_sources, None),
             };
             sources.resize_with(group.members.len(), || None);
-            for (id, source) in group.members.iter().zip(sources) {
-                let (pid, element) = self
-                    .windows
-                    .get(id)
-                    .map(|w| (w.pid, w.element.0))
-                    .unwrap_or((0, ptr::null()));
-                tabs.push((window_label(element as Obj, pid), app_icon(pid, source)));
+            for (index, (id, source)) in group.members.iter().zip(sources).enumerate() {
+                let Some(window) = self.windows.get(id) else {
+                    *source = None;
+                    tabs.push((String::new(), None));
+                    continue;
+                };
+                // app_icon retains the previous NSRunningApplication only
+                // for the same launch. Never reuse another process's label.
+                let old = source.as_ref().map(Retained::as_ptr);
+                let icon = app_icon(window.pid, source);
+                let cached = previous.and_then(|(members, signature)| {
+                    (members.get(index) == Some(id)
+                        && old.is_some()
+                        && source.as_ref().map(Retained::as_ptr) == old)
+                        .then(|| signature.get(index).map(|(name, _)| name.as_str()))
+                        .flatten()
+                });
+                tabs.push((
+                    window_label(window, &self.events, &mut stalled, cached),
+                    icon,
+                ));
             }
             let total = strip_width(tabs.iter().map(|(name, _)| tab_width(name)));
             let panel = tab_bar_frame(*slot, total, centered);
@@ -3974,13 +4029,17 @@ impl Manager {
         let Some(w) = self.windows.get(&id) else {
             return;
         };
-        if ax::window_id(w.element.0) != Some(id)
-            || !self.active_areas.iter().any(|(key, _)| *key == w.space)
+        if !self.active_areas.iter().any(|(key, _)| *key == w.space)
             || spaces::window_space(id) != Some(w.space.1)
         {
             return;
         }
-        let actual = ax::geometry(w.element.0).map(|(p, s)| NSRect::new(p, s));
+        let actual = self
+            .events
+            .read_frame(w.pid, id, |budget| {
+                ax::scan_identified_geometry(w.element.0, id, budget)
+            })
+            .map(|(p, s)| NSRect::new(p, s));
         if !self.needs_placement(id, frame, actual, self.settling_space()) {
             return;
         }
@@ -4046,15 +4105,37 @@ impl Manager {
         active: &[(Workspace, NSRect)],
         visible: &HashMap<(i32, u32), NSRect>,
         space_of: &mut HashMap<u32, Option<u64>>,
+        presentation_checked: Option<Instant>,
     ) {
         if self.transitions.is_empty() {
             return;
         }
         let now = Instant::now();
+        // One compositor observation serves the batch within this frame.
+        // Recheck after slow AX IPC even between attributes of one window.
+        // Every setter also checks the synchronous presentation/topology gates.
+        let checked = std::cell::Cell::new(presentation_checked);
+        let allowed = || {
+            if crate::ui::input_boundary_pending() {
+                return false;
+            }
+            if checked
+                .get()
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(8))
+            {
+                crate::desktop_mode::refresh();
+                checked.set(Some(Instant::now()));
+            }
+            !crate::ui::input_boundary_pending()
+        };
         self.transitions.retain(|id, t| {
             let Some(w) = self.windows.get(id) else {
                 return false;
             };
+            if self.events.deferred(w.pid) {
+                self.applied.remove(id);
+                return false;
+            }
             if !active.iter().any(|(space, _)| *space == w.space)
                 || !visible.contains_key(&(w.pid, *id))
                 || window_space_cached(*id, space_of) != Some(w.space.1)
@@ -4071,9 +4152,9 @@ impl Manager {
             }
             let (frame, complete) = t.sample(now, self.animated != Some(false));
             let accepted = if complete {
-                ax::set_frame(w.element.0, frame)
+                ax::set_frame_while(w.element.0, frame, allowed)
             } else {
-                ax::set_frame_step(w.element.0, t.last, frame)
+                ax::set_frame_step_while(w.element.0, t.last, frame, allowed)
             };
             t.record_write(frame, accepted);
             // A rejected intermediate sample must not abandon the final destination.
@@ -4121,12 +4202,16 @@ impl Manager {
             if now < verification.due && !near(frame, verification.target) {
                 continue;
             }
+            // A timeout on one sibling is not a reason to block on every
+            // other document. Unreadable deadlines still expire as unknown.
+            let actual = self
+                .events
+                .read_frame(w.pid, id, |budget| ax::scan_geometry(w.element.0, budget))
+                .map(|(p, s)| NSRect::new(p, s));
             if self.floating.contains(&id) {
                 // A float must keep its native gesture baseline even when the
                 // next full scan isn't due. Never retry its automatic placement.
-                let observed = ax::geometry(w.element.0)
-                    .filter(|&(p, s)| near(frame, NSRect::new(p, s)))
-                    .map(|_| frame);
+                let observed = actual.filter(|&r| near(frame, r)).map(|_| frame);
                 if let Some(frame) = observed
                     && let Some((_, area)) = active.iter().find(|(key, _)| *key == w.space)
                 {
@@ -4148,8 +4233,6 @@ impl Manager {
                 }
                 continue;
             }
-            let actual =
-                ax::geometry(w.element.0).map(|(position, size)| NSRect::new(position, size));
             // During the bounded settle window the compositor can still report
             // the pre-slide frame. The destination already committed owns the
             // window, so neither the duplicate write nor its learned limit is
@@ -4930,15 +5013,16 @@ impl Manager {
         let area_due = self.last_area_update.is_none()
             || (!self.gesture_captured() && self.events.inventory)
             || input.is_some_and(|(down, _, _)| !down);
-        // Native presentation notifications cancel a captured gesture. Do not
-        // enumerate every visible window just to repaint our own guide.
+        // Ordinary scans and animation frames check presentation in
+        // try_tile_windows before any placement. Only paths that can act
+        // before that snapshot need a separate preflight. A motion sample
+        // already has its capture-scoped presentation notifications.
         if (input.is_some() || !self.gesture_captured())
-            && (down & 1 != 0
+            && (input.is_some()
                 || self.pressed
                 || self.pending_drop.is_some()
-                || !self.transitions.is_empty()
-                || !self.verifications.is_empty()
-                || self.dirty
+                || !self.direct.is_empty()
+                || self.space_reentry.is_some()
                 || area_due)
         {
             crate::desktop_mode::refresh();
@@ -4948,8 +5032,7 @@ impl Manager {
         }
         if area_due {
             let Some(snapshot) = spaces::desktop_inventory() else {
-                self.events.authority_missing = true;
-                self.events.inventory = false;
+                self.missed_desktop_inventory();
                 return;
             };
             let mut missing = !snapshot.complete;
@@ -4971,7 +5054,7 @@ impl Manager {
                 .collect();
             self.events.authority_missing = missing;
             if missing && areas.is_empty() {
-                self.events.inventory = false;
+                self.missed_desktop_inventory();
                 return;
             }
             // Notifications may arrive late or be skipped during native reentry.
@@ -5642,7 +5725,23 @@ impl Manager {
         // One coherent compositor snapshot serves verification, animation and
         // membership for this tick: the same data three times over, instead of
         // three lists that can disagree during a native slide.
-        let Some(candidates) = ws::try_tile_windows() else {
+        let candidates = if let Some(pid) = self.drag_fixture_pid {
+            // Diagnostics may run alongside the installed tiler. Keep the
+            // child above layer zero and admit only its real, visible rows
+            // to the initial read-only scan. No placement in this mode.
+            if place_windows {
+                return;
+            }
+            ws::transition_windows().map(|rows| {
+                rows.into_iter()
+                    .filter(|w| w.pid == pid && w.layer == 3 && w.onscreen)
+                    .filter_map(|w| Some((w.pid, w.id, w.frame?)))
+                    .collect()
+            })
+        } else {
+            ws::try_tile_windows()
+        };
+        let Some(candidates) = candidates else {
             self.events.inventory = false;
             self.events.full = false;
             if place_windows && !crate::desktop_mode::active() {
@@ -5650,7 +5749,8 @@ impl Manager {
             }
             return;
         };
-        self.finish_desktop_reentry(&candidates, Instant::now());
+        let presentation_checked = Instant::now();
+        self.finish_desktop_reentry(&candidates, presentation_checked);
         if !self.desktop_floating.is_empty() {
             for &(pid, id, _) in &candidates {
                 if self
@@ -5673,7 +5773,7 @@ impl Manager {
                 .map(|&(pid, id, frame)| ((pid, id), frame))
                 .collect();
             self.verify_placements(&active, &visible, settling, &mut space_of);
-            self.animate(&active, &visible, &mut space_of);
+            self.animate(&active, &visible, &mut space_of, Some(presentation_checked));
         }
         if !self.transitions.is_empty() {
             // Do not interleave full AX enumeration with the 160 ms animation.
@@ -5688,6 +5788,7 @@ impl Manager {
             || self.last_scan.is_none()
             || settling
             || !place_windows;
+        self.events.full = full;
         self.events.changes(&candidates, Instant::now());
         self.events.inventory = false;
         self.events.full = false;
@@ -5731,7 +5832,7 @@ impl Manager {
             }
             Some(msg_send![app, processIdentifier])
         });
-        let focused = std::cell::LazyCell::new(|| front_pid.and_then(ax::focused_id));
+        let focus_sample = std::cell::OnceCell::new();
         let visible_ids: HashSet<_> = candidates.iter().map(|(_, id, _)| *id).collect();
         let all_ids = if self.windows.keys().any(|id| !visible_ids.contains(id)) {
             ws::all_window_ids()
@@ -5799,50 +5900,16 @@ impl Manager {
             // The compositor can translate one window outside its display while
             // a Space slides. Read AX before deciding ownership, not after a
             // geometry-based rejection has already removed its layout slot.
-            let known = self.windows.contains_key(&id);
-            let retain_uncertain = self.windows.get(&id).is_some_and(|w| w.space.1 == space);
-            let Some(mut element) =
-                self.windows
-                    .get(&id)
-                    .map(|w| w.element.clone())
-                    .or_else(|| {
-                        app_windows
-                            .entry(pid)
-                            .or_insert_with(|| ax::window_inventory(pid))
-                            .as_ref()?
-                            .windows
-                            .get(&id)
-                            .cloned()
-                    })
-            else {
+            let known = self.windows.get(&id);
+            let retain_uncertain = known.is_some_and(|w| w.space.1 == space);
+            let Some((element, frame)) = self.events.read_frame(pid, id, |budget| {
+                scan_window(pid, id, known.map(|w| &w.element), &mut app_windows, budget)
+            }) else {
                 if retain_uncertain {
                     uncertain.insert(id);
                 }
                 continue;
             };
-            if !known && !ax::tileable(element.0) {
-                continue;
-            }
-            let mut geometry = ax::geometry(element.0);
-            if geometry.is_none()
-                && let Some(fresh) = app_windows
-                    .entry(pid)
-                    .or_insert_with(|| ax::window_inventory(pid))
-                    .as_ref()
-                    .and_then(|inventory| inventory.windows.get(&id))
-                    .cloned()
-                && ax::tileable(fresh.0)
-            {
-                element = fresh;
-                geometry = ax::geometry(element.0);
-            }
-            let Some((position, size)) = geometry else {
-                if retain_uncertain {
-                    uncertain.insert(id);
-                }
-                continue;
-            };
-            let frame = NSRect::new(position, size);
             let Some(space) = self.observed_workspace(id, space, frame, &active) else {
                 // No overlap is uncertainty, not evidence of a closed window.
                 if retain_uncertain {
@@ -5850,6 +5917,111 @@ impl Manager {
                 }
                 continue;
             };
+            let owns_slot = self
+                .desktops
+                .get(&space)
+                .is_some_and(|d| d.order.contains(&id));
+            let native_group = if owns_slot {
+                None
+            } else {
+                let group = self
+                    .events
+                    .read_frame(pid, id, |budget| ax::native_tab_group(element.0, budget));
+                if self.events.deferred(pid) {
+                    if retain_uncertain {
+                        uncertain.insert(id);
+                    }
+                    continue;
+                }
+                group.or_else(|| self.tab_groups.get(&id).cloned())
+            };
+            // Resolve the previous tab before admitting this ID. A blocked
+            // sibling must not turn a replacement into a second layout slot.
+            let mut inherit = None;
+            if let Some(group) = &native_group {
+                // AXTabGroup is shared by the tabs of ONE window. Matching
+                // its AX identity avoids merging unrelated windows, even if
+                // they have identical frames, titles, process and Space.
+                let possible: Vec<_> = self
+                    .windows
+                    .iter()
+                    .filter_map(|(old, source)| {
+                        (*old != id
+                            && source.pid == pid
+                            && source.space == space
+                            && !visible_ids.contains(old)
+                            && !self.inactive_tabs.contains(old)
+                            && (self.floating.contains(old)
+                                || self
+                                    .desktops
+                                    .get(&space)
+                                    .is_some_and(|d| d.order.contains(old))))
+                        .then_some(*old)
+                    })
+                    .collect();
+                let mut matches = Vec::new();
+                let mut first_tabs = Vec::new();
+                for old in possible {
+                    // The first Cmd+T can add the tab bar after the source's
+                    // last scan; query its retained AX element once if needed.
+                    if !self.tab_groups.contains_key(&old)
+                        && let Some(previous) = self.events.read_frame(pid, id, |budget| {
+                            ax::native_tab_group(self.windows[&old].element.0, budget)
+                        })
+                    {
+                        self.tab_groups.insert(old, previous);
+                    }
+                    if self.events.deferred(pid) {
+                        break;
+                    }
+                    if window_space_cached(old, &mut space_of)
+                        .is_some_and(|native| native != space.1)
+                    {
+                        continue;
+                    }
+                    if let Some(previous) = self.tab_groups.get(&old) {
+                        if unsafe { ax::CFEqual(previous.0, group.0) } {
+                            matches.push(old);
+                        }
+                    } else if all_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(&(pid, old)))
+                    {
+                        // The first tab creates a group after the outgoing
+                        // AXWindow has become unreadable. Bootstrap only from
+                        // one live slot at this frame, absent from AXWindows.
+                        let ax_windows = app_windows.entry(pid).or_insert_with(|| {
+                            self.events
+                                .read_frame(pid, id, |budget| ax::scan_inventory(pid, budget))
+                        });
+                        let previous = self
+                            .constrained
+                            .get(&old)
+                            .map(|(_, actual)| *actual)
+                            .or_else(|| self.applied.get(&old).copied())
+                            .or_else(|| ws::bounds(old));
+                        if ax_windows
+                            .as_ref()
+                            .is_some_and(|inventory| inventory.confirms_absence(old))
+                            && previous.is_some_and(|previous| same_tab_frame(previous, frame))
+                        {
+                            first_tabs.push(old);
+                        }
+                    }
+                }
+                if self.events.deferred(pid) {
+                    if retain_uncertain {
+                        uncertain.insert(id);
+                    }
+                    continue;
+                }
+                if matches.is_empty() {
+                    matches = first_tabs;
+                }
+                if let [old] = matches.as_slice() {
+                    inherit = Some(*old);
+                }
+            }
             self.apply_desktop_float(pid, id);
             self.events.admitted(pid, id);
             if let std::collections::hash_map::Entry::Vacant(entry) = self.windows.entry(id) {
@@ -5901,91 +6073,15 @@ impl Manager {
                 );
             }
             actual_frames.insert(id, frame);
-            let owns_slot = self
-                .desktops
-                .get(&space)
-                .is_some_and(|d| d.order.contains(&id));
-            if !owns_slot {
-                if let Some(group) =
-                    ax::native_tab_group(w.element.0).or_else(|| self.tab_groups.get(&id).cloned())
-                {
-                    // AXTabGroup is shared by the tabs of ONE window. Matching
-                    // its AX identity avoids merging unrelated windows, even if
-                    // they have identical frames, titles, process and Space.
-                    let possible: Vec<_> = self
-                        .windows
-                        .iter()
-                        .filter_map(|(old, source)| {
-                            (*old != id
-                                && source.pid == pid
-                                && source.space == space
-                                && !visible_ids.contains(old)
-                                && !self.inactive_tabs.contains(old)
-                                && (self.floating.contains(old)
-                                    || self
-                                        .desktops
-                                        .get(&space)
-                                        .is_some_and(|d| d.order.contains(old))))
-                            .then_some(*old)
-                        })
-                        .collect();
-                    let mut matches = Vec::new();
-                    let mut first_tabs = Vec::new();
-                    for old in possible {
-                        // The first Cmd+T can add the tab bar after the source's
-                        // last scan; query its retained AX element once if needed.
-                        if !self.tab_groups.contains_key(&old)
-                            && let Some(previous) =
-                                ax::native_tab_group(self.windows[&old].element.0)
-                        {
-                            self.tab_groups.insert(old, previous);
-                        }
-                        if window_space_cached(old, &mut space_of)
-                            .is_some_and(|native| native != space.1)
-                        {
-                            continue;
-                        }
-                        if let Some(previous) = self.tab_groups.get(&old) {
-                            if unsafe { ax::CFEqual(previous.0, group.0) } {
-                                matches.push(old);
-                            }
-                        } else if all_ids
-                            .as_ref()
-                            .is_some_and(|ids| ids.contains(&(pid, old)))
-                        {
-                            // The first tab creates a group after the outgoing
-                            // AXWindow has become unreadable. Bootstrap only from
-                            // one live slot at this frame, absent from AXWindows.
-                            let ax_windows = app_windows
-                                .entry(pid)
-                                .or_insert_with(|| ax::window_inventory(pid));
-                            let previous = self
-                                .constrained
-                                .get(&old)
-                                .map(|(_, actual)| *actual)
-                                .or_else(|| self.applied.get(&old).copied())
-                                .or_else(|| ws::bounds(old));
-                            if ax_windows
-                                .as_ref()
-                                .is_some_and(|inventory| inventory.confirms_absence(old))
-                                && previous.is_some_and(|previous| same_tab_frame(previous, frame))
-                            {
-                                first_tabs.push(old);
-                            }
-                        }
-                    }
-                    if matches.is_empty() {
-                        matches = first_tabs;
-                    }
-                    if let [old] = matches.as_slice() {
-                        self.tab_groups.insert(*old, group.clone());
-                        self.inherit_tab_slot(*old, id);
-                        // A stale inactive tab can retain an older frame. Restore
-                        // this slot directly, never animate it as a new tile.
-                        transferred.insert(id);
-                    }
-                    self.tab_groups.insert(id, group);
+            if let Some(group) = native_group {
+                if let Some(old) = inherit {
+                    self.tab_groups.insert(old, group.clone());
+                    self.inherit_tab_slot(old, id);
+                    // A stale inactive tab can retain an older frame. Restore
+                    // this slot directly, never animate it as a new tile.
+                    transferred.insert(id);
                 }
+                self.tab_groups.insert(id, group);
             }
             self.inactive_tabs.remove(&id); // A detached tab can become an ordinary window.
             let w = self.windows.get_mut(&id).unwrap();
@@ -6128,13 +6224,19 @@ impl Manager {
             // Only keyboard focus identifies a native tab change. The same
             // app's topmost window can belong to an unrelated tile group.
             d.sync_tabs(ids);
+            let focus = || {
+                *focus_sample
+                    .get_or_init(|| front_pid.map_or(Ok(None), |pid| self.events.scan_focus(pid)))
+            };
             if let Some(saved) = saved.as_mut()
-                && saved.unchanged_focus != *focused
+                && saved.unchanged_focus.is_some()
+                && let Ok(focused) = focus()
+                && saved.unchanged_focus != focused
             {
                 saved.unchanged_focus = None;
             }
             if !d.groups().is_empty()
-                && let Some(id) = *focused
+                && let Ok(Some(id)) = focus()
                 && ids.contains(&id)
                 && !saved
                     .as_ref()
@@ -6143,7 +6245,10 @@ impl Manager {
                 d.select_tab(id);
             }
             let insertion_focus = if d.needs_insertion_focus(ids) {
-                (*focused).or_else(|| front_pid.and_then(ws::front_window).map(|w| w.id))
+                focus()
+                    .ok()
+                    .flatten()
+                    .or_else(|| front_pid.and_then(ws::front_window).map(|w| w.id))
             } else {
                 None
             };
@@ -6185,7 +6290,13 @@ impl Manager {
                 if crate::desktop_mode::active() {
                     return;
                 }
-                if !visible_ids.contains(&id) || uncertain.contains(&id) {
+                if !visible_ids.contains(&id)
+                    || uncertain.contains(&id)
+                    || self
+                        .windows
+                        .get(&id)
+                        .is_some_and(|w| self.events.deferred(w.pid))
+                {
                     continue;
                 }
                 // WindowServer bounds can include the native Space slide offset.
@@ -6242,20 +6353,18 @@ impl Manager {
         areas: &[(Workspace, NSRect)],
     ) -> Option<Workspace> {
         let previous = self.windows.get(&id).map(|w| w.space);
-        let retained = self
-            .handoffs
-            .get(&id)
-            .map(|h| h.destination)
-            .or_else(|| {
-                let expected = self.applied.get(&id).copied();
-                let limited = self.constrained.get(&id).map(|(_, observed)| *observed);
-                (expected.is_some_and(|r| near(r, frame))
-                    || limited.is_some_and(|r| near(r, frame)))
+        let retained = self.handoffs.get(&id).map(|h| h.destination).or_else(|| {
+            let expected = self.applied.get(&id).copied();
+            let limited = self.constrained.get(&id).map(|(_, observed)| *observed);
+            (expected.is_some_and(|r| near(r, frame)) || limited.is_some_and(|r| near(r, frame)))
                 .then_some(previous)
                 .flatten()
-            })
-            .or_else(|| stable_overlap_workspace(native, frame, areas, previous));
-        retained_workspace(native, frame, areas, retained)
+        });
+        if retained.is_some() {
+            retained_workspace(native, frame, areas, retained)
+        } else {
+            stable_overlap_workspace(native, frame, areas, previous)
+        }
     }
     /// A closed NSWindow can remain retained in both CGWindowList and SkyLight.
     /// Only probe withdrawn windows: hidden/minimized apps keep valid AX
@@ -6269,6 +6378,7 @@ impl Manager {
             return;
         };
         let mut applications = HashMap::new();
+        let mut unresponsive = HashSet::new();
         let gone: Vec<_> = self
             .windows
             .iter()
@@ -6277,17 +6387,38 @@ impl Manager {
                     return false;
                 }
                 let ordered = ws::ordered_in(**id);
-                (ordered == Some(false)
-                    && !self.inactive_tabs.contains(id)
-                    && ax::destroyed(w.element.0)
-                    && applications
+                if !identities.contains(&(w.pid, **id))
+                    && ordered != Some(true)
+                    && ws::bounds(**id).is_none()
+                {
+                    return true;
+                }
+                if ordered != Some(false)
+                    || self.inactive_tabs.contains(id)
+                    || self.events.deferred(w.pid)
+                    || unresponsive.contains(&w.pid)
+                {
+                    return false;
+                }
+                match ax::scan_destroyed(w.element.0) {
+                    Err(()) => {
+                        unresponsive.insert(w.pid);
+                        false
+                    }
+                    Ok(false) => false,
+                    Ok(true) => applications
                         .entry(w.pid)
-                        .or_insert_with(|| ax::application_windows(w.pid))
+                        .or_insert_with(|| {
+                            ax::scan_inventory(w.pid, ax::ReadBudget::Retry)
+                                .inspect_err(|_| {
+                                    unresponsive.insert(w.pid);
+                                })
+                                .ok()
+                                .flatten()
+                        })
                         .as_ref()
-                        .is_some_and(|windows| !windows.contains_key(id)))
-                    || (!identities.contains(&(w.pid, **id))
-                        && ordered != Some(true)
-                        && ws::bounds(**id).is_none())
+                        .is_some_and(|list| list.confirms_absence(**id)),
+                }
             })
             .map(|(id, _)| *id)
             .collect();
@@ -6582,13 +6713,7 @@ fn workspace_at_frame(
     frame: NSRect,
     areas: &[(Workspace, NSRect)],
 ) -> Option<Workspace> {
-    areas
-        .iter()
-        .filter(|(key, _)| key.1 == native)
-        .map(|(key, r)| (*key, overlap(frame, *r)))
-        .filter(|(_, overlap)| *overlap > 0.)
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(key, _)| key)
+    stable_overlap_workspace(native, frame, areas, None)
 }
 
 fn overlap(frame: NSRect, area: NSRect) -> f64 {
@@ -6613,17 +6738,33 @@ fn stable_overlap_workspace(
     areas: &[(Workspace, NSRect)],
     previous: Option<Workspace>,
 ) -> Option<Workspace> {
-    let previous = previous.filter(|key| key.1 == native)?;
-    let (_, area) = areas.iter().find(|(key, _)| *key == previous)?;
-    let retained = overlap(frame, *area);
-    let best = areas
-        .iter()
-        .filter(|(key, _)| key.1 == native)
-        .map(|(_, area)| overlap(frame, *area))
-        .fold(0., f64::max);
+    // Measure each eligible display once. Exact ties without an established
+    // owner must not depend on NSScreen enumeration order.
+    let mut retained = 0.;
+    let mut best = 0.;
+    let mut winner = None;
+    for &(key, area) in areas {
+        if key.1 != native {
+            continue;
+        }
+        let score = overlap(frame, area);
+        if Some(key) == previous {
+            retained = score;
+        }
+        if score > best {
+            best = score;
+            winner = Some(key);
+        } else if score == best {
+            winner = None;
+        }
+    }
     // Avoid ownership flapping around a shared edge from 1–2 point compositor
     // differences. A clear majority or native Space change still transfers.
-    (retained > 0. && retained >= best * 0.95).then_some(previous)
+    if retained > 0. && retained >= best * 0.95 {
+        previous
+    } else {
+        winner
+    }
 }
 
 /// Clamp a learned app minimum to the frame the app just proved it can hold,
@@ -6644,6 +6785,33 @@ fn primary_height() -> f64 {
         let frame: NSRect = msg_send![first, frame];
         frame.size.height
     }
+}
+
+/// A stale wrapper may need a fresh element. A transport failure instead
+/// stops the owner immediately, including when re-entering another Space.
+fn scan_window(
+    pid: i32,
+    id: u32,
+    known: Option<&ax::Owned>,
+    inventories: &mut HashMap<i32, Option<ax::WindowInventory>>,
+    budget: ax::ReadBudget,
+) -> Result<Option<(ax::Owned, NSRect)>, ()> {
+    if let Some(window) = known
+        && let Some((point, size)) = ax::scan_geometry(window.0, budget)?
+    {
+        return Ok(Some((window.clone(), NSRect::new(point, size))));
+    }
+    let inventory = match inventories.entry(pid) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            entry.insert(ax::scan_inventory(pid, budget)?)
+        }
+    };
+    let Some(fresh) = inventory.as_ref().and_then(|list| list.windows.get(&id)) else {
+        return Ok(None);
+    };
+    Ok(ax::scan_tileable(fresh.0, budget)?
+        .map(|(point, size)| (fresh.clone(), NSRect::new(point, size))))
 }
 
 /// One native Space read per window per tick. The animation, the verification
@@ -7696,12 +7864,31 @@ fn strip_width(widths: impl Iterator<Item = f64>) -> f64 {
     total + 4. * (count - 1) as f64 + 8.
 }
 
-/// The window's own title when AX has one, otherwise its application name.
-fn window_label(element: Obj, pid: i32) -> String {
-    let title = ax::attr(element as ax::Cf, "AXTitle")
-        .and_then(owned_title)
-        .filter(|s| !s.is_empty());
-    title.or_else(|| app_name(pid)).unwrap_or_default()
+/// A title timeout may skip sibling captions, never a geometry operation.
+fn window_label(
+    window: &Managed,
+    work: &event_clock::Work,
+    stalled: &mut HashSet<i32>,
+    cached: Option<&str>,
+) -> String {
+    let pid = window.pid;
+    if !work.deferred(pid) && !stalled.contains(&pid) {
+        match ax::scan_title(window.element.0, None) {
+            Ok(title) => {
+                if let Some(name) = title.and_then(owned_title).filter(|s| !s.is_empty()) {
+                    return name;
+                }
+                return app_name(pid).unwrap_or_default();
+            }
+            Err(()) => {
+                stalled.insert(pid);
+            }
+        }
+    }
+    cached
+        .map(str::to_owned)
+        .or_else(|| app_name(pid))
+        .unwrap_or_default()
 }
 
 fn owned_title(value: ax::Owned) -> Option<String> {
@@ -9292,9 +9479,13 @@ mod tests {
         manager.set_presentation_at(Mode::Desktop, now, None);
         manager.set_presentation_at(Mode::Normal, now, None);
         assert_eq!(manager.presentation, Mode::Desktop);
+        assert!(manager.needs_desktop_resume());
+        assert_eq!(manager.next_wake(now, true), None);
         manager.tick_mode(ptr::null_mut(), true);
         manager.set_presentation_at(Mode::Normal, now, Some(HashSet::from([(7, 1), (9, 2)])));
         assert_eq!(manager.presentation, Mode::Normal);
+        assert!(!manager.needs_desktop_resume());
+        assert!(manager.next_wake(now, true).is_some());
         assert_eq!(manager.desktop_floating, HashSet::from([(9, 2)]));
         manager.set_presentation_at(Mode::Overview, now, None);
         manager.set_presentation_at(
@@ -9707,6 +9898,30 @@ mod tests {
     }
 
     #[test]
+    fn equal_split_across_shared_displays_cannot_prove_a_new_owner() {
+        let left = ((2, 7), rect(-1000., 0., 1000., 800.));
+        let right = ((1, 7), rect(0., 0., 1000., 800.));
+        let other_space = ((3, 8), rect(-500., 0., 1000., 800.));
+        let frame = rect(-300., 40., 600., 500.);
+        for areas in [[left, right, other_space], [right, other_space, left]] {
+            assert_eq!(workspace_at_frame(7, frame, &areas), None);
+            assert_eq!(workspace_at_frame(8, frame, &areas), Some((3, 8)));
+            assert_eq!(
+                retained_workspace(7, frame, &areas, Some(left.0)),
+                Some(left.0)
+            );
+            assert_eq!(
+                retained_workspace(7, frame, &areas, Some(right.0)),
+                Some(right.0)
+            );
+            assert_eq!(
+                retained_workspace(7, frame, &areas, Some(other_space.0)),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn shared_space_monitor_ownership_does_not_flap_at_equal_overlap() {
         let areas = [
             ((1, 7), rect(0., 30., 1600., 900.)),
@@ -9720,7 +9935,7 @@ mod tests {
         }
         assert_eq!(
             stable_overlap_workspace(7, rect(-200., 40., 600., 500.), &areas, Some((2, 7))),
-            None
+            Some((1, 7))
         );
         assert_eq!(
             stable_overlap_workspace(8, rect(-300., 40., 600., 500.), &areas, Some((2, 7))),
@@ -9728,7 +9943,7 @@ mod tests {
         );
         assert_eq!(
             stable_overlap_workspace(7, rect(-300., 40., 600., 500.), &areas[..1], Some((2, 7))),
-            None
+            Some((1, 7))
         );
     }
     #[test]

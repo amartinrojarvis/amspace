@@ -144,9 +144,9 @@ Grouping keeps the configurable limit of **5 tabs** by default (2–20), the out
 ## Efficiency
 
 - When idle, there is no window polling with automatic focus and tiling disabled. Automatic update checking is optional, initially disabled, and scheduled once a day.
-- Spaces is queried when switching desktop, application or screen and when opening settings. With Tiling active there is additionally periodic reconciliation to recover missing notifications.
+- Spaces is queried when switching desktop, application or screen and when opening settings. With full native coverage, Tiling wakes for events and pending deadlines. Incomplete coverage or missing desktop information triggers a single shared fallback check.
 - The border identifies the window by its WindowServer ID. The movement is applied directly from the compositor notification, without redrawing nor waiting for Accessibility. The size updates on the next main-thread turn, with no artificial delay; there is no permanent animation loop.
-- Pointer focus wakes on mouse movement or release and checks for a pause using a tolerant 80 ms timer. It parks the timer after focus is confirmed or its attempts at that position are exhausted. If macOS denies event monitors, timed checking remains available.
+- Pointer focus wakes on mouse movement or release and checks for a pause using a tolerant 80 ms timer. It parks the timer when focus is confirmed, attempts at that position are exhausted or secure input is detected. If macOS denies event monitors, timed checking remains available.
 - "Show desktop", including the active corner, suspends tiling, focus and border. New windows remain floating on return; previous tiles keep their layout per screen/desktop. On recent macOS the WindowManager presentation is detected from the compositor metadata, with an exit check only while active.
 - Open menus keep keyboard tracking even when the cursor leaves their area. Modals, Finder Get Info/Inspector, the Archive Utility and the system service panels (copy progress, Open/Save, Safari View) stay outside the mosaic: they keep their own geometry.
 - The mosaic animation and the confirmation frame add no polling: the frames are produced by the already existing timer and the frame uses two unique, replaceable deferred deliveries with a new click.

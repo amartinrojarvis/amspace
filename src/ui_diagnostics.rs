@@ -220,7 +220,7 @@ pub(crate) fn check_localizations() -> Result<(), String> {
         // preview has no view during the first refresh and must paint on opening.
         app.refresh_spaces();
         app.build_settings_for_screen(App::settings_screen());
-        app.refresh_spaces();
+        app.refresh_space_display(true);
         // A non-normal layer keeps the installed tiler from treating this
         // diagnostic window as a user's resizable document.
         let panel = app.settings.as_ref().unwrap().clone();
@@ -898,6 +898,34 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
         let target = controller();
         let target_ptr = Retained::as_ptr(&target) as Obj;
         let mut app = App::build(target.clone(), defaults.clone());
+        // Use the isolated suite and a fixed snapshot. No desktop switch
+        // or external application is needed to exercise symbol attachments.
+        let snapshot = |active, ids| spaces::Snapshot {
+            title: "1".into(),
+            detail: "Fixture".into(),
+            desktops: ids,
+            active: Some(active),
+        };
+        let _: () = msg_send![&defaults, setInteger:2isize, forKey:ns_string!("spaceStyle")];
+        if !app.apply_space_snapshot(snapshot(0, vec![71, 72]), false)
+            || (0..1000).any(|_| app.apply_space_snapshot(snapshot(0, vec![71, 72]), false))
+            || !app.apply_space_snapshot(snapshot(1, vec![71, 72]), false)
+            || !app.apply_space_snapshot(snapshot(1, vec![72, 71]), false)
+        {
+            return Err(
+                "La barra no distinguió una activación repetida de un cambio de escritorio.".into(),
+            );
+        }
+        let _: () = msg_send![&defaults, setInteger:4isize, forKey:ns_string!("spaceIcon.71")];
+        if !app.apply_space_snapshot(snapshot(1, vec![72, 71]), false) {
+            return Err("La barra no reflejó el cambio de icono.".into());
+        }
+        for key in ["spaceIcon.71", "spaceStyle"] {
+            let _: () = msg_send![&defaults, removeObjectForKey:&*NSString::from_str(key)];
+        }
+        println!(
+            "PASS: 1.000 activaciones idénticas sin reconstruir el indicador; cambio de selección, orden e icono detectados."
+        );
         // Only our disposable target is ordered. A stale tracked frame must
         // neither position the border nor keep it visible after orderOut.
         let fixture = window(rect(120., 160., 260., 180.), 128);

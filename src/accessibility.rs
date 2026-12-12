@@ -137,6 +137,9 @@ pub(crate) fn checked_array(value: Cf) -> Option<Array> {
     })
 }
 pub fn attr(element: Cf, key: &str) -> Option<Owned> {
+    read_attr(element, key, &mut false)
+}
+fn read_attr(element: Cf, key: &str, busy: &mut bool) -> Option<Owned> {
     if element.is_null() {
         return None;
     }
@@ -152,6 +155,7 @@ pub fn attr(element: Cf, key: &str) -> Option<Owned> {
     };
     let mut result = ptr::null();
     let code = unsafe { AXUIElementCopyAttributeValue(element, cf(name), &mut result) };
+    *busy |= code == CANNOT_COMPLETE;
     if code == 0 { Owned::new(result) } else { None }
 }
 fn common_attribute_key(key: &str) -> Option<&'static NSString> {
@@ -170,6 +174,7 @@ fn common_attribute_key(key: &str) -> Option<&'static NSString> {
         "AXSheets" => ns_string!("AXSheets"),
         "AXSize" => ns_string!("AXSize"),
         "AXSubrole" => ns_string!("AXSubrole"),
+        "AXTitle" => ns_string!("AXTitle"),
         "AXWindow" => ns_string!("AXWindow"),
         "AXWindows" => ns_string!("AXWindows"),
         _ => return None,
@@ -201,18 +206,83 @@ pub fn request_permission() {
         AXIsProcessTrustedWithOptions(Retained::as_ptr(&options).cast());
     }
 }
+const CANNOT_COMPLETE: i32 = -25204;
+
+/// Per-element AX timeouts for discovery only. A timeout is uncertainty,
+/// never evidence of a closed window or permission to write its old frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadBudget {
+    Live,
+    Quick,
+    Retry,
+    Normal,
+}
+impl ReadBudget {
+    pub(crate) fn for_attempt(attempt: usize) -> Self {
+        match attempt {
+            0 => Self::Quick,
+            1 => Self::Retry,
+            _ => Self::Normal,
+        }
+    }
+
+    fn seconds(self) -> f32 {
+        match self {
+            Self::Live => 0.004,
+            Self::Quick => 0.012,
+            Self::Retry => 0.032,
+            Self::Normal => 0.080,
+        }
+    }
+
+    fn set(self, element: Cf) -> bool {
+        !element.is_null()
+            && unsafe {
+                CFGetTypeID(element) == AXUIElementGetTypeID()
+                    && AXUIElementSetMessagingTimeout(element, self.seconds()) == 0
+            }
+    }
+
+    // Managed references are shared with placement. Restore their normal
+    // timeout before returning, including early exits and unwinding.
+    fn scoped<T>(
+        self,
+        element: Cf,
+        read: impl FnOnce(&mut bool) -> Option<T>,
+    ) -> Result<Option<T>, ()> {
+        struct Restore(Cf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                ReadBudget::Normal.set(self.0);
+            }
+        }
+        if !self.set(element) {
+            return Ok(None);
+        }
+        let _restore = (self != Self::Normal).then(|| Restore(element));
+        let mut busy = false;
+        let value = read(&mut busy);
+        if busy { Err(()) } else { Ok(value) }
+    }
+}
+
 pub fn application(pid: i32) -> Option<Owned> {
+    application_with_budget(pid, ReadBudget::Normal)
+}
+fn application_with_budget(pid: i32, budget: ReadBudget) -> Option<Owned> {
     let app = Owned::new(unsafe { AXUIElementCreateApplication(pid) })?;
-    (unsafe { AXUIElementSetMessagingTimeout(app.0, 0.08) } == 0).then_some(app)
+    budget.set(app.0).then_some(app)
 }
 fn bounded_window(window: Cf) -> bool {
-    !window.is_null()
-        && unsafe {
-            CFGetTypeID(window) == AXUIElementGetTypeID()
-                && AXUIElementSetMessagingTimeout(window, 0.08) == 0
-        }
+    ReadBudget::Normal.set(window)
 }
 pub fn window_id(window: Cf) -> Option<u32> {
+    read_window_id(window, &mut false)
+}
+pub(crate) fn live_window_id(window: Cf) -> Result<Option<u32>, ()> {
+    ReadBudget::Live.scoped(window, |busy| read_window_id(window, busy))
+}
+fn read_window_id(window: Cf, busy: &mut bool) -> Option<u32> {
     type GetId = unsafe extern "C" fn(Cf, *mut u32) -> i32;
     static GET_ID: std::sync::OnceLock<Option<GetId>> = std::sync::OnceLock::new();
     let get_id = GET_ID
@@ -224,10 +294,33 @@ pub fn window_id(window: Cf) -> Option<u32> {
         })
         .as_ref()?;
     let mut id = 0;
-    (unsafe { get_id(window, &mut id) } == 0 && id != 0).then_some(id)
+    let status = unsafe { get_id(window, &mut id) };
+    *busy |= status == CANNOT_COMPLETE;
+    (status == 0 && id != 0).then_some(id)
 }
 pub fn focused_id(pid: i32) -> Option<u32> {
     window_id(attr(application(pid)?.0, "AXFocusedWindow")?.0)
+}
+/// An unavailable focus sample cannot invalidate a scene's saved selection.
+pub(crate) fn scan_focus(pid: i32) -> Result<Option<u32>, ()> {
+    let budget = ReadBudget::Retry;
+    let app = application_with_budget(pid, budget).ok_or(())?;
+    let mut busy = false;
+    let Some(window) = read_attr(app.0, "AXFocusedWindow", &mut busy) else {
+        return if busy { Err(()) } else { Ok(None) };
+    };
+    budget.scoped(window.0, |busy| read_window_id(window.0, busy))
+}
+
+pub(crate) fn scan_title(window: Cf, expected: Option<u32>) -> Result<Option<Owned>, ()> {
+    ReadBudget::Retry.scoped(window, |busy| {
+        if let Some(id) = expected
+            && read_window_id(window, busy)? != id
+        {
+            return None;
+        }
+        read_attr(window, "AXTitle", busy)
+    })
 }
 fn protected_focus_role(role: Cf) -> bool {
     !role.is_null()
@@ -387,6 +480,16 @@ fn close_may_have_run(status: i32) -> bool {
 /// Only the native invalid-element error confirms destruction. A timeout,
 /// missing attribute or unavailable permission is not evidence of a close.
 pub fn destroyed(window: Cf) -> bool {
+    destroyed_checked(window, &mut false)
+}
+
+pub(crate) fn scan_destroyed(window: Cf) -> Result<bool, ()> {
+    ReadBudget::Retry
+        .scoped(window, |busy| Some(destroyed_checked(window, busy)))
+        .map(|r| r == Some(true))
+}
+
+fn destroyed_checked(window: Cf, busy: &mut bool) -> bool {
     if window.is_null() || unsafe { CFGetTypeID(window) != AXUIElementGetTypeID() } {
         return false;
     }
@@ -394,6 +497,7 @@ pub fn destroyed(window: Cf) -> bool {
     let status =
         unsafe { AXUIElementCopyAttributeValue(window, cf(ns_string!("AXRole")), &mut value) };
     let _value = Owned::new(value);
+    *busy |= status == CANNOT_COMPLETE;
     status == -25202 // kAXErrorInvalidUIElement
 }
 pub fn window_for_id(pid: i32, id: u32) -> Option<Owned> {
@@ -409,18 +513,23 @@ pub fn window_for_id(pid: i32, id: u32) -> Option<Owned> {
 /// AXWindows includes Finder's desktop surface, which has no WindowServer ID.
 /// Skip only a positively identified desktop; any other missing ID leaves the
 /// snapshot incomplete rather than silently making a real window disappear.
-fn inventory_window_id(window: Cf) -> Result<Option<u32>, ()> {
-    if !bounded_window(window) {
-        return Err(());
-    }
-    if let Some(id) = window_id(window) {
-        return Ok(Some(id));
-    }
-    if attr(window, "AXSubrole").is_some_and(|role| equals_text(role.0, "AXDesktop")) {
-        Ok(None)
-    } else {
-        Err(())
-    }
+enum InventoryRow {
+    Desktop,
+    Window(u32),
+}
+
+fn inventory_window_id(window: Cf, budget: ReadBudget) -> Result<Option<InventoryRow>, ()> {
+    budget.scoped(window, |busy| {
+        if let Some(id) = read_window_id(window, busy) {
+            return Some(InventoryRow::Window(id));
+        }
+        if *busy {
+            return None;
+        }
+        read_attr(window, "AXSubrole", busy)
+            .filter(|role| equals_text(role.0, "AXDesktop"))
+            .map(|_| InventoryRow::Desktop)
+    })
 }
 
 /// Strict inventory for callers that also use a missing ID as evidence.
@@ -443,17 +552,36 @@ impl<T> WindowInventory<T> {
 /// Identified windows remain useful even when an unrelated AX row has no ID.
 /// Only a complete inventory can be used as proof that a window is absent.
 pub(crate) fn window_inventory(pid: i32) -> Option<WindowInventory> {
-    let windows = attr(application(pid)?.0, "AXWindows")?;
-    if unsafe { CFGetTypeID(windows.0) != CFArrayGetTypeID() } {
-        return None;
-    }
-    Some(collect_window_inventory(array(windows.0).map(|window| {
-        let Some(id) = inventory_window_id(window)? else {
-            return Ok(None);
-        };
-        let element = Owned::new(unsafe { CFRetain(window) }).ok_or(())?;
-        Ok(Some((id, element)))
-    })))
+    scan_inventory(pid, ReadBudget::Normal).ok().flatten()
+}
+
+pub(crate) fn scan_inventory(pid: i32, budget: ReadBudget) -> Result<Option<WindowInventory>, ()> {
+    let Some(app) = application_with_budget(pid, budget) else {
+        return Ok(None);
+    };
+    let mut busy = false;
+    let Some(windows) = read_attr(app.0, "AXWindows", &mut busy) else {
+        return if busy { Err(()) } else { Ok(None) };
+    };
+    let Some(rows) = checked_array(windows.0) else {
+        return Ok(None);
+    };
+    let inventory = collect_window_inventory(rows.map_while(|window| {
+        match inventory_window_id(window, budget) {
+            Ok(Some(InventoryRow::Window(id))) => {
+                Some(Ok(Some((id, Owned(unsafe { CFRetain(window) })))))
+            }
+            Ok(Some(InventoryRow::Desktop)) => Some(Ok(None)),
+            Ok(None) => Some(Err(())),
+            Err(()) => {
+                // A failed call stops this PID immediately. A partial set of
+                // known IDs must never be treated as proof of absence.
+                busy = true;
+                None
+            }
+        }
+    }));
+    if busy { Err(()) } else { Ok(Some(inventory)) }
 }
 
 fn collect_window_inventory<T>(
@@ -476,15 +604,32 @@ fn collect_window_inventory<T>(
 }
 /// The AXTabGroup element identifies the native tabbed window across selected
 /// NSWindow IDs. Retain that identity; tab buttons and titles are not stable.
-pub fn native_tab_group(window: Cf) -> Option<Owned> {
-    let children = attr(window, "AXChildren")?;
-    array(children.0).find_map(|child| {
-        attr(child, "AXRole")
-            .is_some_and(|role| equals_text(role.0, "AXTabGroup"))
-            .then(|| Owned::new(unsafe { CFRetain(child) }))
-            .flatten()
-    })
+pub(crate) fn native_tab_group(window: Cf, budget: ReadBudget) -> Result<Option<Owned>, ()> {
+    let Some(children) = budget.scoped(window, |busy| read_attr(window, "AXChildren", busy))?
+    else {
+        return Ok(None);
+    };
+    for child in array(children.0) {
+        // AX children do not inherit their parent's timeout. Stop at the
+        // first transport error instead of waiting again for every control.
+        if budget
+            .scoped(child, |busy| read_attr(child, "AXRole", busy))?
+            .is_some_and(|role| unsafe { CFEqual(role.0, cf(ns_string!("AXTabGroup"))) })
+        {
+            return Ok(Owned::new(unsafe { CFRetain(child) }));
+        }
+    }
+    Ok(None)
 }
+pub(crate) fn scan_minimized(window: Cf, budget: ReadBudget) -> Option<bool> {
+    budget
+        .scoped(window, |busy| {
+            geometry_flag(window, ns_string!("AXMinimized"), busy)
+        })
+        .ok()
+        .flatten()
+}
+
 pub fn flag(element: Cf, name: &str) -> bool {
     attr(element, name)
         .and_then(|v| boolean(v.0))
@@ -527,26 +672,76 @@ pub fn boolean(value: Cf) -> Option<bool> {
     (!value.is_null() && unsafe { CFGetTypeID(value) == CFBooleanGetTypeID() })
         .then(|| unsafe { CFBooleanGetValue(value) })
 }
+type Geometry = (NSPoint, NSSize);
+type Keys = objc2::rc::Retained<objc2::runtime::AnyObject>;
+fn geometry_keys(discover: bool) -> Keys {
+    let keys = [
+        cf(ns_string!("AXMinimized")),
+        cf(ns_string!("AXFullScreen")),
+        cf(ns_string!("AXPosition")),
+        cf(ns_string!("AXSize")),
+        cf(ns_string!("AXSubrole")),
+        cf(ns_string!("AXModal")),
+    ];
+    let count: usize = if discover { 6 } else { 4 };
+    let objects = keys.as_ptr().cast::<*const objc2::runtime::AnyObject>();
+    unsafe { objc2::msg_send![objc2::class!(NSArray), arrayWithObjects:objects, count:count] }
+}
+
 thread_local! {
-    static GEOMETRY_KEYS: objc2::rc::Retained<objc2::runtime::AnyObject> = {
-        let keys = [
-            cf(ns_string!("AXMinimized")),
-            cf(ns_string!("AXFullScreen")),
-            cf(ns_string!("AXPosition")),
-            cf(ns_string!("AXSize")),
-        ];
-        let objects = keys.as_ptr().cast::<*const objc2::runtime::AnyObject>();
-        unsafe { objc2::msg_send![objc2::class!(NSArray), arrayWithObjects:objects, count:keys.len()] }
-    };
+    static GEOMETRY_KEYS: Keys = geometry_keys(false);
+    static DISCOVERY_KEYS: Keys = geometry_keys(true);
 }
 
 /// Read a fresh snapshot; only the attribute names survive between calls.
-pub fn geometry(window: Cf) -> Option<(NSPoint, NSSize)> {
+pub fn geometry(window: Cf) -> Option<Geometry> {
+    read_geometry(window, false, &mut false)
+}
+
+pub(crate) fn scan_geometry(window: Cf, budget: ReadBudget) -> Result<Option<Geometry>, ()> {
+    budget.scoped(window, |busy| read_geometry(window, false, busy))
+}
+
+pub(crate) fn scan_identified_geometry(
+    window: Cf,
+    id: u32,
+    budget: ReadBudget,
+) -> Result<Option<Geometry>, ()> {
+    budget.scoped(window, |busy| {
+        if read_window_id(window, busy)? != id {
+            return None;
+        }
+        read_geometry(window, false, busy)
+    })
+}
+
+/// Query standard/non-modal status in the same round trip as geometry.
+/// Settable checks remain independent and mandatory for each fresh wrapper.
+pub(crate) fn scan_tileable(window: Cf, budget: ReadBudget) -> Result<Option<Geometry>, ()> {
+    budget.scoped(window, |busy| {
+        let frame = read_geometry(window, true, busy)?;
+        if system_utility_window_checked(window, busy)
+            || *busy
+            || !read_settable(window, ns_string!("AXPosition"), busy)
+            || !read_settable(window, ns_string!("AXSize"), busy)
+        {
+            return None;
+        }
+        Some(frame)
+    })
+}
+
+fn read_geometry(window: Cf, discover: bool, busy: &mut bool) -> Option<Geometry> {
     if window.is_null() {
         return None;
     }
     let mut values = ptr::null();
-    let status = GEOMETRY_KEYS.with(|keys| unsafe {
+    let keys = if discover {
+        &DISCOVERY_KEYS
+    } else {
+        &GEOMETRY_KEYS
+    };
+    let status = keys.with(|keys| unsafe {
         AXUIElementCopyMultipleAttributeValues(
             window,
             objc2::rc::Retained::as_ptr(keys).cast(),
@@ -555,48 +750,73 @@ pub fn geometry(window: Cf) -> Option<(NSPoint, NSSize)> {
         )
     });
     if !allows_individual_reads(status) {
+        *busy |= status == CANNOT_COMPLETE;
         return None;
     }
     if status == 0
         && let Some(values) = Owned::new(values)
     {
         let mut entries = array(values.0);
-        if entries.len() == 4 {
-            let [m, f, p, s] = [
-                entries.next()?,
-                entries.next()?,
-                entries.next()?,
-                entries.next()?,
-            ];
-            if [m, f, p, s].into_iter().any(|value| {
+        if entries.len() == if discover { 6 } else { 4 } {
+            let mut failed = false;
+            let mut fields = [ptr::null(); 6];
+            for (slot, value) in fields.iter_mut().zip(&mut entries) {
+                *slot = value;
                 let mut error = 0_i32;
-                !value.is_null()
+                if !value.is_null()
                     && unsafe {
                         CFGetTypeID(value) == AXValueGetTypeID()
                             && AXValueGetValue(value, 5, ptr::addr_of_mut!(error).cast())
                     }
-                    && !allows_individual_reads(error)
-            }) {
+                {
+                    *busy |= error == CANNOT_COMPLETE;
+                    failed |= !allows_individual_reads(error);
+                }
+            }
+            if failed {
                 return None;
             }
-            let minimized = boolean(m);
-            let fullscreen = boolean(f);
+            let [m, f, p, s, role, modal] = fields;
+            let (minimized, fullscreen) = (boolean(m), boolean(f));
             if minimized == Some(true) || fullscreen == Some(true) {
                 return None;
             }
-            // Some providers expose these optional flags only individually.
-            if (minimized.is_none() && geometry_flag(window, ns_string!("AXMinimized"))?)
-                || (fullscreen.is_none() && geometry_flag(window, ns_string!("AXFullScreen"))?)
+            if discover && !standard_window(window, Some(role), Some(modal), busy) {
+                return None;
+            }
+            if (minimized.is_none() && geometry_flag(window, ns_string!("AXMinimized"), busy)?)
+                || (fullscreen.is_none()
+                    && geometry_flag(window, ns_string!("AXFullScreen"), busy)?)
             {
                 return None;
             }
             if let Some(frame) = decode_geometry(p, s) {
                 return Some(frame);
             }
+            // Only the position or size needs to be recovered.
+            return position_size_checked(window, busy);
         }
     }
-    // Preserve individual reads for providers that cannot return a full batch.
-    geometry_individual(window)
+    if discover && !standard_window(window, None, None, busy) {
+        return None;
+    }
+    geometry_individual_checked(window, busy)
+}
+
+fn standard_window(window: Cf, role: Option<Cf>, modal: Option<Cf>, busy: &mut bool) -> bool {
+    let standard = |role| unsafe { CFEqual(role, cf(ns_string!("AXStandardWindow"))) };
+    let is_standard = match role.filter(|r| {
+        !r.is_null()
+            && unsafe { CFGetTypeID(*r) == CFGetTypeID(cf(ns_string!("AXStandardWindow"))) }
+    }) {
+        Some(value) => standard(value),
+        None => read_attr(window, "AXSubrole", busy).is_some_and(|v| standard(v.0)),
+    };
+    is_standard
+        && modal.and_then(boolean).map_or_else(
+            || geometry_flag(window, ns_string!("AXModal"), busy) == Some(false),
+            |is_modal| !is_modal,
+        )
 }
 
 // Only unsupported/incomplete batches warrant extra IPC. Invalid, busy and
@@ -604,9 +824,10 @@ pub fn geometry(window: Cf) -> Option<(NSPoint, NSSize)> {
 fn allows_individual_reads(status: i32) -> bool {
     matches!(status, 0 | -25205 | -25208 | -25212)
 }
-fn geometry_flag(window: Cf, name: &NSString) -> Option<bool> {
+fn geometry_flag(window: Cf, name: &NSString, busy: &mut bool) -> Option<bool> {
     let mut out = ptr::null();
     let status = unsafe { AXUIElementCopyAttributeValue(window, cf(name), &mut out) };
+    *busy |= status == CANNOT_COMPLETE;
     match status {
         0 => boolean(Owned::new(out)?.0),
         -25205 | -25208 | -25212 => Some(false),
@@ -614,21 +835,29 @@ fn geometry_flag(window: Cf, name: &NSString) -> Option<bool> {
     }
 }
 
-fn geometry_individual(window: Cf) -> Option<(NSPoint, NSSize)> {
-    if geometry_flag(window, ns_string!("AXMinimized"))?
-        || geometry_flag(window, ns_string!("AXFullScreen"))?
+#[cfg(test)]
+fn geometry_individual(window: Cf) -> Option<Geometry> {
+    geometry_individual_checked(window, &mut false)
+}
+fn geometry_individual_checked(window: Cf, busy: &mut bool) -> Option<Geometry> {
+    if geometry_flag(window, ns_string!("AXMinimized"), busy)?
+        || geometry_flag(window, ns_string!("AXFullScreen"), busy)?
     {
         return None;
     }
-    reported_position_size(window)
+    position_size_checked(window, busy)
+}
+
+fn position_size_checked(window: Cf, busy: &mut bool) -> Option<Geometry> {
+    let p = read_attr(window, "AXPosition", busy)?;
+    let s = read_attr(window, "AXSize", busy)?;
+    decode_geometry(p.0, s.0)
 }
 
 /// Read-only observation, not placement authority. AppKit can expose the
 /// restore rectangle of a minimized window even when Quartz drops its row.
 pub(crate) fn reported_position_size(window: Cf) -> Option<(NSPoint, NSSize)> {
-    let p = attr(window, "AXPosition")?;
-    let s = attr(window, "AXSize")?;
-    decode_geometry(p.0, s.0)
+    position_size_checked(window, &mut false)
 }
 
 fn decode_geometry(p: Cf, s: Cf) -> Option<(NSPoint, NSSize)> {
@@ -876,24 +1105,37 @@ extern "C" fn desktop_changed(_: Cf, _: Cf, notification: Cf, _: *mut c_void) {
 
 /// Only standard, movable/resizable windows participate. Dialogs stay floating.
 pub fn tileable(window: Cf) -> bool {
-    movable_standard(window) && resizable(window)
+    tileable_geometry(window).is_some()
+}
+pub(crate) fn tileable_geometry(window: Cf) -> Option<(NSPoint, NSSize)> {
+    movable_geometry(window).filter(|_| resizable(window))
 }
 pub fn resizable(window: Cf) -> bool {
     settable(window, ns_string!("AXSize"))
 }
 fn settable(window: Cf, name: &NSString) -> bool {
+    read_settable(window, name, &mut false)
+}
+fn read_settable(window: Cf, name: &NSString, busy: &mut bool) -> bool {
     unsafe extern "C" {
         fn AXUIElementIsAttributeSettable(element: Cf, name: Cf, result: *mut bool) -> i32;
     }
     let mut result = false;
-    unsafe { AXUIElementIsAttributeSettable(window, cf(name), &mut result) == 0 && result }
+    let status = unsafe { AXUIElementIsAttributeSettable(window, cf(name), &mut result) };
+    *busy |= status == CANNOT_COMPLETE;
+    status == 0 && result
 }
 pub fn movable_standard(window: Cf) -> bool {
-    attr(window, "AXSubrole").is_some_and(|v| equals_text(v.0, "AXStandardWindow"))
-        && !flag(window, "AXModal")
-        && !system_utility_window(window)
-        && geometry(window).is_some()
-        && settable(window, ns_string!("AXPosition"))
+    movable_geometry(window).is_some()
+}
+fn movable_geometry(window: Cf) -> Option<(NSPoint, NSSize)> {
+    if !attr(window, "AXSubrole").is_some_and(|v| equals_text(v.0, "AXStandardWindow"))
+        || flag(window, "AXModal")
+        || system_utility_window(window)
+    {
+        return None;
+    }
+    geometry(window).filter(|_| settable(window, ns_string!("AXPosition")))
 }
 fn finder_utility_identifier(identifier: Cf) -> bool {
     // Finder exposes its copy panel as a resizable AXStandardWindow.
@@ -924,12 +1166,17 @@ pub(crate) fn transient_system_bundle(bundle: &str) -> bool {
     .contains(&bundle)
 }
 fn system_utility_window(window: Cf) -> bool {
+    system_utility_window_checked(window, &mut false)
+}
+fn system_utility_window_checked(window: Cf, busy: &mut bool) -> bool {
     let mut pid = 0;
     if unsafe { AXUIElementGetPid(window, &mut pid) } != 0 {
         return true;
     }
     let bundle = crate::tile_rules::application_id(pid);
-    excluded_system_window(bundle.as_deref(), || attr(window, "AXIdentifier"))
+    excluded_system_window(bundle.as_deref(), || {
+        read_attr(window, "AXIdentifier", busy)
+    })
 }
 /// Temporarily suppress AppKit's own AX geometry animation, restoring the exact
 /// app attribute when this transaction ends (Rectangle PR #285).
@@ -1065,20 +1312,23 @@ pub(crate) fn set_frame_while(
 
 /// Intermediate animation frames only write attributes that changed. The final
 /// frame uses set_frame's full transaction and is verified separately.
-pub fn set_frame_step(
-    window: Cf,
-    previous: objc2_foundation::NSRect,
-    next: objc2_foundation::NSRect,
-) -> bool {
-    frame_step(window, previous, next, true, || true, 0.08)
-}
 pub(crate) fn set_frame_step_while(
     window: Cf,
     previous: objc2_foundation::NSRect,
     next: objc2_foundation::NSRect,
     proceed: impl Fn() -> bool,
 ) -> bool {
-    frame_step(window, previous, next, false, proceed, 0.08)
+    frame_step(window, previous, next, proceed, 0.08)
+}
+
+/// Provisional neighbours have a shorter budget than the grabbed edge.
+pub(crate) fn set_live_frame_step(
+    window: Cf,
+    previous: objc2_foundation::NSRect,
+    next: objc2_foundation::NSRect,
+    proceed: impl Fn() -> bool,
+) -> bool {
+    transient_frame_step(window, previous, next, proceed, ReadBudget::Live.seconds())
 }
 
 /// Held resize must not wait on a busy application for the ordinary AX budget.
@@ -1088,17 +1338,24 @@ pub(crate) fn set_grabbed_frame_step(
     next: objc2_foundation::NSRect,
     proceed: impl Fn() -> bool,
 ) -> bool {
-    let accepted = frame_step(window, previous, next, false, proceed, 0.016);
-    if !window.is_null() && unsafe { CFGetTypeID(window) == AXUIElementGetTypeID() } {
-        let _ = unsafe { AXUIElementSetMessagingTimeout(window, 0.08) };
-    }
+    transient_frame_step(window, previous, next, proceed, 0.016)
+}
+
+fn transient_frame_step(
+    window: Cf,
+    previous: objc2_foundation::NSRect,
+    next: objc2_foundation::NSRect,
+    proceed: impl Fn() -> bool,
+    timeout: f32,
+) -> bool {
+    let accepted = frame_step(window, previous, next, proceed, timeout);
+    ReadBudget::Normal.set(window);
     accepted
 }
 fn frame_step(
     window: Cf,
     previous: objc2_foundation::NSRect,
     next: objc2_foundation::NSRect,
-    refresh: bool,
     proceed: impl Fn() -> bool,
     timeout: f32,
 ) -> bool {
@@ -1108,10 +1365,6 @@ fn frame_step(
         // The first sample and rounded easing endpoints often coincide. No
         // native write means no need to enumerate WindowServer for permission.
         return true;
-    }
-    // A live batch already refreshed the compositor in its input turn.
-    if refresh {
-        crate::desktop_mode::refresh();
     }
     if !proceed()
         || !geometry_allowed()
@@ -1186,6 +1439,30 @@ fn apply_frame(mut size: impl FnMut() -> bool, mut position: impl FnMut() -> boo
 #[cfg(test)]
 mod placement_tests {
     use super::*;
+    #[test]
+    fn scan_timeouts_are_local_and_invalid_elements_do_not_imply_a_hung_owner() {
+        assert_eq!(ReadBudget::for_attempt(0).seconds(), 0.012);
+        assert_eq!(ReadBudget::for_attempt(1).seconds(), 0.032);
+        assert_eq!(ReadBudget::for_attempt(2).seconds(), 0.080);
+        for invalid in [ptr::null(), cf(ns_string!("not an AX element"))] {
+            assert_eq!(scan_geometry(invalid, ReadBudget::Quick), Ok(None));
+            assert_eq!(scan_tileable(invalid, ReadBudget::Quick), Ok(None));
+        }
+    }
+
+    #[test]
+    fn discovery_rejects_dialogs_and_modal_windows_even_when_geometry_is_available() {
+        let standard = Some(cf(ns_string!("AXStandardWindow")));
+        let dialog = Some(cf(ns_string!("AXDialog")));
+        let yes = Some(unsafe { kCFBooleanTrue });
+        let no = Some(unsafe { kCFBooleanFalse });
+        let mut busy = false;
+        assert!(standard_window(ptr::null(), standard, no, &mut busy));
+        assert!(!standard_window(ptr::null(), standard, yes, &mut busy));
+        assert!(!standard_window(ptr::null(), dialog, no, &mut busy));
+        assert!(!busy);
+    }
+
     #[test]
     fn dead_ax_elements_do_not_trigger_individual_geometry_requests() {
         for error in [-25204, -25202, -25211] {

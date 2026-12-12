@@ -305,6 +305,7 @@ struct App {
     sleeping: bool,
     last_title: String,
     status_detail: String,
+    status_appearance: Option<space_style::Appearance>,
     screen_configuration: Vec<ScreenGeometry>,
     permission: Obj,
     permission_trusted: bool,
@@ -637,14 +638,11 @@ impl App {
         self.update_tile_timer();
         // The retained settings panel can be closed for days. Only a visible
         // panel needs to solve all eight layout choices on app activation.
-        if self
-            .settings
-            .as_ref()
-            .is_some_and(|w| unsafe { msg_send![w, isVisible] })
-        {
+        let visible = self.settings_visible();
+        if visible {
             self.refresh_tile_controls();
         }
-        self.refresh_spaces();
+        self.refresh_space_display(visible);
         self.refresh_permission();
         self.update_window();
         self.settle_focus();
@@ -724,6 +722,7 @@ impl App {
                 border_enabled: value(Retained::as_ptr(&defaults) as Obj, "border"),
                 border_paint: None,
                 status_detail: String::new(),
+                status_appearance: None,
                 screen_configuration: screen_configuration(),
                 border_clip: None,
                 border_retry_pending: false,
@@ -898,11 +897,23 @@ impl App {
             self.presentation_timer = Some(timer);
         }
     }
+    fn settings_visible(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|w| unsafe { msg_send![w, isVisible] })
+    }
     fn refresh_spaces(&mut self) {
+        self.refresh_space_display(self.settings_visible());
+    }
+    fn refresh_space_display(&mut self, settings: bool) {
+        self.apply_space_snapshot(spaces::snapshot(), settings);
+    }
+    fn apply_space_snapshot(&mut self, s: spaces::Snapshot, settings: bool) -> bool {
         unsafe {
-            let s = spaces::snapshot();
-            let b: Obj = msg_send![&self.status, button];
-            if !self.preview.is_null() {
+            let defaults = Retained::as_ptr(&self.defaults) as Obj;
+            let show_tooltips = value(defaults, "desktopPreview.disabled");
+            let appearance = space_style::Appearance::read(&s, defaults, show_tooltips);
+            if settings && !self.preview.is_null() {
                 let title = space_style::render(&s, Retained::as_ptr(&self.defaults) as Obj);
                 let current: Obj = msg_send![self.preview, attributedStringValue];
                 let equal: bool = msg_send![current, isEqualToAttributedString:&*title];
@@ -910,22 +921,31 @@ impl App {
                     let _: () = msg_send![self.preview, setAttributedStringValue:&*title];
                 }
             }
-            let show_tooltips = value(
-                Retained::as_ptr(&self.defaults) as Obj,
-                "desktopPreview.disabled",
-            );
+            if settings {
+                self.refresh_space_rows(false);
+            }
+            // App activation often leaves the menu identical. AppKit symbol
+            // attachments have object identity, so comparing attributed titles
+            // after rebuilding them still triggers avoidable redraws.
+            if self.status_ids == s.desktops
+                && self.last_title == s.title
+                && self.status_detail == s.detail
+                && self.status_appearance.as_ref() == Some(&appearance)
+            {
+                return false;
+            }
             self.refresh_status_buttons(&s, show_tooltips);
             self.last_title = s.title;
-            if self.status_detail != s.detail {
-                if show_tooltips {
-                    let _: () = msg_send![b, setToolTip:&*NSString::from_str(&s.detail)];
-                } else {
-                    let _: () = msg_send![b, setToolTip:ptr::null::<AnyObject>()];
-                }
-                let _: () = msg_send![b, setAccessibilityLabel:&*NSString::from_str(&crate::tr_format!("{} · clic derecho para el menú", "{} · right-click for the menu", s.detail))];
-                self.status_detail = s.detail;
+            self.status_appearance = Some(appearance);
+            let b: Obj = msg_send![&self.status, button];
+            if show_tooltips {
+                let _: () = msg_send![b, setToolTip:&*NSString::from_str(&s.detail)];
+            } else {
+                let _: () = msg_send![b, setToolTip:ptr::null::<AnyObject>()];
             }
-            self.refresh_space_rows(false);
+            let _: () = msg_send![b, setAccessibilityLabel:&*NSString::from_str(&crate::tr_format!("{} · clic derecho para el menú", "{} · right-click for the menu", s.detail))];
+            self.status_detail = s.detail;
+            true
         }
     }
     fn refresh_status_buttons(&mut self, snapshot: &spaces::Snapshot, show_tooltips: bool) {
@@ -1638,9 +1658,14 @@ impl App {
             || self.switching.is_some()
             || Instant::now() < self.hover_resume
             || self.border_space_pause.pending(Instant::now())
-            || focus::secure_input()
             || crate::desktop_mode::active()
         {
+            return;
+        }
+        if focus::secure_input() {
+            // Protected entry can last hours. Resume only on fresh pointer
+            // activity, with the usual dwell and secure-state checks.
+            self.park_hover();
             return;
         }
         unsafe {
@@ -1864,7 +1889,7 @@ impl App {
             }
             self.refresh_permission();
             self.refresh_login();
-            self.refresh_spaces();
+            self.refresh_space_display(true);
             self.start_settings_refresh();
             let panel = self.settings.as_ref().unwrap();
             let frame: NSRect = msg_send![panel, frame];
@@ -4611,6 +4636,11 @@ impl App {
                 "Último aviso de mosaico: {}\n",
                 self.last_tiling_feedback
             ));
+            let (owners, watches, pending) = self.tile_observers.counts();
+            report.push_str(&format!(
+                "AX owners={owners} watched_windows={watches} pending_owners={pending} fallback={} hover_timer={}\n",
+                self.tile_fallback_at.is_some(), self.hover_timer.is_some()
+            ));
             report.push_str(&self.tile_manager.diagnostic_report());
             let pasteboard: Obj = msg_send![class!(NSPasteboard), generalPasteboard];
             let _: isize = msg_send![pasteboard, clearContents];
@@ -5185,7 +5215,9 @@ pub fn window_server_event(
                 changed = a.tile_manager.native_change(None, None, true);
             } else {
                 for (pid, id, lifecycle) in tiles.changes() {
-                    if lifecycle && let Some(owner) = pid {
+                    if (lifecycle || id.is_none())
+                        && let Some(owner) = pid
+                    {
                         a.tile_observers.window_change(owner);
                         a.schedule_tile_observer();
                     }
@@ -5197,9 +5229,7 @@ pub fn window_server_event(
                     }
                     changed |= a.tile_manager.native_change(pid, id, lifecycle);
                 }
-                for (pid, id) in tiles.titles() {
-                    a.tile_manager.native_title(pid, id);
-                }
+                a.tile_manager.native_titles(tiles.titles());
             }
             if changed {
                 a.kick_tiling();
@@ -5268,7 +5298,7 @@ extern "C-unwind" fn transfer_tick(target: Obj, selector: Sel, _: Obj) {
 }
 extern "C-unwind" fn settings_refresh(_: Obj, _: Sel, _: Obj) {
     with_app(|a| unsafe {
-        if !a.settings.as_ref().is_some_and(|w| msg_send![w, isVisible]) {
+        if !a.settings_visible() || a.sleeping {
             if let Some(timer) = a.settings_timer.take() {
                 let _: () = msg_send![&timer, invalidate];
             }
@@ -5277,11 +5307,13 @@ extern "C-unwind" fn settings_refresh(_: Obj, _: Sel, _: Obj) {
         let page: Obj = msg_send![a.tabs, selectedTabViewItem];
         let index: isize = msg_send![a.tabs, indexOfTabViewItem:page];
         a.refresh_permission();
-        if index == 1 {
-            a.refresh_spaces();
-        }
-        if index == 3 {
-            a.refresh_shortcut_status();
+        match SETTINGS_SECTIONS
+            .get(index as usize)
+            .map(|section| section.0)
+        {
+            Some(SettingsPage::MenuBar) => a.refresh_spaces(),
+            Some(SettingsPage::Shortcuts) => a.refresh_shortcut_status(),
+            _ => {}
         }
     });
 }
@@ -5697,7 +5729,9 @@ fn workspace_owner(notification: Obj) -> Option<i32> {
     }
 }
 extern "C-unwind" fn desktop_lifecycle(target: Obj, selector: Sel, note: Obj) {
-    ws::queue_tiling_lifecycle(workspace_owner(note));
+    if !note.is_null() {
+        ws::queue_tiling_lifecycle(workspace_owner(note));
+    }
     with_app_deferred(target, selector, |app| {
         app.ensure_desktop_observer();
         if app.tile_active {
@@ -5709,7 +5743,9 @@ extern "C-unwind" fn desktop_lifecycle(target: Obj, selector: Sel, note: Obj) {
     });
 }
 extern "C-unwind" fn workspace_visibility(target: Obj, selector: Sel, note: Obj) {
-    ws::queue_tiling_lifecycle(workspace_owner(note));
+    if !note.is_null() {
+        ws::queue_tiling_lifecycle(workspace_owner(note));
+    }
     with_app_deferred(target, selector, |app| {
         app.refresh_workspace();
         app.wake_scene();
@@ -5727,7 +5763,7 @@ extern "C-unwind" fn presentation_tick(_: Obj, _: Sel, _: Obj) {
 }
 extern "C-unwind" fn resume_desktop(target: Obj, selector: Sel, _: Obj) {
     with_app_deferred(target, selector, |a| {
-        if crate::desktop_mode::active() {
+        if a.sleeping || crate::desktop_mode::active() {
             return;
         }
         if !a
@@ -5737,8 +5773,12 @@ extern "C-unwind" fn resume_desktop(target: Obj, selector: Sel, _: Obj) {
             schedule_app_callback(
                 Retained::as_ptr(&a.target) as Obj,
                 sel!(resumeDesktop:),
-                0.2,
+                0.5,
             );
+        } else {
+            // The first complete inventory may arrive here after a failed
+            // exit left next_wake parked in presentation mode.
+            a.update_tile_timer();
         }
     });
 }
@@ -6184,14 +6224,16 @@ extern "C-unwind" fn screens_changed(target: Obj, selector: Sel, _: Obj) {
     });
 }
 extern "C-unwind" fn workspace(target: Obj, selector: Sel, note: Obj) {
-    keyboard_focus_changed();
-    // Activation can expose a silently restored/created window. Reconcile the
-    // notified owner, not every display; a focus change alone is not a drop.
-    let pid = workspace_owner(note);
-    if let Some(pid) = pid {
-        ax::note_front_pid(pid);
+    // A nil sender is a deferred delivery. The original notification has
+    // already queued its owner, so do not turn it into a global invalidation.
+    if !note.is_null() {
+        keyboard_focus_changed();
+        let pid = workspace_owner(note);
+        if let Some(pid) = pid {
+            ax::note_front_pid(pid);
+        }
+        ws::queue_tiling_activation(pid);
     }
-    ws::queue_tiling_lifecycle(pid);
     with_app_deferred(target, selector, App::refresh_workspace);
 }
 extern "C-unwind" fn permission_changed(target: Obj, selector: Sel, _: Obj) {
@@ -6278,6 +6320,9 @@ extern "C-unwind" fn deliver_power(target: Obj, selector: Sel, _: Obj) {
         if change != PowerChange::Sleep {
             a.sleeping = false;
             a.refresh_desktop_privacy();
+            if a.settings_visible() {
+                a.start_settings_refresh();
+            }
             crate::desktop_mode::refresh();
             a.update_presentation_timer();
             if !a.refresh_permission() {
@@ -6286,6 +6331,9 @@ extern "C-unwind" fn deliver_power(target: Obj, selector: Sel, _: Obj) {
                 a.update_window();
             }
             a.refresh_spaces();
+            if a.tile_manager.needs_desktop_resume() && !crate::desktop_mode::active() {
+                schedule_app_callback(target, sel!(resumeDesktop:), 0.65);
+            }
             a.wake_scene();
             if !a.permission_trusted && a.wants_accessibility() {
                 a.watch_permission();

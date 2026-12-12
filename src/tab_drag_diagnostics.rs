@@ -23,7 +23,7 @@ fn finish_placements(manager: &mut Manager, expected: &[(u32, NSRect)]) -> Resul
         // Match the live tick: a snapshot taken before an animation write
         // cannot verify the placement created by that same write.
         manager.verify_placements(&active, &candidates, false, &mut spaces);
-        manager.animate(&active, &candidates, &mut spaces);
+        manager.animate(&active, &candidates, &mut spaces, None);
         if manager.transitions.is_empty()
             && manager.verifications.is_empty()
             && expected.iter().all(|(id, frame)| {

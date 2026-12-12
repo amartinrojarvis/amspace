@@ -1,6 +1,6 @@
 //! Pure layout state. Window identities are session-local; templates are preferences.
 use crate::native::rect;
-use objc2_foundation::{NSPoint, NSRect};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 pub const TAB_BAR_HEIGHT: f64 = 22.;
 pub const TAB_BAR_GAP: f64 = 4.;
@@ -320,6 +320,23 @@ fn split(r: NSRect, vertical: bool, ratio: f64, gap: f64) -> (NSRect, NSRect) {
         )
     }
 }
+/// Minimum spans along a split's own axis. Entries follow the tree in
+/// preorder. The relative offset splits the buffer into the two children.
+/// Only ratios change between measurement, fitting and grid alignment.
+#[derive(Clone, Copy, Default)]
+struct SplitLimits {
+    first: f64,
+    second: f64,
+    second_at: usize,
+}
+
+impl SplitLimits {
+    fn children(limits: &[Self]) -> (&[Self], &[Self]) {
+        let (left, right) = limits.split_at(limits[0].second_at);
+        (&left[1..], right)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Node {
     Empty,
@@ -363,11 +380,20 @@ impl Node {
             && matches!(first.as_ref(),Self::Leaf(id) if *id == primary))
         .then_some((*ratio, *inner_ratio))
     }
-    fn has(&self, id: u32) -> bool {
+    /// Record the path once, leaf first. A corner drag can move two edges.
+    fn path_to(&self, id: u32, path: &mut Vec<bool>) -> bool {
         match self {
             Self::Empty => false,
             Self::Leaf(w) => *w == id,
-            Self::Split { first, second, .. } => first.has(id) || second.has(id),
+            Self::Split { first, second, .. } => {
+                let left = first.path_to(id, path);
+                if left || second.path_to(id, path) {
+                    path.push(left);
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
     fn insert(&mut self, target: u32, id: u32, z: Zone) -> bool {
@@ -399,23 +425,57 @@ impl Node {
                 second,
                 ..
             } => {
-                if first.has(target) {
-                    first.insert_spiral(target, id, if *vertical { Zone::Top } else { Zone::Right })
-                } else {
-                    second.insert_spiral(
+                first.insert_spiral(target, id, if *vertical { Zone::Top } else { Zone::Right })
+                    || second.insert_spiral(
                         target,
                         id,
                         if *vertical { Zone::Bottom } else { Zone::Left },
                     )
-                }
             }
             _ => false,
         }
     }
-    fn fit_divisions(&mut self, area: NSRect, gap: f64) {
-        self.fit_divisions_with(area, gap, &|_, vertical| if vertical { 120. } else { 90. });
+    /// Measure both dimensions together. Each visible leaf is queried once,
+    /// even for a chain of splits where a recursive minimum per edge is quadratic.
+    fn measure(
+        &self,
+        gap: f64,
+        minimum: &impl Fn(u32) -> NSSize,
+        limits: &mut Vec<SplitLimits>,
+    ) -> NSSize {
+        match self {
+            Self::Empty => NSSize::ZERO,
+            Self::Leaf(id) => minimum(*id),
+            Self::Split {
+                vertical,
+                first,
+                second,
+                ..
+            } => {
+                let start = limits.len();
+                limits.push(SplitLimits::default());
+                let a = first.measure(gap, minimum, limits);
+                let second_at = limits.len() - start;
+                let b = second.measure(gap, minimum, limits);
+                if *vertical {
+                    limits[start] = SplitLimits {
+                        first: a.width,
+                        second: b.width,
+                        second_at,
+                    };
+                    NSSize::new(a.width + b.width + gap, a.height.max(b.height))
+                } else {
+                    limits[start] = SplitLimits {
+                        first: a.height,
+                        second: b.height,
+                        second_at,
+                    };
+                    NSSize::new(a.width.max(b.width), a.height + b.height + gap)
+                }
+            }
+        }
     }
-    fn fit_divisions_with(&mut self, area: NSRect, gap: f64, minimum: &impl Fn(u32, bool) -> f64) {
+    fn fit_divisions(&mut self, area: NSRect, gap: f64, limits: &[SplitLimits]) {
         if let Self::Split {
             vertical,
             ratio,
@@ -429,8 +489,8 @@ impl Node {
                 area.size.height
             };
             let available = span - gap;
-            let low = first.minimum_with(*vertical, gap, minimum);
-            let high = available - second.minimum_with(*vertical, gap, minimum);
+            let low = limits[0].first;
+            let high = available - limits[0].second;
             // Ancestor divisions can leave a sub-point rounding difference
             // at an exactly fitting minimum. Do not skip the clamp and retain
             // an arbitrary old ratio when high is microscopically below low.
@@ -438,8 +498,9 @@ impl Node {
                 *ratio = (*ratio * available).clamp(low, high.max(low)) / available;
             }
             let (a, b) = split(area, *vertical, *ratio, gap);
-            first.fit_divisions_with(a, gap, minimum);
-            second.fit_divisions_with(b, gap, minimum);
+            let (left, right) = SplitLimits::children(limits);
+            first.fit_divisions(a, gap, left);
+            second.fit_divisions(b, gap, right);
         }
     }
     fn remove(self, id: u32) -> Option<Self> {
@@ -499,20 +560,15 @@ impl Node {
             }
         }
     }
-    fn snap(&mut self, area: NSRect, screen: NSRect, columns: u32, rows: u32, gap: f64) {
-        self.snap_with(area, screen, columns, rows, gap, &|_, vertical| {
-            if vertical { 120. } else { 90. }
-        });
-    }
-    fn snap_with(
+    fn snap(
         &mut self,
         area: NSRect,
         screen: NSRect,
-        columns: u32,
-        rows: u32,
+        grid: (u32, u32),
         gap: f64,
-        minimum: &impl Fn(u32, bool) -> f64,
+        limits: &[SplitLimits],
     ) {
+        let (columns, rows) = grid;
         if let Self::Split {
             vertical,
             ratio,
@@ -535,8 +591,8 @@ impl Node {
                     screen.size.height / rows as f64,
                 )
             };
-            let min = first.minimum_with(*vertical, gap, minimum);
-            let max = span - gap - second.minimum_with(*vertical, gap, minimum);
+            let min = limits[0].first;
+            let max = span - gap - limits[0].second;
             // An ancestor may have snapped to a different span. Re-fit this
             // division in its new container before looking for a grid line;
             // if no line fits, retaining the old ratio can undersize a leaf.
@@ -558,8 +614,9 @@ impl Node {
                 }
             }
             let (a, b) = split(area, *vertical, *ratio, gap);
-            first.snap_with(a, screen, columns, rows, gap, minimum);
-            second.snap_with(b, screen, columns, rows, gap, minimum);
+            let (left, right) = SplitLimits::children(limits);
+            first.snap(a, screen, grid, gap, left);
+            second.snap(b, screen, grid, gap, right);
         }
     }
     fn encode(&self, order: &[u32], out: &mut Vec<String>) {
@@ -616,32 +673,16 @@ impl Node {
             second: Box::new(second),
         }
     }
-    fn minimum(&self, vertical: bool, gap: f64) -> f64 {
-        self.minimum_with(vertical, gap, &|_, axis| if axis { 120. } else { 90. })
-    }
-    fn minimum_with(&self, vertical: bool, gap: f64, minimum: &impl Fn(u32, bool) -> f64) -> f64 {
-        match self {
-            Self::Empty => 0.,
-            Self::Leaf(id) => minimum(*id, vertical),
-            Self::Split {
-                vertical: axis,
-                first,
-                second,
-                ..
-            } => {
-                let (a, b) = (
-                    first.minimum_with(vertical, gap, minimum),
-                    second.minimum_with(vertical, gap, minimum),
-                );
-                if *axis == vertical {
-                    a + b + gap
-                } else {
-                    a.max(b)
-                }
-            }
-        }
-    }
-    fn resize_edge(&mut self, id: u32, edge: Zone, old: f64, desired: f64, area: NSRect, gap: f64) {
+    fn resize_edge(
+        &mut self,
+        path: &[bool],
+        limits: &[SplitLimits],
+        edge: Zone,
+        movement: (f64, f64),
+        area: NSRect,
+        gap: f64,
+    ) {
+        let (old, desired) = movement;
         let Self::Split {
             vertical,
             ratio,
@@ -652,7 +693,9 @@ impl Node {
             return;
         };
         let (a, b) = split(area, *vertical, *ratio, gap);
-        let in_first = first.has(id);
+        let Some((&in_first, rest)) = path.split_last() else {
+            return;
+        };
         let axis = matches!(edge, Zone::Left | Zone::Right);
         let boundary = if *vertical {
             if in_first {
@@ -677,17 +720,20 @@ impl Node {
             } else {
                 area.origin.y
             };
-            let min = first.minimum(*vertical, gap);
-            let max = total - second.minimum(*vertical, gap);
+            let min = limits[0].first;
+            let max = total - limits[0].second;
             if total > 0. && min <= max {
                 *ratio = ((desired - origin - if in_first { 0. } else { gap }).clamp(min, max)
                     / total)
                     .clamp(0.01, 0.99);
             }
-        } else if in_first {
-            first.resize_edge(id, edge, old, desired, a, gap)
-        } else if second.has(id) {
-            second.resize_edge(id, edge, old, desired, b, gap)
+        } else {
+            let (left, right) = SplitLimits::children(limits);
+            if in_first {
+                first.resize_edge(rest, left, edge, movement, a, gap)
+            } else {
+                second.resize_edge(rest, right, edge, movement, b, gap)
+            }
         }
     }
     fn frames(&self, r: NSRect, gap: f64, out: &mut Vec<(u32, NSRect)>) {
@@ -1035,6 +1081,7 @@ impl Desktop {
         self.layout != Layout::Spiral
             && self.layout.primary_center_axis().is_none()
             && self.resized.is_some()
+            && ids != self.order
             && ids
                 .iter()
                 .any(|id| !self.order.contains(id) && self.tab_role(*id).is_none())
@@ -1175,7 +1222,11 @@ impl Desktop {
             return result.proposed_drop(id, intent, area, gap);
         }
         if self.order.contains(&id) {
-            let frames = self.frames(area, gap);
+            // One tree serves both the slot count check and the seeded
+            // distribution, so a drag sample never rebuilds it twice.
+            let mut tree = self.frame_tree(area, gap)?;
+            let mut frames: Vec<(u32, NSRect)> = Vec::with_capacity(self.order.len());
+            tree.frames(area, gap.clamp(0., 24.), &mut frames);
             if frames.len() != self.order.len() {
                 return None;
             }
@@ -1185,8 +1236,7 @@ impl Desktop {
                     if !self.order.contains(&target) || target == id {
                         return None;
                     }
-                    result.resized =
-                        Some((self.layout, self.order.clone(), self.frame_tree(area, gap)?));
+                    result.resized = Some((self.layout, self.order.clone(), tree));
                     result.join_group(id, target);
                     return (result.frames(area, gap).len() == result.order.len())
                         .then_some(result);
@@ -1223,7 +1273,6 @@ impl Desktop {
             // Keep them exact whenever they fit. If a receiving app needs more
             // space, the existing minimum-size solver can move shared divisions
             // instead of silently disabling an otherwise feasible destination.
-            let mut tree = self.frame_tree(area, gap)?;
             result.place(id, target, Zone::Center);
             tree.remap(&self.order, &result.order);
             result.resized = Some((result.layout, result.order.clone(), tree));
@@ -1260,16 +1309,28 @@ impl Desktop {
             result.proposed_drop(id, intent, area, gap)
         }
     }
-    fn equal_chain(nodes: &[Node], vertical: bool, span: f64, gap: f64) -> Node {
-        if nodes.len() == 1 {
-            return nodes[0].clone();
+    fn leaf_chain(ids: &[u32], vertical: bool, span: f64, gap: f64) -> Node {
+        Self::equal_chain(ids.iter().copied().map(Node::Leaf), vertical, span, gap)
+    }
+    /// Consume each row or band in place. Cloning a split duplicates every
+    /// descendant (including their boxes) just to attach it to the parent.
+    fn equal_chain(
+        mut nodes: impl ExactSizeIterator<Item = Node>,
+        vertical: bool,
+        span: f64,
+        gap: f64,
+    ) -> Node {
+        let count = nodes.len();
+        let first = nodes.next().expect("nonempty layout band");
+        if count == 1 {
+            return first;
         }
-        let size = (span - gap * (nodes.len() - 1) as f64) / nodes.len() as f64;
+        let size = (span - gap * (count - 1) as f64) / count as f64;
         Node::branch(
             vertical,
             Self::chain_ratio(size, span - gap),
-            nodes[0].clone(),
-            Self::equal_chain(&nodes[1..], vertical, span - size - gap, gap),
+            first,
+            Self::equal_chain(nodes, vertical, span - size - gap, gap),
         )
     }
     /// A chain's division ratio. A gap that consumes the whole span leaves no
@@ -1295,18 +1356,45 @@ impl Desktop {
         }
     }
     fn effective_tree(&self, area: NSRect, gap: f64) -> Option<Node> {
+        self.solve_tree(area, gap, false, &mut Vec::new())
+    }
+
+    /// The caller can keep the constraints during a resize, but they never
+    /// outlive this solve or follow a tree across displays, tabs or Spaces.
+    fn solve_tree(
+        &self,
+        area: NSRect,
+        gap: f64,
+        slots: bool,
+        limits: &mut Vec<SplitLimits>,
+    ) -> Option<Node> {
         let mut tree = self.base_tree(area, gap)?;
-        if !self.center_tree(&mut tree, area, gap, None, None) {
-            return None;
-        }
-        if !self.minimums.is_empty() || self.groups.iter().any(|group| group.members.len() > 1) {
-            let minimum = |id, vertical| self.window_minimum(id, vertical);
-            if tree.minimum_with(true, gap, &minimum) > area.size.width + 0.001
-                || tree.minimum_with(false, gap, &minimum) > area.size.height + 0.001
+        let constrained =
+            !self.minimums.is_empty() || self.groups.iter().any(|g| g.members.len() > 1);
+        let centered = self.layout.centered_axis().is_some() && self.order.len() > 1;
+        let grid = self.grid.map(|(x, y)| (x.clamp(2, 240), y.clamp(2, 60)));
+        if constrained || centered || (slots && grid.is_some()) {
+            limits.reserve(self.order.len());
+            let min = tree.measure(gap, &|id| self.minimum_size(id), limits);
+            if constrained
+                && (min.width > area.size.width + 0.001 || min.height > area.size.height + 0.001)
             {
                 return None;
             }
-            tree.fit_divisions_with(area, gap, &minimum);
+        }
+        if centered && !self.center_tree(&mut tree, area, gap, None, None, limits) {
+            return None;
+        }
+        if constrained {
+            tree.fit_divisions(area, gap, limits);
+        }
+        if slots {
+            if let Some(grid) = grid {
+                tree.snap(area, area, grid, gap, limits);
+            }
+            if centered && !self.center_tree(&mut tree, area, gap, None, grid, limits) {
+                return None;
+            }
         }
         Some(tree)
     }
@@ -1317,6 +1405,7 @@ impl Desktop {
         gap: f64,
         desired: Option<f64>,
         grid: Option<(u32, u32)>,
+        limits: &[SplitLimits],
     ) -> bool {
         let Some(axis) = self.layout.centered_axis() else {
             return true;
@@ -1336,8 +1425,8 @@ impl Desktop {
         let Node::Split {
             vertical: inner_axis,
             ratio: inner_ratio,
-            first: main,
             second: after,
+            ..
         } = second.as_mut()
         else {
             return false;
@@ -1350,11 +1439,10 @@ impl Desktop {
         } else {
             area.size.height
         };
-        let minimum = |id, vertical| self.window_minimum(id, vertical);
-        let side_min = first
-            .minimum_with(axis, gap, &minimum)
-            .max(after.minimum_with(axis, gap, &minimum));
-        let main_min = main.minimum_with(axis, gap, &minimum);
+        let (before_limits, inner) = SplitLimits::children(limits);
+        let (_, after_limits) = SplitLimits::children(inner);
+        let side_min = limits[0].first.max(inner[0].second);
+        let main_min = inner[0].first;
         let main_max = span - 2. * gap - 2. * side_min;
         if main_max + 0.001 < main_min {
             return false;
@@ -1380,87 +1468,79 @@ impl Desktop {
         // can otherwise leave a leaf below its minimum after a slot exchange.
         let (before_area, remaining) = split(area, axis, *ratio, gap);
         let (_, after_area) = split(remaining, axis, *inner_ratio, gap);
-        first.fit_divisions_with(before_area, gap, &minimum);
-        after.fit_divisions_with(after_area, gap, &minimum);
-        if let Some((cols, rows)) = grid {
-            first.snap_with(
-                before_area,
-                area,
-                cols.clamp(2, 240),
-                rows.clamp(2, 60),
-                gap,
-                &minimum,
-            );
-            after.snap_with(
-                after_area,
-                area,
-                cols.clamp(2, 240),
-                rows.clamp(2, 60),
-                gap,
-                &minimum,
-            );
+        first.fit_divisions(before_area, gap, before_limits);
+        after.fit_divisions(after_area, gap, after_limits);
+        if let Some(grid) = grid {
+            first.snap(before_area, area, grid, gap, before_limits);
+            after.snap(after_area, area, grid, gap, after_limits);
         }
         true
     }
+    fn minimum_size(&self, id: u32) -> NSSize {
+        let mut size = NSSize::new(120., 90.);
+        let members = self
+            .tab_strip(id)
+            .map_or(std::slice::from_ref(&id), |(members, _)| members);
+        for member in members {
+            if let Some(min) = self.minimums.get(member) {
+                size.width = size.width.max(min.width);
+                size.height = size.height.max(min.height);
+            }
+        }
+        if members.len() > 1 {
+            size.height += TAB_BAR_HEIGHT + TAB_BAR_GAP;
+        }
+        size
+    }
+    #[cfg(test)]
     fn window_minimum(&self, id: u32, vertical: bool) -> f64 {
-        let fallback: f64 = if vertical { 120. } else { 90. };
-        let minimum = |member| {
-            self.minimums.get(&member).map_or(fallback, |size| {
-                fallback.max(if vertical { size.width } else { size.height })
-            })
-        };
-        self.tab_strip(id).map_or_else(
-            || minimum(id),
-            |(members, _)| {
-                members
-                    .iter()
-                    .map(|id| minimum(*id))
-                    .fold(fallback, f64::max)
-                    + if !vertical && members.len() > 1 {
-                        TAB_BAR_HEIGHT + TAB_BAR_GAP
-                    } else {
-                        0.
-                    }
-            },
-        )
+        let size = self.minimum_size(id);
+        if vertical { size.width } else { size.height }
     }
     pub fn set_minimum_sizes(
         &mut self,
         minimums: &std::collections::HashMap<u32, objc2_foundation::NSSize>,
     ) {
-        let tracked = |id: &u32| {
-            self.order.contains(id) || self.groups.iter().any(|group| group.members.contains(id))
-        };
-        self.minimums
-            .retain(|id, _| tracked(id) && minimums.contains_key(id));
-        for (id, size) in minimums {
-            if tracked(id) {
+        // Walk this desktop, not all constraints in the session. Include
+        // hidden tabs, which can impose a larger minimum than the active one.
+        self.minimums.clear();
+        if minimums.is_empty() {
+            return;
+        }
+        for id in self
+            .order
+            .iter()
+            .chain(self.groups.iter().flat_map(|group| &group.members))
+        {
+            if let Some(size) = minimums.get(id) {
                 self.minimums.insert(*id, *size);
             }
         }
+    }
+    fn saved_tree(&self) -> Option<&Node> {
+        let (layout, order, tree) = self.resized.as_ref()?;
+        (*layout == self.layout
+            && *order == self.order
+            && self.layout.centered_axis().is_none_or(|axis| {
+                self.order.len() < 2 || tree.centered_ratios(axis, self.order[0]).is_some()
+            }))
+        .then_some(tree)
     }
     fn base_tree(&self, area: NSRect, gap: f64) -> Option<Node> {
         if self.order.is_empty() {
             return None;
         }
-        if let Some((layout, order, tree)) = &self.resized {
-            if *layout == self.layout
-                && *order == self.order
-                && self.layout.centered_axis().is_none_or(|axis| {
-                    self.order.len() < 2 || tree.centered_ratios(axis, self.order[0]).is_some()
-                })
-            {
-                return Some(tree.clone());
-            }
+        if let Some(tree) = self.saved_tree() {
+            return Some(tree.clone());
         }
-        let leaves: Vec<_> = self.order.iter().map(|id| Node::Leaf(*id)).collect();
+        let leaves = &self.order;
         Some(match self.layout {
             Layout::Centered | Layout::CenteredWide | Layout::VerticalMaster
                 if leaves.len() > 1 =>
             {
                 let horizontal = self.layout != Layout::VerticalMaster;
-                let before: Vec<_> = leaves.iter().skip(1).step_by(2).cloned().collect();
-                let after: Vec<_> = leaves.iter().skip(2).step_by(2).cloned().collect();
+                let before: Vec<_> = leaves.iter().skip(1).step_by(2).copied().collect();
+                let after: Vec<_> = leaves.iter().skip(2).step_by(2).copied().collect();
                 let span = if horizontal {
                     area.size.width
                 } else {
@@ -1472,12 +1552,12 @@ impl Desktop {
                     area.size.width
                 };
                 let side_span = (span / 6. - gap).max(1.);
-                let side = |nodes: &[Node], side_span: f64| {
+                let side = |nodes: &[u32], side_span: f64| {
                     if nodes.is_empty() {
                         return Node::Empty;
                     }
                     if !horizontal {
-                        return Self::equal_chain(nodes, true, cross_span, gap);
+                        return Self::leaf_chain(nodes, true, cross_span, gap);
                     }
                     let rows = nodes.len().min(if self.layout == Layout::CenteredWide {
                         3
@@ -1488,7 +1568,7 @@ impl Desktop {
                     let mut start = 0;
                     for row in 0..rows {
                         let count = nodes.len() / rows + usize::from(row < nodes.len() % rows);
-                        bands.push(Self::equal_chain(
+                        bands.push(Self::leaf_chain(
                             &nodes[start..start + count],
                             true,
                             side_span,
@@ -1496,7 +1576,7 @@ impl Desktop {
                         ));
                         start += count;
                     }
-                    Self::equal_chain(&bands, false, cross_span, gap)
+                    Self::equal_chain(bands.into_iter(), false, cross_span, gap)
                 };
                 {
                     let rest_span = span - side_span - gap;
@@ -1520,7 +1600,7 @@ impl Desktop {
                         Node::branch(
                             horizontal,
                             inner,
-                            leaves[0].clone(),
+                            Node::Leaf(leaves[0]),
                             side(&after, after_span),
                         ),
                     )
@@ -1532,8 +1612,8 @@ impl Desktop {
             Layout::Master if leaves.len() > 1 => Node::branch(
                 area.size.width >= area.size.height,
                 0.6,
-                leaves[0].clone(),
-                Self::equal_chain(
+                Node::Leaf(leaves[0]),
+                Self::leaf_chain(
                     &leaves[1..],
                     area.size.height > area.size.width,
                     if area.size.width >= area.size.height {
@@ -1555,7 +1635,7 @@ impl Desktop {
                 let mut start = 0;
                 for index in 0..count {
                     let length = leaves.len() / count + usize::from(index < leaves.len() % count);
-                    bands.push(Self::equal_chain(
+                    bands.push(Self::leaf_chain(
                         &leaves[start..start + length],
                         !vertical,
                         if vertical {
@@ -1568,7 +1648,7 @@ impl Desktop {
                     start += length;
                 }
                 Self::equal_chain(
-                    &bands,
+                    bands.into_iter(),
                     vertical,
                     if vertical {
                         area.size.width
@@ -1580,13 +1660,12 @@ impl Desktop {
             }
             Layout::Grid => {
                 let cols = (leaves.len() as f64).sqrt().ceil() as usize;
-                let rows: Vec<_> = leaves
+                let rows = leaves
                     .chunks(cols)
-                    .map(|row| Self::equal_chain(row, true, area.size.width, gap))
-                    .collect();
-                Self::equal_chain(&rows, false, area.size.height, gap)
+                    .map(|row| Self::leaf_chain(row, true, area.size.width, gap));
+                Self::equal_chain(rows, false, area.size.height, gap)
             }
-            _ => leaves[0].clone(),
+            _ => Node::Leaf(leaves[0]),
         })
     }
     /// Move shared boundaries, preserving the outer screen rectangle and gaps.
@@ -1607,25 +1686,22 @@ impl Desktop {
         {
             return;
         }
-        let Some(mut tree) = self.effective_tree(area, gap) else {
+        let mut limits = Vec::new();
+        let Some(mut tree) = self.solve_tree(area, gap, true, &mut limits) else {
             return;
         };
-        if !tree.has(id) {
+        let mut path = Vec::new();
+        if !tree.path_to(id, &mut path) || path.is_empty() {
             return;
         }
-        if let Some((cols, rows)) = self.grid {
-            tree.snap(area, area, cols.clamp(2, 240), rows.clamp(2, 60), gap);
-        }
-        if !self.center_tree(&mut tree, area, gap, None, self.grid) {
-            return;
+        if limits.is_empty() {
+            limits.reserve(self.order.len());
+            tree.measure(gap, &|_| NSSize::new(120., 90.), &mut limits);
         }
         let centered_span = self.layout.centered_axis().and_then(|axis| {
-            let mut slots = vec![];
-            tree.frames(area, gap, &mut slots);
-            let primary = slots
-                .iter()
-                .find(|(window, _)| Some(*window) == self.order.first().copied())?
-                .1;
+            let (outer, inner) = tree.centered_ratios(axis, *self.order.first()?)?;
+            let (_, rest) = split(area, axis, outer, gap);
+            let (primary, _) = split(rest, axis, inner, gap);
             let (start, end, old_start, old_end, new_start, new_end, main_start, main_end) = if axis
             {
                 (
@@ -1716,13 +1792,27 @@ impl Desktop {
                         Zone::Bottom => (Zone::Top, from.origin.y),
                         Zone::Center => continue,
                     };
-                    tree.resize_edge(id, opposite, boundary, boundary - (new - old), area, gap);
+                    tree.resize_edge(
+                        &path,
+                        &limits,
+                        opposite,
+                        (boundary, boundary - (new - old)),
+                        area,
+                        gap,
+                    );
                 } else {
-                    tree.resize_edge(id, edge, old, new, area, gap);
+                    tree.resize_edge(&path, &limits, edge, (old, new), area, gap);
                 }
             }
         }
-        if !self.center_tree(&mut tree, area, gap, centered_span, self.grid) {
+        if !self.center_tree(
+            &mut tree,
+            area,
+            gap,
+            centered_span,
+            self.grid.map(|(x, y)| (x.clamp(2, 240), y.clamp(2, 60))),
+            &limits,
+        ) {
             return;
         }
         self.resized = Some((self.layout, self.order.clone(), tree));
@@ -1842,36 +1932,67 @@ impl Desktop {
     }
     /// Preserve the chosen topology. Only clamp divisions that became too small;
     /// never silently replace a spiral with a grid.
-    pub fn fit(&mut self, area: NSRect, gap: f64) {
-        if !self
-            .frames(area, gap)
+    /// Return the slots we just checked. A second solve is necessary only
+    /// if a sub-80x60 tile actually required a new saved distribution.
+    pub fn fit(&mut self, area: NSRect, gap: f64) -> Vec<(u32, NSRect)> {
+        let slots = self.frames(area, gap);
+        if !slots
             .iter()
             .any(|(_, r)| r.size.width < 80. || r.size.height < 60.)
         {
-            return;
+            return slots;
         }
         let Some(mut tree) = self.effective_tree(area, gap) else {
-            return;
+            return slots;
         };
-        if tree.minimum(true, gap) > area.size.width || tree.minimum(false, gap) > area.size.height
-        {
-            return;
+        let mut limits = Vec::with_capacity(self.order.len());
+        let min = tree.measure(gap, &|_| NSSize::new(120., 90.), &mut limits);
+        if min.width > area.size.width || min.height > area.size.height {
+            return slots;
         }
-        tree.fit_divisions(area, gap);
+        tree.fit_divisions(area, gap, &limits);
         self.resized = Some((self.layout, self.order.clone(), tree));
+        self.frames(area, gap)
+    }
+    pub(crate) fn fit_window_frames(&mut self, area: NSRect, gap: f64) -> Vec<(u32, NSRect)> {
+        let mut frames = self.fit(area, gap);
+        self.inset_headers(&mut frames);
+        frames
     }
     pub fn reset_template(&mut self, layout: Layout, area: NSRect) {
+        self.reset_template_frames(layout, area);
+    }
+    pub(crate) fn reset_template_frames(
+        &mut self,
+        layout: Layout,
+        area: NSRect,
+    ) -> Vec<(u32, NSRect)> {
         // Reset geometry, not membership: grouped leaves must keep their owner,
         // and the configured admission limit is independent of the template.
         self.layout = layout;
         self.resized = None;
-        self.fit(area, 10.);
+        self.fit_window_frames(area, 10.)
     }
     pub fn frames(&self, r: NSRect, gap: f64) -> Vec<(u32, NSRect)> {
-        let mut out = vec![];
-        if let Some(tree) = self.frame_tree(r, gap) {
-            tree.frames(r, gap.clamp(0., 24.), &mut out);
-        }
+        // An edited shape without constraints needs only a projection onto
+        // today's visible area. Borrow its tree without cloning the branches.
+        let solved;
+        let tree = if self.grid.is_none()
+            && self.minimums.is_empty()
+            && self.groups.is_empty()
+            && self.layout.centered_axis().is_none()
+            && let Some(saved) = self.saved_tree()
+        {
+            saved
+        } else {
+            let Some(tree) = self.frame_tree(r, gap) else {
+                return Vec::new();
+            };
+            solved = tree;
+            &solved
+        };
+        let mut out = Vec::with_capacity(self.order.len());
+        tree.frames(r, gap.clamp(0., 24.), &mut out);
         out
     }
     fn header_height(&self, id: u32) -> f64 {
@@ -1900,32 +2021,18 @@ impl Desktop {
     }
     pub fn window_frames(&self, area: NSRect, gap: f64) -> Vec<(u32, NSRect)> {
         let mut frames = self.frames(area, gap);
-        for (id, frame) in &mut frames {
-            *frame = self.window_frame(*id, *frame);
-        }
+        self.inset_headers(&mut frames);
         frames
     }
-    fn frame_tree(&self, r: NSRect, gap: f64) -> Option<Node> {
-        let mut tree = self.effective_tree(r, gap)?;
-        if let Some((cols, rows)) = self.grid {
-            if self.minimums.is_empty() && !self.groups.iter().any(|group| group.members.len() > 1)
-            {
-                tree.snap(r, r, cols.clamp(2, 240), rows.clamp(2, 60), gap);
-            } else {
-                tree.snap_with(
-                    r,
-                    r,
-                    cols.clamp(2, 240),
-                    rows.clamp(2, 60),
-                    gap,
-                    &|id, vertical| self.window_minimum(id, vertical),
-                );
+    fn inset_headers(&self, frames: &mut [(u32, NSRect)]) {
+        if !self.groups.is_empty() {
+            for (id, frame) in frames {
+                *frame = self.window_frame(*id, *frame);
             }
         }
-        if !self.center_tree(&mut tree, r, gap, None, self.grid) {
-            return None;
-        }
-        Some(tree)
+    }
+    fn frame_tree(&self, r: NSRect, gap: f64) -> Option<Node> {
+        self.solve_tree(r, gap, true, &mut Vec::new())
     }
 }
 
@@ -1944,6 +2051,90 @@ pub fn interpolate(from: NSRect, to: NSRect, progress: f64) -> NSRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deep_layout_measures_once_per_leaf_and_reuses_bounds_for_snapping() {
+        let area = rect(-8192., -320., 8192., 7200.);
+        let mut d = Desktop::configured(Layout::Master, Some((96, 60)));
+        d.reconcile(&(1..=64).collect::<Vec<_>>(), area, 10.);
+        let mut tree = d.base_tree(area, 10.).unwrap();
+        let mut limits = Vec::new();
+        let calls = std::cell::Cell::new([0u8; 64]);
+        let size = tree.measure(
+            10.,
+            &|id| {
+                let mut visits = calls.get();
+                visits[id as usize - 1] += 1;
+                calls.set(visits);
+                NSSize::new(120. + f64::from(id), 96.)
+            },
+            &mut limits,
+        );
+        assert_eq!(calls.get(), [1; 64]);
+        assert_eq!(limits.len(), 63);
+        assert_eq!(size, NSSize::new(121. + 10. + 184., 63. * 96. + 62. * 10.));
+        tree.fit_divisions(area, 10., &limits);
+        tree.snap(area, area, (96, 60), 10., &limits);
+        let mut frames = vec![];
+        tree.frames(area, 10., &mut frames);
+        assert_eq!(frames.len(), 64);
+        assert!(
+            frames.iter().all(
+                |(id, r)| r.size.width >= 120. + f64::from(*id) && r.size.height + 0.001 >= 96.
+            )
+        );
+    }
+
+    #[test]
+    fn edited_layout_uses_current_screen_and_constraints_without_mutating_the_saved_tree() {
+        let wide = rect(-1840., 40., 1840., 1100.);
+        let tall = rect(0., -750., 1080., 1920.);
+        for layout in Layout::ALL {
+            let mut d = Desktop::configured(layout, None);
+            d.reconcile(&[1, 2, 3, 4], wide, 10.);
+            let (id, from) = d.frames(wide, 10.)[0];
+            let mut to = from;
+            to.size.width += 35.;
+            d.resize(id, from, to, wide, 10.);
+            let original = d.clone();
+            for area in [wide, tall, wide] {
+                let mut reference = Vec::new();
+                d.frame_tree(area, 10.)
+                    .unwrap()
+                    .frames(area, 10., &mut reference);
+                assert_eq!(d.frames(area, 10.), reference);
+            }
+            d.set_minimum_sizes(&std::collections::HashMap::from([
+                (id, NSSize::new(5000., 400.)),
+                (8888, NSSize::new(9000., 5000.)),
+            ]));
+            assert!(d.frames(tall, 10.).is_empty());
+            assert_eq!(d.minimums.len(), 1);
+            d.set_minimum_sizes(&std::collections::HashMap::new());
+            assert!(d == original);
+        }
+    }
+
+    #[test]
+    fn resize_starts_at_the_visible_constrained_edge_between_grid_lines() {
+        let area = rect(-1200., 40., 1200., 900.);
+        let mut desktop = Desktop::configured(Layout::Grid, Some((6, 6)));
+        desktop.reconcile(&[1, 2], area, 10.);
+        desktop.set_minimum_sizes(&std::collections::HashMap::from([
+            (1, objc2_foundation::NSSize::new(660., 100.)),
+            (2, objc2_foundation::NSSize::new(460., 100.)),
+        ]));
+        // The feasible interval is 660..730 and neither 595 nor 795 fits.
+        // Drag the actual shared edge, away from any magnetic stop.
+        let from = desktop.frames(area, 10.)[0].1;
+        assert_eq!(from.size.width, 660.);
+        let mut to = from;
+        to.size.width = 695.;
+        desktop.resize(1, from, to, area, 10.);
+        let moved = desktop.frames(area, 10.);
+        assert!((moved[0].1.size.width - 695.).abs() < 0.001, "{moved:?}");
+        assert!((moved[1].1.size.width - 495.).abs() < 0.001);
+    }
+
     #[test]
     fn saturated_layout_gaps_never_produce_nan_frames() {
         // Ninety-one secondary slots consume exactly the 900-point height in
@@ -2959,6 +3150,58 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn one_slot_tree_backs_both_the_count_check_and_the_seeded_distribution() {
+        let area = rect(0., 30., 1600., 900.);
+        for layout in [Layout::Grid, Layout::ThreeBands, Layout::Centered] {
+            let mut original = Desktop::configured(layout, Some((16, 8)));
+            original.reconcile(&[1, 2, 3, 4], area, 10.);
+            let before = original.frames(area, 10.);
+            // The slot-count check and the seeded distribution read one tree.
+            let mut seeded = vec![];
+            original
+                .frame_tree(area, 10.)
+                .unwrap()
+                .frames(area, 10., &mut seeded);
+            assert_eq!(seeded, before);
+            // A slot swap: the exchanged pair takes each other's rectangles
+            // from the one tree, and that tree is also the saved shape.
+            let swapped = original
+                .proposed_drop(1, DropIntent::Window(3, Zone::Center), area, 10.)
+                .expect("swap fits");
+            assert_eq!(swapped.order, vec![3, 2, 1, 4]);
+            let after = swapped.frames(area, 10.);
+            let slot_of = |frames: &[(u32, NSRect)], id: u32| {
+                frames.iter().find(|(w, _)| *w == id).unwrap().1
+            };
+            assert_eq!(slot_of(&after, 1), slot_of(&before, 3));
+            assert_eq!(slot_of(&after, 3), slot_of(&before, 1));
+            assert_eq!(slot_of(&after, 2), slot_of(&before, 2));
+            let shape = swapped.save_distribution(area).expect("shape");
+            let mut restored = swapped.clone();
+            assert!(restored.restore_distribution(&shape));
+            assert_eq!(restored.frames(area, 10.), swapped.frames(area, 10.));
+            // A join: the seeded tree is the slot geometry the strip inherits,
+            // so the surviving sibling never shifts after the second build.
+            let joined = original
+                .proposed_drop(4, DropIntent::Group(2), area, 10.)
+                .expect("join fits");
+            assert_eq!(joined.order, vec![1, 4, 3]);
+            assert_layout_invariants(&joined, area);
+            assert_eq!(
+                joined.tab_strip(4).map(|(m, a)| (m.to_vec(), a)),
+                Some((vec![2, 4], 1))
+            );
+            // Rebuilding the same destination is deterministic: the one tree
+            // is not refitted twice into different proportions.
+            assert_eq!(
+                original
+                    .proposed_drop(4, DropIntent::Group(2), area, 10.)
+                    .map(|d| d.frames(area, 10.)),
+                Some(joined.frames(area, 10.))
+            );
         }
     }
     #[test]

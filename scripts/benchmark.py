@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only process CPU, RSS and Darwin wakeup counters. Does not measure joules."""
+"""Read-only CPU, RSS, Darwin physical footprint and wakeups. Does not measure joules."""
 import argparse
 import ctypes
 import json
@@ -34,7 +34,8 @@ def wakeups(fn, pid):
     data = RUsageV0()
     if fn is None or fn(pid, 0, ctypes.byref(data)) != 0:
         return None
-    return data.started, data.package_idle, data.interrupt, data.user + data.system, data.resident
+    return (data.started, data.package_idle, data.interrupt, data.user + data.system,
+            data.resident, data.footprint)
 
 
 def sample(pid):
@@ -76,6 +77,7 @@ else:
     start_cpu, start_rss = sample(args.pid)
 start = time.monotonic()
 rss = [start_rss]
+footprint = [first[5] / (1024 ** 2)] if first is not None else []
 interval = 60 if args.workday else 1
 for offset in range(0, args.seconds, interval):
     deadline = start + min(args.seconds, offset + interval)
@@ -87,6 +89,7 @@ for offset in range(0, args.seconds, interval):
         if current is None or current[0] != first[0]:
             parser.exit(1, "Process exited, changed or became unreadable; discard sample.\n")
         end_cpu, memory = current[3] / 1e9, current[4] / (1024 ** 2)
+        footprint.append(current[5] / (1024 ** 2))
     rss.append(memory)
 elapsed = time.monotonic() - start
 end = {pid: wakeups(native, pid) for pid in group}
@@ -101,6 +104,12 @@ result = {"pid": args.pid, "seconds": round(elapsed, 2),
 if first is not None and last is not None:
     if first[0] != last[0] or last[1] < first[1] or last[2] < first[2]:
         parser.exit(1, "PID changed during measurement; discard sample.\n")
+    result.update(footprint_mib_first=round(footprint[0], 2),
+                  footprint_mib_last=round(footprint[-1], 2),
+                  footprint_mib_min=round(min(footprint), 2),
+                  footprint_mib_max=round(max(footprint), 2),
+                  footprint_mib_median=round(statistics.median(footprint), 2),
+                  footprint_mib_change=round(footprint[-1] - footprint[0], 2))
     result.update(package_idle_wakeups_per_s=round((last[1] - first[1]) / elapsed, 3),
                   interrupt_wakeups_per_s=round((last[2] - first[2]) / elapsed, 3))
 else:

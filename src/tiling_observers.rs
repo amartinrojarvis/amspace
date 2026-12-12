@@ -44,6 +44,15 @@ struct Watched {
     seen: bool,
     retry: bool,
 }
+fn confirmed_gone<'a>(
+    pid: i32,
+    id: u32,
+    live: impl FnOnce() -> bool,
+    inventory: impl FnOnce() -> Option<&'a std::collections::HashSet<(i32, u32)>>,
+) -> bool {
+    !live() && inventory().is_some_and(|ids| !ids.contains(&(pid, id)))
+}
+
 struct Process {
     handle: Owned,
     app: Owned,
@@ -99,7 +108,12 @@ impl Process {
             windows: HashMap::new(),
         })
     }
-    fn sync(&mut self, pid: i32) -> Sync {
+    fn sync(&mut self, pid: i32, budget: ReadBudget) -> Sync {
+        let Ok(Some(list)) =
+            budget.scoped(self.app.0, |busy| read_attr(self.app.0, "AXWindows", busy))
+        else {
+            return Sync::RETRY;
+        };
         if self.focus_pending {
             self.focus_pending = add(
                 self.handle.0,
@@ -108,9 +122,6 @@ impl Process {
                 context(pid, 0),
             ) == TRANSPORT;
         }
-        let Some(list) = attr(self.app.0, "AXWindows") else {
-            return Sync::RETRY;
-        };
         if unsafe { CFGetTypeID(list.0) != CFArrayGetTypeID() } {
             return Sync::INCOMPLETE;
         }
@@ -121,13 +132,14 @@ impl Process {
             item.seen = false;
         }
         for raw in array(list.0) {
-            let id = match inventory_window_id(raw) {
-                Ok(Some(id)) => id,
-                Ok(None) => continue,
-                Err(()) => {
+            let id = match inventory_window_id(raw, budget) {
+                Ok(Some(InventoryRow::Window(id))) => id,
+                Ok(Some(InventoryRow::Desktop)) => continue,
+                Ok(None) => {
                     authoritative = false;
                     continue;
                 }
+                Err(()) => return Sync::RETRY,
             };
             if self
                 .windows
@@ -176,14 +188,30 @@ impl Process {
                 break;
             }
         }
-        // A partial read is not evidence of destruction; retain unseen observers
-        // until an authoritative AXWindows list or process termination arrives.
-        if authoritative {
-            self.windows.retain(|_, w| {
-                if !w.seen {
-                    Self::remove(self.handle.0, w);
+        // A single permanently unidentified AX row must not keep every
+        // closed document alive. Only consult Quartz for a missing element
+        // with no live bounds. Use at most one all-Spaces list per owner.
+        if !transport {
+            let identities = std::cell::LazyCell::new(crate::window_server::all_window_ids);
+            self.windows.retain(|&id, w| {
+                if w.seen {
+                    return true;
                 }
-                w.seen
+                if !authoritative
+                    && !confirmed_gone(
+                        pid,
+                        id,
+                        || {
+                            crate::window_server::bounds(id).is_some()
+                                || crate::window_server::ordered_in(id) == Some(true)
+                        },
+                        || identities.as_ref(),
+                    )
+                {
+                    return true;
+                }
+                Self::remove(self.handle.0, w);
+                false
             });
         }
         Sync {
@@ -307,6 +335,20 @@ impl TilingObservers {
         self.complete = false;
         self.retry_at = None;
     }
+    pub(crate) fn counts(&self) -> (usize, usize, usize) {
+        let windows = self
+            .owners
+            .values()
+            .filter_map(|o| o.process.as_ref())
+            .map(|p| p.windows.len())
+            .sum();
+        let pending = self
+            .owners
+            .values()
+            .filter(|o| o.pending || o.recovery.at.is_some())
+            .count();
+        (self.owners.len(), windows, pending)
+    }
     pub(crate) fn covered(&self) -> bool {
         self.complete
     }
@@ -417,7 +459,11 @@ impl TilingObservers {
             owner.process = install(pid);
         }
         let before = owner.complete;
-        let result = owner.process.as_mut().map_or(Sync::RETRY, |p| p.sync(pid));
+        let budget = ReadBudget::for_attempt(owner.recovery.used);
+        let result = owner
+            .process
+            .as_mut()
+            .map_or(Sync::RETRY, |p| p.sync(pid, budget));
         owner.complete = result.covered;
         owner.recovery.finish(Instant::now(), result.retry);
         let reconcile = (installing && owner.process.is_some()) || (!before && owner.complete);
@@ -442,6 +488,21 @@ pub(crate) use probe::ObserverProbe;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_ax_lists_need_independent_evidence_to_retire_a_watch() {
+        let inventory = std::collections::HashSet::from([(101, 2), (102, 3)]);
+        assert!(!confirmed_gone(101, 1, || true, || unreachable!()));
+        assert!(!confirmed_gone(101, 1, || false, || None));
+        assert!(!confirmed_gone(101, 2, || false, || Some(&inventory)));
+        assert!(confirmed_gone(101, 3, || false, || Some(&inventory)));
+        let mut watched = std::collections::HashSet::from([2]);
+        for id in 4..10_004 {
+            watched.insert(id);
+            watched.retain(|&id| !confirmed_gone(101, id, || false, || Some(&inventory)));
+        }
+        assert_eq!(watched, std::collections::HashSet::from([2]));
+    }
 
     #[test]
     fn transient_observer_failure_retries_then_disarms_on_recovery() {

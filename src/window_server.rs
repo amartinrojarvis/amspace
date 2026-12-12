@@ -15,8 +15,8 @@ use std::{
 #[path = "window_events.rs"]
 mod tile_events;
 pub(crate) use tile_events::{
-    TileEvents, queue_tiling_ax, queue_tiling_lifecycle, queue_tiling_title, set_tiling_interest,
-    tiling_covered,
+    TileEvents, queue_tiling_activation, queue_tiling_ax, queue_tiling_lifecycle,
+    queue_tiling_title, set_tiling_interest, tiling_covered,
 };
 
 use crate::interaction_trace::{self as trace, Counter};

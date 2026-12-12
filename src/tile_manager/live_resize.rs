@@ -9,11 +9,18 @@ enum Stop {
     WriteBudget,
     WriteRefused,
 }
+#[derive(Default, Debug, PartialEq, Eq)]
+enum Preflight {
+    #[default]
+    Initial,
+    Deferred,
+    Retried,
+}
 #[derive(Default, Debug)]
 pub(super) struct Live {
     enabled: bool,
     stopped: Option<Stop>,
-    deferred_preflight: bool,
+    preflight: Preflight,
     last_batch: Option<Instant>,
     sent: HashMap<u32, NSRect>,
     touched: Option<Workspace>,
@@ -23,7 +30,7 @@ impl Live {
     pub(super) fn begin(&mut self, enabled: bool) {
         self.enabled = enabled;
         self.stopped = None;
-        self.deferred_preflight = false;
+        self.preflight = Preflight::Initial;
         self.last_batch = None;
         self.sent.clear();
         self.touched = None;
@@ -50,20 +57,36 @@ impl Live {
             return None;
         }
         self.last_batch = Some(now);
-        Some(now + (period / 2).min(Duration::from_millis(4)))
+        // A slow compositor lookup can consume the whole first sample.
+        // Give the one permitted retry at most half a refresh interval.
+        // Once any write starts, never expand the ordinary budget.
+        let retry = self.preflight == Preflight::Deferred;
+        if retry {
+            self.preflight = Preflight::Retried;
+        }
+        let cap = Duration::from_millis(if retry { 8 } else { 4 });
+        Some(now + (period / 2).min(cap))
     }
     fn ready_to_write(&mut self, now: Instant, until: Instant, boundary: bool) -> bool {
         if boundary {
             self.stopped = Some(Stop::Boundary);
         } else if now < until {
             return true;
-        } else if self.deferred_preflight || self.touched.is_some() {
+        } else {
+            self.preflight_timeout();
+        }
+        false
+    }
+    fn check(&mut self, until: Instant) -> bool {
+        self.ready_to_write(Instant::now(), until, crate::ui::input_boundary_pending())
+    }
+    fn preflight_timeout(&mut self) {
+        if self.preflight != Preflight::Initial || self.touched.is_some() {
             self.stopped = Some(Stop::PreflightBudget);
         } else {
             // No write issued: allow one more real input sample, not a timer.
-            self.deferred_preflight = true;
+            self.preflight = Preflight::Deferred;
         }
-        false
     }
     fn finish(&mut self) -> Option<Workspace> {
         let scope = self.touched.take();
@@ -121,10 +144,10 @@ impl Manager {
             let Some(w) = self.windows.get(&id).filter(|w| w.space == key) else {
                 continue;
             };
-            if !self
-                .live
-                .ready_to_write(Instant::now(), until, crate::ui::input_boundary_pending())
-            {
+            if self.events.deferred(w.pid) {
+                continue;
+            }
+            if !self.live.check(until) {
                 break;
             }
             let Some(from) = ws::owned_visible_frame(w.pid, id) else {
@@ -133,18 +156,35 @@ impl Manager {
             if ax::integral_frame(from) == target {
                 continue;
             }
-            if spaces::window_space(id) != Some(key.1) || ax::window_id(w.element.0) != Some(id) {
+            // A single Quartz lookup may already have exhausted this frame.
+            // Do not queue Space or AX calls after the deadline.
+            if !self.live.check(until) {
+                break;
+            }
+            if spaces::window_space(id) != Some(key.1) {
                 continue;
             }
-            if !self
-                .live
-                .ready_to_write(Instant::now(), until, crate::ui::input_boundary_pending())
-            {
+            if !self.live.check(until) {
+                break;
+            }
+            match ax::live_window_id(w.element.0) {
+                Ok(Some(actual)) if actual == id => {}
+                Ok(_) => continue,
+                Err(()) => {
+                    if crate::ui::input_boundary_pending() {
+                        self.live.stopped = Some(Stop::Boundary);
+                    } else {
+                        self.live.preflight_timeout();
+                    }
+                    break;
+                }
+            }
+            if !self.live.check(until) {
                 break;
             }
             self.live.touched = Some(key);
             let allowed = || Instant::now() < until && !crate::ui::input_boundary_pending();
-            let accepted = ax::set_frame_step_while(w.element.0, from, target, allowed);
+            let accepted = ax::set_live_frame_step(w.element.0, from, target, allowed);
             if !accepted || !allowed() {
                 self.live.stopped = Some(if crate::ui::input_boundary_pending() {
                     Stop::Boundary
@@ -162,6 +202,31 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_deferred_first_validation_can_borrow_half_a_slow_refresh() {
+        let now = Instant::now();
+        for (period, first, retry) in [(33, 4, 8), (16, 4, 8), (12, 4, 6), (8, 4, 4), (6, 3, 3)] {
+            let period = Duration::from_millis(period);
+            let mut live = Live::default();
+            live.begin(true);
+            live.clock(period);
+            let first_end = live.open(now).unwrap();
+            assert_eq!(first_end - now, Duration::from_millis(first));
+            assert!(!live.ready_to_write(first_end, first_end, false));
+            let second = now + period;
+            let second_end = live.open(second).unwrap();
+            assert_eq!(second_end - second, Duration::from_millis(retry));
+            assert!(live.ready_to_write(second, second_end, false));
+            let third = second + period;
+            assert_eq!(
+                live.open(third).unwrap() - third,
+                Duration::from_millis(first)
+            );
+            live.preflight_timeout();
+            assert!(!live.wanted());
+            assert!(live.finish().is_none());
+        }
+    }
     #[test]
     fn a_late_preflight_gets_one_real_sample_but_never_retries_a_write_or_boundary() {
         let mut live = Live::default();

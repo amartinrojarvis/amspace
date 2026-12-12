@@ -47,7 +47,11 @@ impl Preview {
             let image_size: NSSize = msg_send![&thumb, size];
             let width = image_size.width + 12.;
             let height = image_size.height + 12.;
-            let frame = popup_frame(anchor, screen.frame, width, height);
+            let Some(frame) = popup_frame(anchor, screen.frame, width, height) else {
+                self.hide();
+                return;
+            };
+            let NSSize { width, height } = frame.size;
             let panel = self.panel.get_or_insert_with(|| {
                 let panel: Allocated<AnyObject> = msg_send![class!(NSPanel), alloc];
                 let panel: Retained<AnyObject> = msg_send![panel, initWithContentRect:frame, styleMask:128usize, backing:2usize, defer:false];
@@ -71,10 +75,7 @@ impl Preview {
             let layer: Obj = msg_send![&root, layer];
             let _: () = msg_send![layer, setCornerRadius:10f64];
             let _: () = msg_send![layer, setMasksToBounds:true];
-            let image = alloc_view(
-                class!(NSImageView),
-                rect(6., 6., image_size.width, image_size.height),
-            );
+            let image = alloc_view(class!(NSImageView), rect(6., 6., width - 12., height - 12.));
             let _: () = msg_send![&image, setImage:&*thumb];
             let _: () = msg_send![&root, addSubview:&*image];
             let _: () = msg_send![&*panel, setContentView:&*root];
@@ -95,16 +96,32 @@ fn contains(r: NSRect, p: NSPoint) -> bool {
         && p.y >= r.origin.y
         && p.y <= r.origin.y + r.size.height
 }
-fn popup_frame(anchor: NSRect, screen: NSRect, width: f64, height: f64) -> NSRect {
-    rect(
-        (anchor.origin.x + anchor.size.width / 2. - width / 2.).clamp(
-            screen.origin.x + 8.,
-            screen.origin.x + screen.size.width - width - 8.,
+fn popup_frame(anchor: NSRect, screen: NSRect, width: f64, height: f64) -> Option<NSRect> {
+    // A mirrored/virtual display may be narrower than the normal preview.
+    // Fit its image proportionally, retaining the panel padding and margins.
+    let available = NSSize::new(screen.size.width - 28., screen.size.height - 28.);
+    if !(available.width > 0. && available.height > 0. && width > 12. && height > 12.) {
+        return None;
+    }
+    let scale = (available.width / (width - 12.))
+        .min(available.height / (height - 12.))
+        .min(1.);
+    let width = (width - 12.) * scale + 12.;
+    let height = (height - 12.) * scale + 12.;
+    let left = screen.origin.x + 8.;
+    let bottom = screen.origin.y + 8.;
+    Some(rect(
+        (anchor.origin.x + (anchor.size.width - width) / 2.).clamp(
+            left,
+            (screen.origin.x + screen.size.width - width - 8.).max(left),
         ),
-        (anchor.origin.y - height - 8.).max(screen.origin.y + 8.),
+        (anchor.origin.y - height - 8.).clamp(
+            bottom,
+            (screen.origin.y + screen.size.height - height - 8.).max(bottom),
+        ),
         width,
         height,
-    )
+    ))
 }
 fn union(screens: &[ScreenGeometry]) -> Option<NSRect> {
     let first = screens.first()?.frame;
@@ -290,6 +307,19 @@ pub fn render_diagnostics() {
 mod tests {
     use super::*;
     #[test]
+    fn preview_fits_a_narrow_virtual_screen() {
+        let p = popup_frame(
+            rect(-24., 376., 24., 24.),
+            rect(-240., 0., 240., 400.),
+            292.,
+            180.,
+        )
+        .unwrap();
+        assert!(popup_frame(NSRect::ZERO, NSRect::ZERO, 292., 180.).is_none());
+        assert!(p.origin.x >= -232. && p.origin.x + p.size.width <= -8.);
+    }
+
+    #[test]
     fn popup_stays_on_screen_near_both_edges_and_negative_monitors() {
         for screen in [rect(0., 0., 1440., 900.), rect(-1440., -200., 1440., 900.)] {
             for x in [screen.origin.x, screen.origin.x + screen.size.width - 24.] {
@@ -298,7 +328,8 @@ mod tests {
                     screen,
                     264.,
                     190.,
-                );
+                )
+                .unwrap();
                 assert!(
                     p.origin.x >= screen.origin.x
                         && p.origin.x + p.size.width <= screen.origin.x + screen.size.width

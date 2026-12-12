@@ -235,6 +235,12 @@ fn queue(pid: Option<i32>, id: Option<u32>, lifecycle: bool, title: bool, source
     }
     enqueue(TILE);
 }
+pub(crate) fn queue_tiling_activation(pid: Option<i32>) {
+    // Identify newly visible rows on the first scan. Activation alone is
+    // not evidence of a late AXWindowCreated. An unknown owner still needs
+    // the conservative lifecycle path, as does a merged creation notice.
+    queue(pid, None, pid.is_none(), false, Source::Workspace);
+}
 pub(crate) fn queue_tiling_lifecycle(pid: Option<i32>) {
     queue(pid, None, true, false, Source::Workspace);
 }

@@ -74,6 +74,33 @@ pub fn icon(defaults: Obj, id: u64, index: usize) -> usize {
         }
     }
 }
+/// Only the segmented indicator uses per-desktop symbols. Compact titles
+/// depend on the snapshot alone, even for an arbitrarily large Space list.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Appearance {
+    style: isize,
+    icons: [usize; 9],
+    active: Option<usize>,
+    tooltips: bool,
+}
+impl Appearance {
+    pub(crate) fn read(snapshot: &Snapshot, defaults: Obj, tooltips: bool) -> Self {
+        let style = mode(defaults);
+        let mut icons = [0; 9];
+        if style == 2 && snapshot.desktops.len() <= icons.len() {
+            for (index, &id) in snapshot.desktops.iter().enumerate() {
+                icons[index] = icon(defaults, id, index);
+            }
+        }
+        Self {
+            style,
+            icons,
+            active: snapshot.active,
+            tooltips,
+        }
+    }
+}
+
 pub fn render(snapshot: &Snapshot, defaults: Obj) -> Retained<AnyObject> {
     render_selection(snapshot, defaults, None)
 }

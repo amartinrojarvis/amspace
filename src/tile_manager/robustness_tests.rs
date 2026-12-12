@@ -1196,6 +1196,82 @@ fn grouped_workspace_matrix_selects_transfers_promotes_and_reuses_window_ids() {
     eprintln!("GROUPED_WORKSPACE_MATRIX cases={cases}");
 }
 
+/// Same visible windows and constraints for every iteration. Use a tall
+/// synthetic panel for the deep tree so the final solution must be feasible.
+#[test]
+#[ignore = "CPU-only layout benchmark; run in release on the same host"]
+fn benchmark_layout_scan() {
+    use std::hint::black_box;
+    fn measure(mut operation: impl FnMut(), iterations: u32) -> u128 {
+        let mut batches = [Duration::ZERO; 7];
+        for batch in &mut batches {
+            let start = Instant::now();
+            for _ in 0..iterations {
+                operation();
+            }
+            *batch = start.elapsed() / iterations;
+        }
+        batches.sort_unstable();
+        batches[3].as_nanos()
+    }
+    for (layout, count, grid, learned, width, height) in [
+        (Layout::Spiral, 5, None, false, 1728., 1080.),
+        (Layout::Centered, 5, Some((18, 12)), true, 1920., 1080.),
+        (Layout::FourBands, 8, None, false, 1728., 1080.),
+        (Layout::ThreeBands, 12, Some((24, 16)), true, 1080., 1920.),
+        (Layout::Grid, 32, Some((40, 24)), true, 2560., 1440.),
+        (Layout::Master, 32, Some((64, 48)), true, 5120., 3600.),
+        (Layout::Master, 64, Some((96, 60)), true, 8192., 7200.),
+    ] {
+        let area = rect(-width, -125., width, height);
+        let mut ids: Vec<_> = (1..=count).collect();
+        let minimums = ids
+            .iter()
+            .copied()
+            .filter(|_| learned)
+            .map(|id| {
+                (
+                    id,
+                    NSSize::new(141. + f64::from(id % 7), 92. + f64::from(id % 9)),
+                )
+            })
+            .collect();
+        let constrained = HashMap::new();
+        let mut d = Desktop::configured(layout, grid);
+        let (initial, overflow) =
+            reconcile_scan(&mut d, &ids, area, None, &minimums, &constrained).unwrap();
+        assert!(!overflow);
+        if layout == Layout::FourBands {
+            let (id, from) = initial[0];
+            let mut to = from;
+            to.size.width += 32.;
+            d.resize(id, from, to, area, 10.);
+            assert_ne!(d.window_frames(area, 10.), initial);
+            ids.reverse(); // Native inventory order can differ from layout order.
+        }
+        let expected = d.window_frames(area, 10.);
+        assert_eq!(expected.len(), ids.len());
+        let iterations = 16000 / count;
+        let frames = measure(
+            || {
+                black_box(d.window_frames(black_box(area), 10.));
+            },
+            iterations,
+        );
+        let scan = measure(
+            || {
+                black_box(
+                    reconcile_scan(&mut d, black_box(&ids), area, None, &minimums, &constrained)
+                        .unwrap(),
+                );
+            },
+            iterations,
+        );
+        assert_eq!(d.window_frames(area, 10.), expected);
+        println!("layout={layout:?} n={count} frames_ns={frames} scan_ns={scan}");
+    }
+}
+
 /// Cost of entering a new drop zone, not replaying an already painted guide.
 #[test]
 #[ignore = "CPU-only first-proposal benchmark; run in release on the same host"]
