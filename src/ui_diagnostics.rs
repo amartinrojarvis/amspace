@@ -360,10 +360,15 @@ pub(crate) fn check_localizations() -> Result<(), String> {
                     )?;
                 }
             }
-            let content: Obj = msg_send![&panel, contentView];
-            let jump: Obj = msg_send![content, viewWithTag:preferences::JUMP];
+            let jump = APP.with_borrow(|a| a.as_ref().unwrap().settings_jump);
             if jump.is_null() {
                 return Err("Missing settings shortcut menu.".into());
+            }
+            let action: Sel = msg_send![jump, action];
+            if action != sel!(jumpToSetting:) {
+                return Err(
+                    "Topic menu must have a dedicated action independent of scene controls.".into(),
+                );
             }
             let menu: Obj = msg_send![jump, menu];
             for (i, &(section, tag, title)) in preferences::TOPICS.iter().enumerate() {

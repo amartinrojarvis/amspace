@@ -2,7 +2,16 @@
 use super::*;
 use crate::i18n::tr;
 
-pub(super) const JUMP: isize = 131;
+// Do not dispatch through change: shared tags belong to several panels,
+// including the scene name field. Only the current menu can send this action.
+pub(super) extern "C-unwind" fn jump(_: Obj, _: Sel, sender: Obj) {
+    with_app(|app| unsafe {
+        if sender == app.settings_jump && !sender.is_null() {
+            app.jump_to_setting(msg_send![sender, indexOfSelectedItem]);
+        }
+    });
+}
+
 // Anchors are control tags in the selected document, never stored preferences.
 pub(super) const TOPICS: &[(SettingsPage, isize, &str)] = &[
     (SettingsPage::General, 120, "Idioma"),
@@ -170,11 +179,11 @@ impl App {
                     let _: () = msg_send![item, setImage:image];
                 }
             }
-            let _: () = msg_send![&menu, setTag:JUMP];
+            self.settings_jump = Retained::as_ptr(&menu) as Obj;
             let _: () =
                 msg_send![&menu, setAccessibilityLabel:&*NSString::from_str(tr("Ir a un ajuste"))];
             let _: () = msg_send![&menu, setTarget:target];
-            let _: () = msg_send![&menu, setAction:sel!(change:)];
+            let _: () = msg_send![&menu, setAction:sel!(jumpToSetting:)];
             let _: () = msg_send![root, addSubview:&*menu];
             divider(root, 232., 69., width - 270.);
         }
@@ -200,7 +209,7 @@ impl App {
         }
     }
 
-    pub(super) unsafe fn jump_to_setting(&mut self, selected: isize) {
+    unsafe fn jump_to_setting(&mut self, selected: isize) {
         unsafe {
             let Some(&(page, tag, _)) = TOPICS.get((selected - 1) as usize) else {
                 return;

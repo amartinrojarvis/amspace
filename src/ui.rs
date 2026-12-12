@@ -268,6 +268,7 @@ struct App {
     updates_switch: Obj,
     tabs: Obj,
     settings_navigation: Obj,
+    settings_jump: Obj,
     page_title: Obj,
     page_subtitle: Obj,
     border_sample: Obj,
@@ -834,6 +835,7 @@ impl App {
                 updates_switch: ptr::null_mut(),
                 tabs: ptr::null_mut(),
                 settings_navigation: ptr::null_mut(),
+                settings_jump: ptr::null_mut(),
                 page_title: ptr::null_mut(),
                 page_subtitle: ptr::null_mut(),
                 border_sample: ptr::null_mut(),
@@ -4572,10 +4574,6 @@ impl App {
     fn change(&mut self, sender: Obj) {
         unsafe {
             let tag: isize = msg_send![sender, tag];
-            if tag == preferences::JUMP {
-                self.jump_to_setting(msg_send![sender, indexOfSelectedItem]);
-                return;
-            }
             if tag == 120 {
                 let selected: isize = msg_send![sender, indexOfSelectedItem];
                 if selected >= 0
@@ -6340,6 +6338,7 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(about:), about),
                 (sel!(checkUpdates:), check_updates),
                 (sel!(change:), change),
+                (sel!(jumpToSetting:), preferences::jump),
                 (sel!(openSettingsColor:), settings_colors::open),
                 (sel!(chooseSettingsColor:), settings_colors::choose),
                 (sel!(settingsColorChanged:), settings_colors::changed),
