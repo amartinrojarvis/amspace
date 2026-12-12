@@ -8,7 +8,23 @@ Pruebas locales en Apple Silicon con macOS 27.2.1. El ejecutable universal conti
 - Con el ejecutable final y un proceso AppKit desechable bloqueado durante 700 ms, se verificó la recuperación de las tres ventanas. En una pasada la lectura de marcos conocidos tardó 18,10 ms, el descubrimiento 18,39 ms y la verificación de destinos 18,19 ms. Las series comparativas se detallan más abajo.
 - En inglés y español, AppKit abrió las cinco secciones en cuatro tamaños de pantalla simulados. Los 16 destinos del menú «Ir a…» alcanzaron sus controles. Cuatro cambios sucesivos de tamaño mantuvieron la ventana y la sección, sin acumular botones. El deslizador actualizó la muestra de grosor. La inspección del modo claro detectó fondos oscuros en las miniaturas. Se corrigieron con colores dinámicos y se revisaron las capturas claras y oscuras.
 - La primera candidata fallaba al guardar una escena con Intro. Se reprodujo dos veces y se aisló la acción del menú respecto a la edición de escenas. Tras la corrección pasaron tanto la comprobación de la acción independiente como `--check-work-scenes` en depuración y en el paquete universal. Se restauraron marcos y grupos de pestañas, se preservaron las ventanas de la pantalla secundaria y se canceló una carga pendiente sin escrituras.
+- El binario universal con SHA-256 `973eb3255cb18c93d28beac94814dc894d8e16022482804d7b3f8a6d92f12cda` superó los 15 diagnósticos de `./scripts/e2e.sh`, incluidos 246 escenarios de arrastre y retorno. Se mantuvieron las 88 preferencias persistentes. Se usó el primer arrastre aislado porque la copia instalada seguía abierta. No se ejecutó la variante que exige cerrarla para hacer traslados entre Spaces.
+- `--check-tab-transfer` confirmó con dos pantallas físicas el apilado, la cancelación, el traslado de una pestaña oculta y el regreso independiente. Pasaron también la preparación sin escrituras de traslados, la comprobación del borde sin captura de foco y el movimiento de tres ventanas contrastado con AX y WindowServer.
+- `./scripts/check-scene-launch.sh` comprobó la apertura de una aplicación de prueba, tres ventanas escalonadas con dos títulos idénticos, la recuperación de la misma instancia y la restauración tras renombrarlas. La aplicación de prueba se retiró al terminar.
+- Con `AMSPACE_TAB_IDLE_SECONDS=55` en `--check-tab-controls` y 50 segundos de `scripts/benchmark.py`, el proceso de diagnóstico con la tira visible usó el 0,001 % de un núcleo. La huella física osciló entre 89,55 y 89,77 MiB, con una variación final de −0,16 MiB y 0,34 despertares por interrupción por segundo. La muestra incluye vistas y capturas del diagnóstico y solo representa ese intervalo de reposo.
 - La prueba opcional de reapertura en un Space oculto no pudo realizarse porque el monitor del puntero solo tenía un escritorio. Siguen sin comprobarse en esta versión Intel físico, macOS 13 físico, el ciclo completo de suspensión y reconexión de monitores y una sesión continua de varios días.
+
+### Publicación y actualización
+
+[Versión estable 1.0.0](https://github.com/amartinrojarvis/amspace/releases/tag/v1.0.0) en `5ffffc9` con [CI aprobada](https://github.com/amartinrojarvis/amspace/actions/runs/49011680806). Las descargas públicas sin autenticación coincidieron con los originales. Se verificaron las firmas Ed25519 del ZIP, DMG y catálogo. El bundle lleva firma ad hoc, sin Developer ID ni notarización.
+
+| Archivo | SHA-256 |
+|---|---|
+| ZIP de GitHub y copia inmutable en `updates/1.0.0/` | `03332191fa5677bacb26f21d8708eacd51511c5098bb4e6b49fb288c1b3b6406` |
+| DMG, incluida la descarga de la última versión | `f42e1eee019469cda305a64b504dce2b467a8a956f72f7e3c0afe6201332dc9c` |
+| Catálogo público, sin compresión y con las cabeceras de Sparkle | `07d949e17210961a257d8b51990587857ad0025cfe944192c750d75d9695da68` |
+
+Se montó el DMG público en solo lectura y se comprobaron las posiciones de los tres elementos, el fondo, la guía, el enlace a Aplicaciones y la firma de la app. El diagnóstico de interfaz pasó en español sobre la copia del DMG y en inglés al sustituir manualmente una copia aislada de 0.10.35 por la del ZIP público. Sparkle 2.10.1 detectó la actualización desde metadatos aislados de 0.10.35/build 143 mediante la URL real. Quedan sin verificar la instalación con reinicio gestionada por Sparkle y la primera apertura en una cuenta nueva. Se mantuvo la instancia habitual abierta y al terminar se verificó la igualdad de las 88 preferencias.
 
 ## Esperas de Accesibilidad y recuperación por aplicación · 12 de diciembre de 2026
 
