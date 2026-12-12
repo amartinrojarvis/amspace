@@ -1,17 +1,25 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 0.10.35</title><pubDate>Thu, 10 Dec 2026 07:39:08 +0000</pubDate><description sparkle:format="plain-text">AMSpace 0.10.35 — Intercambio al primer arrastre
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.0.0</title><pubDate>Sat, 12 Dec 2026 18:42:39 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.0.0
 
-Un aviso atrasado de movimiento ya no cancela el intercambio o apilado al soltar una ventana sobre otra. Mosaico confirma el destino con el evento real de soltado.
+Ajustes estrena un panel compacto. El menú «Ir a…» te lleva directamente a 16 opciones, desde el idioma hasta los gestos y las pestañas. En Ventanas puedes ver el color y el grosor del borde mientras los ajustas.
+
+Mosaico calcula las distribuciones con menos trabajo y acota las esperas cuando una aplicación tarda en responder. También mejora la recuperación tras cambios de escritorio, de pantalla y de ventanas durante sesiones largas.
+
+Se conservan tus preferencias, atajos, plantillas y escenas.
 
 English
 
-A late motion update no longer cancels a swap or stack when dropping one window onto another. Tiling confirms the destination using the actual release event.
+The new compact Settings panel has a “Go to…” menu with 16 destinations, from language to gestures and tabs. Windows previews the border color and thickness as you adjust them.
+
+Tiling does less work when calculating layouts and limits how long it waits for unresponsive apps. It also recovers more reliably as desktops, displays and windows change during long sessions.
+
+Your preferences, shortcuts, layouts and scenes carry over.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
-Pruebas realizadas y límites físicos / Executed checks and physical limits:
+macOS puede pedirte que vuelvas a conceder Accesibilidad / macOS may ask you to grant Accessibility again.
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/0.10.35/AMSpace-universal.zip" length="3959097" type="application/octet-stream" sparkle:version="143" sparkle:shortVersionString="0.10.35" sparkle:edSignature="rRYHJy7Ivk7AU6/ftCjm6zaPcuw7sz+/GuaGcODrciM5XeSRYexKk0OVDW21KyUZttDB9llxgrLGiaZDhLIODQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: 9AslnZVKoHGa6n3xmOd9payxUk0YNEfblelrdqcMMXwxmiy0PngyYOFHm1zvmxzSubI9FUPqqIJ8B3JhQEvOBw==
-length: 1735
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.0.0/AMSpace-universal.zip" length="4029729" type="application/octet-stream" sparkle:version="144" sparkle:shortVersionString="1.0.0" sparkle:edSignature="Pw3k8Grw00ZELWsk3OnYQpBBLZqiG7fiDvXM+Fzv3CI1/01RR4xPg07Y9ekonPVLzsUUBMnXYWp+xoZs4pAZAg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: OBMLM6M2s91O2gWfdQmBEdulR9N0TtE1nuvY6FBtREXTIQHHwYOruBSl5vN/hHpw4WaJ3XB4nTw7T9KFxT2gBg==
+length: 2347
 -->
