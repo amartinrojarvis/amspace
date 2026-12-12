@@ -34,7 +34,7 @@ Accesibilidad es necesaria para controlar ventanas. Una recompilación con firma
 | Archivos | Trabajo que corresponde aquí |
 |---|---|
 | `src/main.rs`, `src/instance.rs` | Entradas de ejecución/diagnóstico y exclusión de instancias |
-| `src/ui.rs`, `src/ui_mouse.rs`, `src/ui_diagnostics.rs`, `src/native.rs` | AppKit, ajustes, cola acotada de límites de ratón, callbacks, diagnóstico aislado y coordinación de acciones |
+| `src/ui.rs`, `src/ui_settings.rs`, `src/ui_mouse.rs`, `src/ui_diagnostics.rs`, `src/native.rs` | AppKit, ajustes, cola acotada de límites de ratón, callbacks, diagnóstico aislado y coordinación de acciones |
 | `src/i18n.rs`, `src/i18n/*.rs` | Selección de idioma por proceso, catálogos estáticos y formatos español/inglés |
 | `src/spaces.rs`, `src/space_switch.rs`, `src/space_style.rs` | IDs y orden nativo de Spaces, navegación por gestos y presentación del indicador |
 | `src/accessibility.rs`, `src/window_server.rs`, `src/focus.rs` | Propiedad CF/AX, identidad y geometría, observadores y foco de teclado |
@@ -108,7 +108,7 @@ El override de argumentos dura solo ese proceso. El bundle debe contener `es.lpr
 
 `--check-localizations` también abre las cinco páginas de Ajustes con áreas útiles de 1600 × 1200, 1280 × 740, 800 × 1400 y 1280 × 640 puntos. Comprueba la escala nativa, el uso del viewport, que el desplazamiento solo exista por desbordamiento real, que ambos extremos sean alcanzables y que los textos de Atajos no queden recortados; guarda capturas `.cache/locale-<idioma>-settings-<caso>-<página>.png`. Son ventanas AppKit propias en nivel flotante, con preferencias aisladas: no cambia resoluciones ni prueba físicamente esas pantallas.
 
-También comprueba que los controles de escenas se vean al abrir Mosaico, sin desplazarse, y usa la selección de la barra lateral AppKit para verificar que activa la página y el título correctos.
+Comprueba los 16 destinos del menú «Ir a…» con acciones nativas, el aspecto claro en la configuración vertical y cuatro cambios de tamaño consecutivos sobre un mismo panel. Verifica la conservación de la sección, el número de controles y la respuesta de la muestra del borde al deslizador. También comprueba que los controles de escenas se vean al abrir Mosaico, sin desplazarse, y usa la selección de la barra lateral AppKit para verificar que activa la página y el título correctos.
 
 ## Diagnósticos versionados y efectos
 

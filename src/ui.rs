@@ -25,6 +25,8 @@ mod keyboard;
 mod motion_delivery;
 #[path = "ui_mouse.rs"]
 mod mouse_delivery;
+#[path = "ui_settings.rs"]
+mod preferences;
 #[path = "ui_scenes.rs"]
 mod scenes;
 #[path = "ui_colors.rs"]
@@ -228,7 +230,7 @@ struct App {
     suggested_shortcuts: Vec<(usize, usize)>,
     tile_space: Option<u64>,
     tile_controls: Vec<Obj>,
-    tile_choices: Vec<Obj>,
+    tile_choices: Vec<(Obj, Obj)>,
     tile_preview_portrait: Option<bool>,
     tile_grid_window: Option<Retained<AnyObject>>,
     scenes: Option<scenes::Panel>,
@@ -267,6 +269,8 @@ struct App {
     tabs: Obj,
     settings_navigation: Obj,
     page_title: Obj,
+    page_subtitle: Obj,
+    border_sample: Obj,
     space_page: Obj,
     space_scroll: Obj,
     space_rows: Vec<spaces::SettingsDesktop>,
@@ -506,23 +510,27 @@ extern "C-unwind" fn navigation_view(_: Obj, _: Sel, table: Obj, _: Obj, row: is
             (title, symbol)
         };
         let title = crate::i18n::tr(title);
-        let cell = alloc_view(class!(NSTableCellView), rect(0., 0., 160., 36.));
+        let cell = alloc_view(class!(NSTableCellView), rect(0., 0., 184., 36.));
         let field = label(
             Retained::as_ptr(&cell) as Obj,
-            rect(34., 8., 124., 20.),
+            rect(40., 7., 132., 22.),
             title,
-            12.,
+            13.,
             0.,
             false,
         );
         let _: () = msg_send![&cell, setTextField:field];
-        let image = alloc_view(class!(NSImageView), rect(7., 9., 18., 18.));
-        let icon: Obj = msg_send![class!(NSImage), imageWithSystemSymbolName:&*NSString::from_str(symbol), accessibilityDescription:&*NSString::from_str(title)];
-        let _: () = msg_send![&image, setImage:icon];
-        let tint: Obj = msg_send![class!(NSColor), secondaryLabelColor];
-        let _: () = msg_send![&image, setContentTintColor:tint];
-        let _: () = msg_send![&cell, addSubview:&*image];
-        let _: () = msg_send![&cell, setImageView:&*image];
+        if footer != 1 {
+            preferences::badge(Retained::as_ptr(&cell) as Obj, 7., 6., symbol, row as usize);
+        } else {
+            let image = alloc_view(class!(NSImageView), rect(10., 9., 18., 18.));
+            let icon: Obj = msg_send![class!(NSImage), imageWithSystemSymbolName:&*NSString::from_str(symbol), accessibilityDescription:&*NSString::from_str(title)];
+            let _: () = msg_send![&image, setImage:icon];
+            let tint: Obj = msg_send![class!(NSColor), secondaryLabelColor];
+            let _: () = msg_send![&image, setContentTintColor:tint];
+            let _: () = msg_send![&cell, addSubview:&*image];
+            let _: () = msg_send![&cell, setImageView:&*image];
+        }
         msg_send![Retained::into_raw(cell), autorelease]
     }
 }
@@ -543,25 +551,18 @@ extern "C-unwind" fn navigation_selected(_: Obj, _: Sel, notification: Obj) {
             }
         } else {
             with_app(|a| {
-                if a.tabs.is_null() {
-                    return;
-                }
-                if let Some(settings) = &a.settings {
-                    settings_colors::dismiss(Retained::as_ptr(settings) as Obj);
-                }
-                let _: () = msg_send![a.tabs, selectTabViewItemAtIndex:row];
-                let (page, title, _) = SETTINGS_SECTIONS[row as usize];
-                text(a.page_title, crate::i18n::tr(title));
-                if page == SettingsPage::MenuBar {
-                    a.refresh_space_rows(true);
+                // A notification from an old sidebar can arrive after a reflow.
+                if table == a.settings_navigation {
+                    a.settings_page(row as usize);
                 }
             });
         }
     }
 }
-const SETTINGS_CHROME_HEIGHT: f64 = 156.;
+const SETTINGS_CHROME_HEIGHT: f64 = 180.;
 const SETTINGS_SHORTCUTS_HEIGHT: f64 = 740.;
-const SETTINGS_GENERAL_HEIGHT: f64 = 488.;
+const SETTINGS_WINDOWS_HEIGHT: f64 = 548.;
+const SETTINGS_GENERAL_HEIGHT: f64 = 548.;
 
 fn settings_tile_height(width: f64) -> f64 {
     let columns = if width >= 560. { 4 } else { 3 };
@@ -569,14 +570,35 @@ fn settings_tile_height(width: f64) -> f64 {
     1202. + rows.saturating_sub(2) as f64 * 108.
 }
 
+fn settings_origin(visible: NSRect, frame: NSRect) -> NSPoint {
+    let fit = |start: f64, length: f64, origin: f64, size: f64| {
+        let room = (length - size).max(0.);
+        if (start..start + length).contains(&(origin + size / 2.)) {
+            origin.clamp(start, start + room)
+        } else {
+            start + room / 2.
+        }
+    };
+    NSPoint::new(
+        fit(
+            visible.origin.x,
+            visible.size.width,
+            frame.origin.x,
+            frame.size.width,
+        ),
+        fit(
+            visible.origin.y,
+            visible.size.height,
+            frame.origin.y,
+            frame.size.height,
+        ),
+    )
+}
 fn settings_window_size(visible: NSSize) -> NSSize {
-    let width = (visible.width - 48.).clamp(700., 960.);
-    let document_width = width - 268. - 16.;
-    let height = settings_tile_height(document_width)
-        .max(SETTINGS_SHORTCUTS_HEIGHT)
-        .max(SETTINGS_GENERAL_HEIGHT)
-        + SETTINGS_CHROME_HEIGHT;
-    NSSize::new(width, height.min(visible.height - 52.))
+    NSSize::new(
+        (visible.width - 48.).clamp(700., 940.),
+        (visible.height - 44.).clamp(568., 744.),
+    )
 }
 
 // Preserve native point sizes and top alignment, even when a page is shorter
@@ -813,6 +835,8 @@ impl App {
                 tabs: ptr::null_mut(),
                 settings_navigation: ptr::null_mut(),
                 page_title: ptr::null_mut(),
+                page_subtitle: ptr::null_mut(),
+                border_sample: ptr::null_mut(),
                 space_page: ptr::null_mut(),
                 space_scroll: ptr::null_mut(),
                 space_rows: vec![],
@@ -1882,7 +1906,11 @@ impl App {
         self.desktop_preview.hide();
         unsafe {
             let visible = Self::settings_screen();
-            if self.settings.is_none() {
+            let size = settings_window_size(visible.size);
+            if self.settings.as_ref().is_none_or(|panel| {
+                let frame: NSRect = msg_send![panel, frame];
+                frame.size != size
+            }) {
                 self.build_settings_for_screen(visible);
             } else {
                 self.refresh_tile_controls();
@@ -1893,15 +1921,11 @@ impl App {
             self.start_settings_refresh();
             let panel = self.settings.as_ref().unwrap();
             let frame: NSRect = msg_send![panel, frame];
-            let x = frame.origin.x + frame.size.width / 2.;
-            let y = frame.origin.y + frame.size.height / 2.;
-            // Keep the user's placement on this screen, but don't recall
-            // Settings on another monitor when the item was clicked here.
-            if !(visible.origin.x..visible.origin.x + visible.size.width).contains(&x)
-                || !(visible.origin.y..visible.origin.y + visible.size.height).contains(&y)
-            {
-                let _: () =
-                    msg_send![panel, setFrameOrigin:Self::center_settings(visible, frame.size)];
+            // Keep the entire title bar and all actions reachable after
+            // changing monitor, Dock position, resolution or menu bar.
+            let origin = settings_origin(visible, frame);
+            if origin != frame.origin {
+                let _: () = msg_send![panel, setFrameOrigin:origin];
             }
             let _: () = msg_send![panel, makeKeyAndOrderFront:ptr::null::<AnyObject>()];
             // A nonactivating panel can be key within AMSpace but remain
@@ -1955,12 +1979,31 @@ impl App {
             let size = settings_window_size(visible.size);
             let width = size.width;
             let height = size.height;
-            let content_width = width - 268.;
+            let content_width = width - 260.;
             let tab_height = height - SETTINGS_CHROME_HEIGHT;
-            let w = window(
-                rect(0., 0., width, height),
-                1 | 2 | 4 | 32768 | SETTINGS_NONACTIVATING,
-            );
+            // The fields in App borrow views from the panel. Keep the old
+            // hierarchy alive until the last field has been rebound.
+            let _old_content: Option<Retained<AnyObject>> =
+                self.settings.as_ref().map(|w| msg_send![w, contentView]);
+            let mut selected = 0isize;
+            let w = if let Some(window) = &self.settings {
+                selected = msg_send![self.settings_navigation, selectedRow];
+                settings_colors::dismiss(Retained::as_ptr(window) as Obj);
+                self.shortcut_fields.clear();
+                self.tile_choices.clear();
+                self.tile_preview_portrait = None;
+                self.tile_controls.clear();
+                self.tabs = ptr::null_mut();
+                let content = alloc_view(class!(NSView), rect(0., 0., width, height));
+                let _: () = msg_send![window, setContentView:&*content];
+                let _: () = msg_send![window, setContentSize:size];
+                window.clone()
+            } else {
+                window(
+                    rect(0., 0., width, height),
+                    1 | 2 | 4 | 32768 | SETTINGS_NONACTIVATING,
+                )
+            };
             let _: () =
                 msg_send![&w, setTitle:&*NSString::from_str(crate::i18n::tr("Ajustes de AMSpace"))];
             let _: () = msg_send![&w, setTitleVisibility:1isize];
@@ -1973,64 +2016,10 @@ impl App {
             let _: () = msg_send![&w, setFrameOrigin:Self::center_settings(visible, frame.size)];
             let root: Obj = msg_send![&w, contentView];
             let target = Retained::as_ptr(&self.target) as Obj;
-            let sidebar = alloc_view(class!(NSVisualEffectView), rect(0., 0., 184., height));
-            let _: () = msg_send![&sidebar, setMaterial:7isize];
-            let _: () = msg_send![&sidebar, setBlendingMode:0isize];
-            let _: () = msg_send![root, addSubview:&*sidebar];
-            let side = Retained::as_ptr(&sidebar) as Obj;
-            label(
-                side,
-                rect(20., height - 79., 150., 32.),
-                "AMSpace",
-                22.,
-                0.5,
-                false,
-            );
-            label(
-                side,
-                rect(20., height - 108., 150., 18.),
-                crate::i18n::tr("Preferencias"),
-                11.,
-                0.4,
-                true,
-            );
-            self.settings_navigation =
-                build_navigation(side, rect(12., height - 318., 160., 204.), target, false);
-            label(
-                side,
-                rect(20., 176., 150., 18.),
-                crate::i18n::tr("Escritorio activo"),
-                11.,
-                0.4,
-                true,
-            );
-            self.preview = label(
-                side,
-                rect(20., 144., 145., 28.),
-                &self.last_title,
-                18.,
-                0.3,
-                false,
-            );
-            self.pause_button = button(
-                side,
-                rect(12., 109., 160., 28.),
-                crate::i18n::tr("Pausar Mosaico"),
-                target,
-                110,
-            );
-            build_navigation(side, rect(12., 25., 160., 80.), target, true);
-            self.page_title = label(
-                root,
-                rect(220., height - 82., 432., 32.),
-                crate::i18n::tr(SETTINGS_SECTIONS[0].1),
-                24.,
-                0.4,
-                false,
-            );
+            self.settings_chrome(root, target, size);
             let tabs = alloc_view(
                 class!(NSTabView),
-                rect(220., 78., content_width, tab_height),
+                rect(232., 76., content_width, tab_height),
             );
             let _: () = msg_send![&tabs, setTabViewType:6usize];
             for (section, _, _) in SETTINGS_SECTIONS {
@@ -2051,7 +2040,7 @@ impl App {
             self.tabs = Retained::as_ptr(&tabs) as Obj;
             self.permission = label(
                 root,
-                rect(238., 46., content_width - 165., 18.),
+                rect(232., 37., content_width - 170., 21.),
                 "",
                 11.,
                 0.,
@@ -2059,14 +2048,14 @@ impl App {
             );
             button(
                 root,
-                rect(width - 180., 38., 134., 30.),
+                rect(width - 178., 32., 142., 30.),
                 crate::i18n::tr("Accesibilidad…"),
                 target,
                 6,
             );
             self.feedback = label(
                 root,
-                rect(238., 5., content_width - 18., 30.),
+                rect(232., 3., content_width - 8., 30.),
                 "",
                 11.,
                 0.,
@@ -2075,6 +2064,13 @@ impl App {
             let _: () = msg_send![self.feedback, setMaximumNumberOfLines:2isize];
             let _: () = msg_send![self.feedback,setSelectable:true];
             self.settings = Some(w);
+            if selected > 0 {
+                let indices: Obj =
+                    msg_send![class!(NSIndexSet), indexSetWithIndex:selected as usize];
+                let _: () = msg_send![self.settings_navigation, selectRowIndexes:indices, byExtendingSelection:false];
+                self.settings_page(selected as usize);
+            }
+            self.show_permission_status(self.permission_trusted);
             self.refresh_pause_button();
         }
     }
@@ -2087,9 +2083,12 @@ impl App {
             let _: () = msg_send![&scroll, setDrawsBackground:false];
             let _: () = msg_send![root, addSubview:&*scroll];
             let width = bounds.size.width - 16.;
-            let document = alloc_view(class!(NSView), rect(0., 0., width, 360.));
+            let document = alloc_view(class!(NSView), rect(0., 0., width, SETTINGS_WINDOWS_HEIGHT));
             let root = Retained::as_ptr(&document) as Obj;
+            self.build_border_sample(root, width);
             card(root, rect(0., 180., width, 180.));
+            preferences::divider(root, 18., 304., width - 36.);
+            preferences::divider(root, 18., 247., width - 36.);
             label(
                 root,
                 rect(18., 319., width - 122., 24.),
@@ -2531,7 +2530,12 @@ impl App {
             let root = Retained::as_ptr(&document) as Obj;
             let width = bounds.size.width - 16.;
             let defaults = Retained::as_ptr(&self.defaults) as Obj;
-            card(root, rect(0., 650., width, 90.));
+            card(root, rect(0., 539., width, 201.));
+            preferences::divider(root, 18., 649., width - 36.);
+            card(root, rect(0., 3., width, 522.));
+            for y in [365., 287., 170., 94.] {
+                preferences::divider(root, 18., y, width - 36.);
+            }
             label(
                 root,
                 rect(18., 700., width - 90., 24.),
@@ -2659,7 +2663,7 @@ impl App {
             .into_iter()
             .enumerate()
             {
-                let y = 506. - row as f64 * 39.;
+                let y = 488. - row as f64 * 39.;
                 if prefix == "tile.undo" {
                     let check = button(
                         root,
@@ -2723,7 +2727,7 @@ impl App {
             }
             self.tab_shortcuts_switch = button(
                 root,
-                rect(18., 104., width - 36., 26.),
+                rect(18., 101., width - 36., 26.),
                 crate::i18n::tr("Activar atajos de pestañas (requiere Mosaico)"),
                 target,
                 94,
@@ -2790,29 +2794,28 @@ impl App {
             let portrait = area.size.height > area.size.width;
             let redraw = self.tile_preview_portrait != Some(portrait);
             let current = self.tile_manager.current_layout(defaults);
-            for (button, layout) in self.tile_choices.iter().zip(crate::tiling::Layout::ALL) {
+            let accent: Obj = msg_send![class!(NSColor), controlAccentColor];
+            let tinted: Obj = msg_send![accent, colorWithAlphaComponent:0.18f64];
+            let paper: Obj = msg_send![class!(NSColor), controlBackgroundColor];
+            let edge: Obj = msg_send![class!(NSColor), separatorColor];
+            for ((button, backing), layout) in
+                self.tile_choices.iter().zip(crate::tiling::Layout::ALL)
+            {
                 let valid = enabled
                     && context
                         .as_ref()
                         .is_none_or(|c| c.proposal(layout).is_some());
                 let _: () = msg_send![*button,setEnabled:valid];
                 let _: () = msg_send![*button,setState:if current == layout {1isize} else {0isize}];
-                let layer: Obj = msg_send![*button, layer];
-                let accent: Obj = msg_send![class!(NSColor), controlAccentColor];
-                let background: Obj = if current == layout {
-                    msg_send![accent, colorWithAlphaComponent:0.18f64]
+                // Keep dynamic colors in AppKit. A cached CGColor would freeze
+                // the cards in the appearance used when Settings first opened.
+                let (fill, stroke) = if current == layout {
+                    (tinted, accent)
                 } else {
-                    msg_send![class!(NSColor), controlBackgroundColor]
+                    (paper, edge)
                 };
-                let stroke: Obj = if current == layout {
-                    accent
-                } else {
-                    msg_send![class!(NSColor), separatorColor]
-                };
-                let cg: *const crate::native::CgColor = msg_send![background, CGColor];
-                let border: *const crate::native::CgColor = msg_send![stroke, CGColor];
-                let _: () = msg_send![layer, setBackgroundColor:cg];
-                let _: () = msg_send![layer, setBorderColor:border];
+                let _: () = msg_send![*backing, setFillColor:fill];
+                let _: () = msg_send![*backing, setBorderColor:stroke];
                 let _: () =
                     msg_send![*button,setTitle:&*NSString::from_str(layout.short_name(area))];
                 if redraw {
@@ -2968,19 +2971,18 @@ impl App {
                 true,
             );
             for (i, layout) in crate::tiling::Layout::ALL.into_iter().enumerate() {
+                let clear: Obj = msg_send![class!(NSColor), clearColor];
+                let backing = preferences::surface(root, cards[i], clear, 10.);
+                let _: () = msg_send![backing, setBorderWidth:1f64];
                 let b = button(root, cards[i], layout.name(), target, 80 + i as isize);
                 let _: () = msg_send![b, setButtonType:1usize];
                 let _: () = msg_send![b, setBezelStyle:6usize];
                 let _: () = msg_send![b, setBordered:false];
-                let _: () = msg_send![b, setWantsLayer:true];
-                let layer: Obj = msg_send![b, layer];
-                let _: () = msg_send![layer, setCornerRadius:10f64];
-                let _: () = msg_send![layer, setBorderWidth:1f64];
                 let _: () = msg_send![b, setImagePosition:5usize];
                 let font: Obj = msg_send![class!(NSFont), systemFontOfSize:11f64,weight:0.2f64];
                 let _: () = msg_send![b, setFont:font];
                 let _: () = msg_send![b, setAccessibilityLabel:&*NSString::from_str(&crate::tr_format!("Plantilla: {}", "Layout: {}", layout.name()))];
-                self.tile_choices.push(b);
+                self.tile_choices.push((b, backing));
             }
             // Anchor subsections below the grid regardless of the number of columns.
             let last_row = cards.last().map_or(515., |card| card.origin.y);
@@ -3954,122 +3956,7 @@ impl App {
             let width = bounds.size.width - 16.;
             let document = alloc_view(class!(NSView), rect(0., 0., width, SETTINGS_GENERAL_HEIGHT));
             let root = Retained::as_ptr(&document) as Obj;
-            card(root, rect(0., 376., width, 112.));
-            label(
-                root,
-                rect(18., 448., 150., 24.),
-                crate::i18n::tr("Idioma"),
-                14.,
-                0.3,
-                false,
-            );
-            let language = popup(
-                root,
-                rect(width - 186., 442., 168., 30.),
-                &[crate::i18n::tr("Sistema"), "Español", "English"],
-                target,
-                120,
-            );
-            let _: () = msg_send![language, selectItemAtIndex:crate::i18n::preference(Retained::as_ptr(&self.defaults) as Obj) as isize];
-            wrapping_label(
-                root,
-                rect(18., 392., width - 36., 40.),
-                crate::i18n::tr(
-                    "El idioma del sistema elige español o inglés. El cambio se aplica al volver a abrir AMSpace.",
-                ),
-                11.,
-            );
-            card(root, rect(0., 284., width, 76.));
-            label(
-                root,
-                rect(18., 311., width - 122., 24.),
-                crate::i18n::tr("Abrir al iniciar sesión"),
-                14.,
-                0.3,
-                false,
-            );
-            self.login = toggle(
-                root,
-                width - 58.,
-                311.,
-                crate::i18n::tr("Abrir al iniciar sesión"),
-                target,
-                5,
-                false,
-            );
-            card(root, rect(0., 132., width, 136.));
-            label(
-                root,
-                rect(18., 227., 240., 24.),
-                crate::i18n::tr("Actualizaciones"),
-                14.,
-                0.3,
-                false,
-            );
-            let check = button(
-                root,
-                rect(width - 133., 222., 115., 30.),
-                crate::i18n::tr("Buscar ahora"),
-                target,
-                8,
-            );
-            let available = self.updater.is_some();
-            let _: () = msg_send![check, setEnabled:available];
-            label(
-                root,
-                rect(18., 176., width - 92., 22.),
-                crate::i18n::tr("Buscar automáticamente"),
-                13.,
-                0.,
-                false,
-            );
-            self.updates_switch = toggle(
-                root,
-                width - 58.,
-                176.,
-                crate::i18n::tr("Buscar actualizaciones automáticamente"),
-                target,
-                9,
-                self.updater.as_ref().is_some_and(Updater::automatic_checks),
-            );
-            let _: () = msg_send![self.updates_switch, setEnabled:available];
-            card(root, rect(0., 10., width, 106.));
-            label(
-                root,
-                rect(18., 74., 245., 24.),
-                crate::i18n::tr("Soporte"),
-                14.,
-                0.3,
-                false,
-            );
-            button(
-                root,
-                rect(width - 192., 136., 176., 30.),
-                crate::i18n::tr("Historial de versiones"),
-                target,
-                32,
-            );
-            button(
-                root,
-                rect(width - 192., 69., 176., 30.),
-                crate::i18n::tr("Copiar diagnóstico"),
-                target,
-                99,
-            );
-            button(
-                root,
-                rect(14., 25., width - 210., 30.),
-                crate::i18n::tr("Instalación y ayuda…"),
-                target,
-                113,
-            );
-            button(
-                root,
-                rect(width - 192., 25., 176., 30.),
-                crate::i18n::tr("Enviar feedback…"),
-                target,
-                116,
-            );
+            self.general_content(root, target, width);
             finish_settings_scroll(Retained::as_ptr(&scroll) as Obj, root);
         }
     }
@@ -4090,7 +3977,7 @@ impl App {
         unsafe {
             self.space_page = root;
             let bounds: NSRect = msg_send![root, bounds];
-            let width = bounds.size.width;
+            let width = bounds.size.width - 16.;
             let height = bounds.size.height;
             let desktop_icons = crate::desktop_icons::supported();
             let widget_height = if desktop_icons { 88. } else { 144. };
@@ -4168,7 +4055,9 @@ impl App {
                 12,
             );
             let _: () = msg_send![menu, selectItemAtIndex:space_style::mode(Retained::as_ptr(&self.defaults) as Obj)];
-            let scroll = alloc_view(class!(NSScrollView), rect(0., 68., width, height - 282.));
+            card(root, rect(0., 70., width, height - 278.));
+            card(root, rect(0., 0., width, 64.));
+            let scroll = alloc_view(class!(NSScrollView), rect(0., 72., width, height - 282.));
             let _: () = msg_send![&scroll, setHasVerticalScroller:true];
             let _: () = msg_send![&scroll, setAutohidesScrollers:true];
             let _: () = msg_send![&scroll, setDrawsBackground:false];
@@ -4241,6 +4130,9 @@ impl App {
             let icons_enabled = space_style::mode(defaults) == 2;
             for (index, desktop) in self.space_rows.iter().enumerate() {
                 let y = height - (index + 1) as f64 * 52.;
+                if index + 1 < self.space_rows.len() {
+                    preferences::divider(root, 18., y, width - 36.);
+                }
                 label(
                     root,
                     rect(18., y + 18., width - 232., 22.),
@@ -4391,7 +4283,21 @@ impl App {
             if let Some(guide) = &self.guide {
                 guide.refresh(trusted);
             }
+            if changed {
+                self.show_permission_status(trusted);
+            }
+        }
+        changed
+    }
+    unsafe fn show_permission_status(&self, trusted: bool) {
+        unsafe {
             if !self.permission.is_null() {
+                let tint: Obj = if trusted {
+                    msg_send![class!(NSColor), secondaryLabelColor]
+                } else {
+                    msg_send![class!(NSColor), systemOrangeColor]
+                };
+                let _: () = msg_send![self.permission, setTextColor:tint];
                 text(
                     self.permission,
                     if trusted {
@@ -4402,7 +4308,6 @@ impl App {
                 );
             }
         }
-        changed
     }
     fn wants_accessibility(&self) -> bool {
         self.border_enabled
@@ -4667,6 +4572,10 @@ impl App {
     fn change(&mut self, sender: Obj) {
         unsafe {
             let tag: isize = msg_send![sender, tag];
+            if tag == preferences::JUMP {
+                self.jump_to_setting(msg_send![sender, indexOfSelectedItem]);
+                return;
+            }
             if tag == 120 {
                 let selected: isize = msg_send![sender, indexOfSelectedItem];
                 if selected >= 0
@@ -4745,6 +4654,7 @@ impl App {
                 4 => {
                     let n: f64 = msg_send![sender, doubleValue];
                     self.width = model::thickness((n * 2.).round() / 2.);
+                    self.update_border_sample();
                     text(self.width_label, &format!("{:.1} pt", self.width));
                 }
                 5 => {

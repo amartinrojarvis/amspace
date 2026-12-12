@@ -262,6 +262,7 @@ fn apply_pending() {
         let edits = PENDING.take();
         if let Some(rgb) = edits.border.filter(|rgb| *rgb != app.rgb) {
             app.rgb = rgb;
+            app.update_border_sample();
             for (key, channel) in [ns_string!("red"), ns_string!("green"), ns_string!("blue")]
                 .into_iter()
                 .zip(rgb)

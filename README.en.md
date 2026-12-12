@@ -11,6 +11,12 @@ The interface supports **English and Spanish**. It follows the order of your pre
 
 The choice affects AMSpace only: it does not change macOS, shortcuts or saved layouts. Window titles, application names and personal layout names keep their original text.
 
+## Settings
+
+Settings opens in **General** the first time. Choose **Menu bar** to customize the indicator or **Windows** to preview the border as you adjust its color and thickness. **Tiling** groups scenes, layouts, gestures, tabs and exceptions. **Shortcuts** lists key combinations.
+
+Use **Go to…** to jump to any of 16 destinations. When you reopen Settings on another display, the panel adapts to the available space and keeps your selected section.
+
 ## Context
 
 A personal project developed by **Alberto Martín** for his own use, using **Astra** and **Qwen 3.8 Flash Next**. The application supports Spanish and English. Optimization and minimal resource use are top priorities: it is designed for my laptop and my desktop workstation with two monitors, one landscape and one portrait. That setup guides the design, but does not imply universal compatibility or the best possible performance on every machine. [VALIDATION.md](docs/VALIDATION.md) records measurements, scenarios actually tested, and their limits.

@@ -1,6 +1,19 @@
 //! Authored settings, sidebar, menu, tooltip, accessibility and feedback strings.
 pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Idioma, inicio, actualizaciones y ayuda" => "Language, startup, updates and help",
+        "Apariencia del indicador y de los escritorios" => "Indicator and desktop appearance",
+        "Borde activo y comportamiento del foco" => "Active border and focus behavior",
+        "Escenas, distribuciones, gestos y pestañas" => "Scenes, layouts, gestures and tabs",
+        "Navegación, traslado y combinaciones de teclas" => {
+            "Navigation, window moves and key combinations"
+        }
+        "Ir a…" => "Go to…",
+        "Ir a un ajuste" => "Go to a setting",
+        "Combinaciones de teclas" => "Key combinations",
+        "Atajos de pestañas" => "Tab shortcuts",
+        "Datos técnicos" => "Technical details",
+        "Ideas y errores" => "Ideas and issues",
         "Preferencias" => "Preferences",
         "Escritorio activo" => "Active desktop",
         "Iconos del escritorio" => "Desktop icons",

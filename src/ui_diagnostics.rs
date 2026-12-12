@@ -38,6 +38,10 @@ unsafe fn check_settings_layout(
             app.build_settings_for_screen(rect(0., 0., width, height));
             let panel = app.settings.as_ref().unwrap().clone();
             let _: () = msg_send![&panel, setLevel:3isize];
+            if name == "portrait" {
+                let light: Obj = msg_send![class!(NSAppearance), appearanceNamed:ns_string!("NSAppearanceNameAqua")];
+                let _: () = msg_send![&panel, setAppearance:light];
+            }
             if name == "roomy" && app.tile_space.is_some() {
                 // A retained but hidden panel still displays the previous
                 // workspace until reopened. Reopening must reflect the pause.
@@ -60,9 +64,10 @@ unsafe fn check_settings_layout(
             }
             let _: () = msg_send![&panel, orderFrontRegardless];
             let result = (|| -> Result<(), String> {
-                for (page, (section, title, _)) in SETTINGS_SECTIONS.into_iter().enumerate() {
-                    let _: () = msg_send![app.tabs, selectTabViewItemAtIndex:page];
-                    text(app.page_title, crate::i18n::tr(title));
+                for (page, (section, _, _)) in SETTINGS_SECTIONS.into_iter().enumerate() {
+                    let indices: Obj = msg_send![class!(NSIndexSet), indexSetWithIndex:page];
+                    let _: () = msg_send![app.settings_navigation, selectRowIndexes:indices, byExtendingSelection:false];
+                    app.settings_page(page);
                     pump(0.08);
                     let item: Obj = msg_send![app.tabs, tabViewItemAtIndex:page];
                     let view: Obj = msg_send![item, view];
@@ -98,7 +103,7 @@ unsafe fn check_settings_layout(
                             SettingsPage::Mosaic => settings_tile_height(extent.size.width),
                             SettingsPage::Shortcuts => SETTINGS_SHORTCUTS_HEIGHT,
                             SettingsPage::General => SETTINGS_GENERAL_HEIGHT,
-                            SettingsPage::Windows => 360.,
+                            SettingsPage::Windows => SETTINGS_WINDOWS_HEIGHT,
                         };
                         let reserved = if section == SettingsPage::MenuBar {
                             282.
@@ -184,6 +189,32 @@ unsafe fn check_settings_layout(
                             crate::i18n::language().code()
                         ),
                     )?;
+                }
+                if name == "short" {
+                    let shortcuts = app.shortcut_fields.len();
+                    for width in [800., 1280., 800., 1280.] {
+                        app.build_settings_for_screen(rect(0., 0., width, height));
+                        let row: isize = msg_send![app.settings_navigation, selectedRow];
+                        if app.shortcut_fields.len() != shortcuts
+                            || app.tile_choices.len() != crate::tiling::Layout::ALL.len()
+                            || app
+                                .settings
+                                .as_deref()
+                                .is_none_or(|w| !std::ptr::eq(w, &*panel))
+                            || row != 4
+                        {
+                            return Err("Rebuilding Settings lost selection, changed panels or accumulated controls.".into());
+                        }
+                        let _: () = msg_send![app.slider, setDoubleValue:4.5f64];
+                        app.change(app.slider);
+                        let sample: f64 = msg_send![app.border_sample, borderWidth];
+                        if (sample - 4.5).abs() > 0.01 {
+                            return Err("Border sample did not follow slider.".into());
+                        }
+                    }
+                    println!(
+                        "Settings: panel identity, selection, control counts and border preview verified after four monitor changes."
+                    );
                 }
                 Ok(())
             })();
@@ -329,6 +360,54 @@ pub(crate) fn check_localizations() -> Result<(), String> {
                     )?;
                 }
             }
+            let content: Obj = msg_send![&panel, contentView];
+            let jump: Obj = msg_send![content, viewWithTag:preferences::JUMP];
+            if jump.is_null() {
+                return Err("Missing settings shortcut menu.".into());
+            }
+            let menu: Obj = msg_send![jump, menu];
+            for (i, &(section, tag, title)) in preferences::TOPICS.iter().enumerate() {
+                let item: Obj = msg_send![menu, itemAtIndex:(i + 1) as isize];
+                let label: Retained<NSString> = msg_send![item, title];
+                if label.to_string() != crate::i18n::tr(title) {
+                    return Err(format!("Incorrect topic {title}."));
+                }
+                let _: () = msg_send![menu, performActionForItemAtIndex:(i + 1) as isize];
+                pump(0.01);
+                let row: isize = msg_send![navigation, selectedRow];
+                if SETTINGS_SECTIONS
+                    .get(row as usize)
+                    .is_none_or(|s| s.0 != section)
+                {
+                    return Err(format!("Topic {title} selected the wrong section ({row})."));
+                }
+                if tag == 0 {
+                    continue;
+                }
+                let tabs = APP.with_borrow(|a| a.as_ref().unwrap().tabs);
+                let tab: Obj = msg_send![tabs, selectedTabViewItem];
+                let page: Obj = msg_send![tab, view];
+                let control: Obj = msg_send![page, viewWithTag:tag];
+                if control.is_null() {
+                    return Err(format!("Missing topic {title}."));
+                }
+                let scroll: Obj = msg_send![control, enclosingScrollView];
+                let clip: Obj = msg_send![scroll, contentView];
+                let visible: NSRect = msg_send![clip, bounds];
+                let frame: NSRect = msg_send![control, frame];
+                if frame.origin.y < visible.origin.y - 0.5
+                    || frame.origin.y + frame.size.height
+                        > visible.origin.y + visible.size.height + 0.5
+                {
+                    return Err(format!(
+                        "Topic {title} outside viewport {visible:?}, frame {frame:?}."
+                    ));
+                }
+            }
+            println!(
+                "Settings: {} native menu destinations reached their controls.",
+                preferences::TOPICS.len()
+            );
             let first: Obj = msg_send![class!(NSIndexSet), indexSetWithIndex:0usize];
             let _: () = msg_send![navigation, selectRowIndexes:first, byExtendingSelection:false];
             let content: Obj = msg_send![&panel, contentView];

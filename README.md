@@ -11,7 +11,11 @@ La interfaz funciona en **español e inglés**. Sigue el orden de idiomas prefer
 
 Solo cambia el idioma de AMSpace: no modifica macOS, los atajos ni las distribuciones guardadas. Los títulos de ventanas, nombres de aplicaciones y plantillas personales conservan su texto original.
 
-Ajustes abre en **General**, donde están el idioma, el inicio de sesión, las actualizaciones y el soporte. **Barra de menús** configura el indicador; **Ventanas**, el borde y el foco; **Mosaico** agrupa escenas, plantillas, gestos, pestañas y excepciones; **Atajos** reúne las combinaciones de teclado.
+## Ajustes
+
+El panel abre por primera vez en **General**. La barra lateral reúne cinco secciones. En **Barra de menús** puedes personalizar el indicador. **Ventanas** muestra cómo queda el borde al cambiar el color y el grosor. **Mosaico** agrupa escenas, plantillas, gestos, pestañas y excepciones. En **Atajos** puedes revisar las combinaciones de teclado.
+
+Usa **Ir a…** para saltar a cualquiera de los 16 destinos. Por ejemplo, **Ir a… → Colocación y gestos** abre Mosaico y desplaza la página hasta sus interruptores. Cuando vuelvas a abrir el panel en otra pantalla, se ajustará al espacio disponible y conservará la sección seleccionada.
 
 ## Contexto
 
