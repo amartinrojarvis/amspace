@@ -9,6 +9,20 @@ Antes del cambio se reprodujo el fallo en Espiral con cuatro ventanas AppKit de 
 - En depuración y en el paquete universal, `--check-tiling-interaction` superó 19 casos de divisores y 32 casos nuevos. En cada una de las ocho plantillas se probó salir de la zona sin confirmar, soltar tras una pulsación directa, recibir la pulsación tarde y recuperarse sin destinatario inicial. Se comprobó la visibilidad del panel antes de soltar y se contrastaron los tres marcos originales con Accesibilidad y WindowServer tras hacer flotante la cuarta ventana.
 - Las ventanas y el panel eran nativos. Se simularon los mínimos y las muestras del gesto. Se evitó manipular documentos de GridCraft. No se midieron los mínimos exactos del incidente original ni se probó en hardware Intel.
 
+### Comprobaciones del paquete y publicación
+
+El ejecutable universal superó los 15 diagnósticos de `./scripts/e2e.sh`, incluidos los 246 escenarios de arrastre y retorno de `--check-tab-close`. Se utilizó el primer arrastre aislado y se omitió la variante que exige cerrar la aplicación para probar traslados entre Spaces. Con dos pantallas físicas, `--check-tab-transfer` confirmó el apilado, la cancelación, el traslado de una pestaña oculta y el regreso independiente. `--check-window-motion` confirmó los tres destinos con Accesibilidad y WindowServer. Las 89 preferencias persistentes se mantuvieron intactas.
+
+[Versión estable 1.0.1](https://github.com/amartinrojarvis/amspace/releases/tag/v1.0.1) en `2d4c457` con [CI aprobada](https://github.com/amartinrojarvis/amspace/actions/runs/49143679083). Se descargaron los cuatro archivos de la versión sin autenticación. Coincidieron con los originales. Se verificaron las firmas Ed25519 del ZIP, DMG y catálogo. El paquete lleva firma ad hoc, sin Developer ID ni notarización.
+
+| Archivo | SHA-256 |
+|---|---|
+| ZIP de GitHub y copia inmutable en `updates/1.0.1/` | `5ceebb07b9528f8b4cbccd9041e4537d6636e538d74ab13b16b180a6d2805350` |
+| DMG, incluida la descarga de la última versión | `f5756946d143d73e398eda124a7b458df1a36536881189af63308693f73793ef` |
+| Catálogo público, sin compresión y con las cabeceras de Sparkle | `ae380270a4be0f11324fbddbf16772df696af15d27876ee4843c94c899434115` |
+
+Se montó el DMG público en modo de solo lectura y se comprobaron fondo, posiciones, guía, enlace a Aplicaciones y firma del paquete. En directorios aislados se ejecutó el diagnóstico en español desde una copia del DMG y en inglés tras sustituir una copia de la 1.0.0 por el contenido del ZIP público. Sparkle 2.10.1 con los datos de la 1.0.0 (144) y un identificador de prueba detectó la 1.0.1 (145) desde el catálogo público y confirmó la URL del ZIP. No se efectuó una instalación interactiva con reinicio sobre la aplicación en uso ni se probaron Gatekeeper o una nueva concesión de Accesibilidad en una cuenta limpia.
+
 ## AMSpace 1.0.0 · build 144 · 12 de diciembre de 2026
 
 Pruebas locales en Apple Silicon con macOS 27.2.1. El ejecutable universal contiene arm64 y x86_64. Se verificaron la firma ad hoc del paquete y las licencias incluidas.
