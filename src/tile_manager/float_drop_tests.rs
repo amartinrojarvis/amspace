@@ -8,7 +8,7 @@ fn gesture() -> Drag {
     Drag {
         id: 1,
         pid: std::process::id() as i32,
-        was_floating: false,
+        origin: DragOrigin::Tile,
         space: (1, 7),
         start,
         point: NSPoint::new(200., 45.),
@@ -168,7 +168,7 @@ fn release_rejects_reused_identity_changed_membership_area_and_model() {
     manager.windows.get_mut(&drag.id).unwrap().space = drag.space;
     manager.floating.insert(drag.id);
     assert!(!manager.float_drag_matches(&drag));
-    drag.was_floating = true;
+    drag.origin = DragOrigin::Floating;
     assert!(manager.float_drag_matches(&drag));
     manager.active_areas[0].1.size.width -= 20.;
     assert!(!manager.float_drag_matches(&drag));
@@ -430,4 +430,91 @@ fn a_candidate_only_gesture_waits_for_native_release_before_resolving() {
     let drag = manager.drag.as_mut().unwrap();
     drag.update_float_zone(point, Some(key), Some((key, area)), true);
     assert!(drag.float_released(true));
+}
+
+#[test]
+fn fourth_spiral_window_can_float_and_cannot_rejoin_until_its_minimum_fits() {
+    use objc2_foundation::NSSize;
+    let mut drag = gesture();
+    drag.area = rect(10., 41., 2540., 1334.);
+    drag.id = 4;
+    drag.origin = DragOrigin::OutsideGrid;
+    let mut desktop = Desktop::configured(Layout::Spiral, None);
+    desktop.reconcile_at(&[1, 2, 3], drag.area, 10., None);
+    let minimums = HashMap::from([
+        (1, NSSize::new(1265., 90.)),
+        (2, NSSize::new(120., 700.)),
+        (3, NSSize::new(640., 90.)),
+        (4, NSSize::new(640., 90.)),
+    ]);
+    let (frames, overflow) = reconcile_scan(
+        &mut desktop,
+        &[1, 2, 3, 4],
+        drag.area,
+        None,
+        &minimums,
+        &HashMap::new(),
+    )
+    .unwrap();
+    assert!(overflow);
+    assert_eq!(desktop.order, [1, 2, 3]);
+    drag.baseline = desktop.clone();
+    let mut m = manager_for(&drag);
+    m.minimum_sizes = minimums;
+    m.last_visible_windows = Some(HashSet::from([(drag.pid, 4)]));
+    assert_eq!(
+        m.drag_origin(4, &m.windows[&4], true),
+        Some(DragOrigin::OutsideGrid)
+    );
+    assert_eq!(m.drag_origin(4, &m.windows[&4], false), None);
+    assert!(!m.can_tile_drag(4, drag.space));
+    enter_zone(&mut drag);
+    assert!(m.float_drag_matches(&drag));
+    assert!(!m.floating.contains(&4));
+    let from = rect(1285., 751., 640., 624.);
+    m.verifications.insert(3, Verification::new(frames[2].1));
+    m.toggle_float_window(4, from, drag.area).unwrap();
+    assert!(m.verifications.contains_key(&3));
+    assert_eq!(
+        m.drag_origin(4, &m.windows[&4], true),
+        Some(DragOrigin::Floating)
+    );
+    assert!(!m.float_drag_matches(&drag));
+    assert!(m.toggle_float_window(4, from, drag.area).is_err());
+    assert!(m.floating.contains(&4));
+    assert!(m.desktops[&drag.space] == desktop);
+    assert_eq!(
+        m.desktops[&drag.space].window_frames(drag.area, 10.),
+        frames
+    );
+    m.desktops.get_mut(&drag.space).unwrap().remove(3);
+    m.toggle_float_window(4, from, drag.area).unwrap();
+    assert_eq!(
+        m.drag_origin(4, &m.windows[&4], true),
+        Some(DragOrigin::Tile)
+    );
+}
+
+#[test]
+fn a_retained_window_or_hidden_tab_cannot_claim_the_overflow_gesture() {
+    let drag = gesture();
+    let mut m = manager_for(&drag);
+    m.desktops.get_mut(&drag.space).unwrap().remove(drag.id);
+    let origin = |m: &Manager| m.drag_origin(drag.id, &m.windows[&drag.id], true);
+    assert_eq!(origin(&m), None);
+    m.last_visible_windows = Some(HashSet::from([(drag.pid + 1, drag.id)]));
+    assert_eq!(origin(&m), None);
+    m.last_visible_windows = Some(HashSet::from([(drag.pid, drag.id)]));
+    m.inactive_tabs.insert(drag.id);
+    assert_eq!(origin(&m), None);
+    m.inactive_tabs.clear();
+    assert_eq!(origin(&m), Some(DragOrigin::OutsideGrid));
+    let mut grouped = drag
+        .baseline
+        .proposed_drop(1, DropIntent::Group(2), drag.area, 10.)
+        .unwrap();
+    grouped.select_tab(2);
+    assert!(grouped.is_hidden_tab(1));
+    m.desktops.insert(drag.space, grouped);
+    assert_eq!(origin(&m), None);
 }

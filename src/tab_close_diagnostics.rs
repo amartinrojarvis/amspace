@@ -972,6 +972,7 @@ fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Resu
 pub fn check(mode: &str) -> Result<(), String> {
     let scenes_only = mode == "--check-work-scenes";
     let focus_only = mode == "--check-tab-focus";
+    let four_windows = focus_only || mode == "--check-tiling-interaction";
     if !ax::trusted() {
         return Err(
             "El diagnóstico de cierre necesita Accesibilidad; no modifica permisos.".into(),
@@ -997,7 +998,7 @@ pub fn check(mode: &str) -> Result<(), String> {
             .args((mode == "--check-first-drag").then_some("--cold-drag-fixture"))
             .args(isolated.then_some("--isolated-first-drag"))
             .args(two_displays.then_some("--second-scene-display"))
-            .args(focus_only.then_some("--shared-app-tabs"))
+            .args(four_windows.then_some("--shared-app-tabs"))
             .args(
                 matches!(mode, "--check-floating-tabs" | "--check-floating-transfer")
                     .then_some("--float-overlap-fixture"),
@@ -1023,7 +1024,7 @@ pub fn check(mode: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let expected = if two_displays {
         5
-    } else if focus_only {
+    } else if four_windows {
         4
     } else {
         3
@@ -1063,7 +1064,7 @@ pub fn check(mode: &str) -> Result<(), String> {
             })
             .map(|(key, _)| key.1)
             .ok_or("El diagnóstico necesita un escritorio normal visible.")?;
-        for &id in &ids[..2] {
+        for &id in &ids {
             if spaces::window_space(id) != Some(destination)
                 && !crate::window_move::park_diagnostic_fixture(pid, id, destination)
             {
@@ -1071,7 +1072,7 @@ pub fn check(mode: &str) -> Result<(), String> {
             }
         }
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !ids[..2]
+        while !ids
             .iter()
             .all(|&id| spaces::window_space(id) == Some(destination))
         {

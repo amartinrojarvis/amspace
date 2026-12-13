@@ -256,6 +256,8 @@ La miniatura «Ahora» muestra la distribución vigente de los huecos en la pant
 
 También puedes **arrastrar una ventana al recuadro que aparece en el centro superior de la pantalla**: muestra **Hacer flotante** o **Volver al mosaico** según su estado. Lleva el cursor dentro; el recuadro se resalta y **soltar confirma**. Salir del recuadro cancela esa acción: el arrastre ordinario mantiene su comportamiento de colocar/apilar/intercambiar. Solo aparece al mover realmente una ventana, no al seleccionar contenido ni redimensionar. Sustituye a la agitación y puede deshabilitarse en **Ajustes → Mosaico → Zona superior: flotante / mosaico**. Reutiliza las animaciones existentes y no añade un temporizador en reposo.
 
+Si el tamaño mínimo de una ventana nueva le impide entrar en el mosaico, también puedes arrastrarla a **Hacer flotante**. Las demás ventanas conservan su distribución. Funciona con las ocho plantillas.
+
 Si la plantilla no tiene espacio suficiente para recuperarla, la ventana sigue flotante y se muestra un aviso; no se fuerza un tamaño ilegible ni se pierde su posición.
 
 Al pasar explícitamente a flotante, mediante el atajo, la zona superior o el menú de una pestaña, la ventana se centra en el área útil de su pantalla y adapta su tamaño: amplía las pequeñas y deja margen alrededor de las muy grandes, respetando los límites de la aplicación. No añade sondeo ni temporizadores. Las ventanas abiertas durante «Mostrar escritorio» quedan flotantes sin esta recolocación; las que ya eran flotantes conservan su estado y geometría al volver al mosaico.

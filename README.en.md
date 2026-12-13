@@ -245,6 +245,8 @@ With many saved templates, the gallery scrolls vertically instead of shrinking c
 
 You can also **drag a window to the card that appears at the top center of the display**: it shows **Make floating** or **Return to tiling** according to its current state. Move the pointer inside; the card highlights and **releasing confirms**. Leaving cancels that action: the ordinary placement/stack/swap behavior remains available elsewhere. It appears only during a real window move, not content selection or resizing. This replaces shaking and can be disabled in **Settings → Tiling → Top zone: floating / tiling**. It reuses existing animations and adds no idle timer.
 
+If a new window cannot fit in the layout at its minimum size, you can still drag it to **Make floating**. The other windows stay in place. This works with all eight templates.
+
 If the template cannot accommodate it, the window stays floating and a notice explains why; its position is preserved instead of forcing an unreadable size.
 
 Explicitly floating a window through the shortcut, the top drop zone or a tab's menu centers it within its display's usable area and adjusts its size: small windows grow, while very large windows leave a visible margin, subject to the application's own size limits. This adds no polling or timers. Windows opened during Show Desktop become floating without this repositioning; previously floating windows keep their state and geometry when returning to the mosaic.

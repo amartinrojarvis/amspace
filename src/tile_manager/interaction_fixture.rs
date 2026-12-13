@@ -387,7 +387,7 @@ pub(super) fn check(
                 started.elapsed().as_secs_f64() * 1000.
             );
         }
-        Ok(())
+        super::drag_diagnostics::check_overflow(manager, prefs, ids, key, area)
     })();
     unsafe {
         let _: () = msg_send![&defaults,removePersistentDomainForName:&*suite];

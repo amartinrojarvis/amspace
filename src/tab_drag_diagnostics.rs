@@ -978,7 +978,7 @@ fn check_destinations(
                 manager.drag = Some(Drag {
                     id: ids[2],
                     pid: manager.windows[&ids[2]].pid,
-                    was_floating: false,
+                    origin: DragOrigin::Tile,
                     space,
                     start: frame,
                     point: NSPoint::new(frame.origin.x + 20., frame.origin.y + 20.),
@@ -1221,11 +1221,9 @@ fn check_native_boundaries(
             if !visible || !manager.floating.contains(&id) {
                 return Err("El recuadro de retorno no estaba visible antes de soltar".into());
             }
-            if !manager
-                .drag
-                .as_ref()
-                .is_some_and(|drag| drag.id == id && drag.start == start && drag.was_floating)
-            {
+            if !manager.drag.as_ref().is_some_and(|drag| {
+                drag.id == id && drag.start == start && drag.origin == DragOrigin::Floating
+            }) {
                 return Err(
                     "El primer arrastre flotante perdió su geometría anterior al down".into(),
                 );
@@ -1751,4 +1749,156 @@ fn check_native_rejections(
         "PASS E2E: hover nativo explica grupo lleno y mínimos, sin resaltar, interceptar input ni mutar el mosaico."
     );
     Ok(2)
+}
+
+/// Only disposable windows are moved. Inject the minimums learned by the
+/// manager, then check real AX geometry, compositing and the native overlay.
+pub(super) fn check_overflow(
+    manager: &mut Manager,
+    prefs: Obj,
+    ids: &[u32],
+    space: Workspace,
+    area: NSRect,
+) -> Result<(), String> {
+    use objc2_foundation::NSSize;
+    let id = ids[3];
+    let pid = manager.windows[&id].pid;
+    let card = float_drop::frame(area).ok_or("Sin zona superior")?;
+    let release = NSPoint::new(card.origin.x + card.size.width / 2., card.origin.y + 35.);
+    let start = geometry(manager, id)?;
+    let down = NSPoint::new(start.origin.x + 82., start.origin.y + 16.);
+    let mut moved = start;
+    moved.origin = NSPoint::new(release.x - 82., release.y - 16.);
+    let grab = crate::tile_mouse::Grab {
+        pid,
+        id,
+        frame: start,
+    };
+    let position = |m: &mut Manager, frame| -> Result<(), String> {
+        if !ax::set_frame(m.windows[&id].element.0, frame) {
+            return Err("AX rechazó el movimiento de la ventana sin hueco.".into());
+        }
+        finish_placements(m, &[(id, frame)])
+    };
+    let visible = |m: &Manager| {
+        m.float_overlay
+            .as_ref()
+            .is_some_and(|overlay| unsafe { msg_send![&*overlay.panel, isVisible] })
+    };
+    manager.set_reduce_motion(false);
+    manager.last_visible_windows = Some(ids.iter().map(|&id| (pid, id)).collect());
+    for layout in Layout::ALL {
+        let mut desktop = Desktop::configured(layout, None);
+        desktop.max_group_tabs = max_group_tabs(prefs);
+        desktop.reconcile_at(&ids[..3], area, 10., None);
+        // In Spiral the last two documents cannot share the final split.
+        // On the other templates force just the arrival to exceed capacity.
+        let minimums = if layout == Layout::Spiral {
+            let limit = if area.size.width >= area.size.height {
+                NSSize::new(area.size.width * 0.53, 120.)
+            } else {
+                NSSize::new(160., area.size.height * 0.53)
+            };
+            HashMap::from([(ids[2], limit), (id, limit)])
+        } else {
+            HashMap::from([(id, area.size)])
+        };
+        let (mut expected, overflow) =
+            reconcile_scan(&mut desktop, ids, area, None, &minimums, &HashMap::new())?;
+        if !overflow || desktop.order != ids[..3] {
+            return Err(format!(
+                "{layout:?}: no se reprodujo el desbordamiento: {:?}",
+                desktop.order
+            ));
+        }
+        expected.push((
+            id,
+            crate::tiling::floating_frame(moved, area).ok_or("Sin marco flotante")?,
+        ));
+        prepare_model(manager, space, area, desktop.clone(), false)?;
+        manager.minimum_sizes = minimums;
+        for (case, event, delayed) in [
+            ("salida", Some(grab), false),
+            ("directo", Some(grab), false),
+            (
+                "tardío",
+                Some(crate::tile_mouse::Grab {
+                    frame: moved,
+                    ..grab
+                }),
+                true,
+            ),
+            ("sin destinatario", None, true),
+        ] {
+            manager.floating.remove(&id);
+            manager.last_area_update = Some(Instant::now());
+            position(manager, start)?;
+            manager.observed_frames.insert(
+                id,
+                ObservedFrame {
+                    pid,
+                    space,
+                    area,
+                    frame: start,
+                },
+            );
+            if delayed {
+                position(manager, moved)?;
+            }
+            manager.mouse_event(prefs, true, down, event);
+            if !delayed {
+                manager.mouse_motion(prefs, release, Duration::from_millis(16));
+                if visible(manager) {
+                    return Err(format!("{layout:?}: zona sin movimiento de ventana."));
+                }
+                position(manager, moved)?;
+            }
+            manager.mouse_motion(prefs, release, Duration::from_millis(16));
+            if !visible(manager)
+                || !manager.drag.as_ref().is_some_and(|d| {
+                    d.id == id && d.float_hover && d.origin == DragOrigin::OutsideGrid
+                })
+                || manager.floating.contains(&id)
+                || manager.desktops[&space] != desktop
+            {
+                return Err(format!(
+                    "{layout:?}, {case}: falta Hacer flotante antes de soltar (visible={}, captura={:?}, esperada={id}).",
+                    visible(manager),
+                    manager.drag.as_ref().map(|d| d.id)
+                ));
+            }
+            let cancel = case == "salida";
+            let end = if cancel { down } else { release };
+            if cancel {
+                manager.mouse_motion(prefs, end, Duration::from_millis(16));
+                if manager
+                    .drag
+                    .as_ref()
+                    .is_none_or(|d| d.drop.is_some() || d.float_hover)
+                {
+                    return Err(format!(
+                        "{layout:?}: salir de la zona propuso otro destino."
+                    ));
+                }
+            }
+            manager.mouse_event(prefs, false, end, None);
+            if visible(manager)
+                || manager.floating.contains(&id) == cancel
+                || manager.desktops[&space] != desktop
+                || manager.pending_drop.is_some()
+            {
+                return Err(format!(
+                    "{layout:?}, {case}: resultado incorrecto al soltar: {:?}",
+                    manager.interaction_error
+                ));
+            }
+            if !cancel {
+                finish_placements(manager, &expected)?;
+            }
+        }
+        println!(
+            "PASS: {layout:?}, cuarta ventana sin hueco: salida sin cambios, zona visible y flotante al primer intento con down directo, tardío y sin destinatario. Tres marcos intactos en AX y WindowServer."
+        );
+    }
+    Ok(())
 }

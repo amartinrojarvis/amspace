@@ -295,11 +295,20 @@ impl Managed {
         ))
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragOrigin {
+    Tile,
+    Floating,
+    // A managed, visible window missed a slot (e.g. minimum size).
+    // Only the explicit top drop zone can take ownership of this drag.
+    OutsideGrid,
+}
+
 #[derive(Clone)]
 struct Drag {
     id: u32,
     pid: i32,
-    was_floating: bool,
+    origin: DragOrigin,
     space: Workspace,
     start: NSRect,
     point: NSPoint,
@@ -3820,6 +3829,14 @@ impl Manager {
             .desktops
             .get(&destination)
             .ok_or(crate::i18n::tr("El escritorio ya no está disponible."))?;
+        // Floating an overflow window removes no leaf. Replacing an unchanged
+        // desktop would cancel unrelated placements and lose the size limit
+        // we need to validate an immediate return to the grid.
+        let outside = !floating
+            && self
+                .desktops
+                .get(&source)
+                .is_some_and(|d| !d.order.contains(&id) && d.tab_role(id).is_none());
         let proposed = if floating {
             Some(
                 arrival_proposal(desktop, id, None, current, Some(&self.minimum_sizes)).ok_or(
@@ -3828,14 +3845,14 @@ impl Manager {
                     ),
                 )?,
             )
-        } else if source == destination {
+        } else if source == destination && !outside {
             let mut proposed = desktop.clone();
             proposed.remove(id);
             Some(proposed)
         } else {
-            None // Floating onto another display must not disturb its layout.
+            None
         };
-        let mut old_source = if source != destination {
+        let mut old_source = if source != destination && !outside {
             Some(
                 self.desktops
                     .get(&source)
@@ -3883,7 +3900,9 @@ impl Manager {
         } else {
             self.floating.insert(id);
             self.inactive_tabs.remove(&id);
-            self.minimum_sizes.remove(&id);
+            if !outside {
+                self.minimum_sizes.remove(&id);
+            }
             self.transition_from(id, from, target);
         }
         // Returning to tile uses the regular reconciliation/animation path.
@@ -3892,11 +3911,11 @@ impl Manager {
     }
 
     fn float_drag_matches(&self, drag: &Drag) -> bool {
-        self.windows
-            .get(&drag.id)
-            .is_some_and(|window| window.pid == drag.pid && window.space == drag.space)
-            && self.floating.contains(&drag.id) == drag.was_floating
-            && self.desktops.get(&drag.space) == Some(&drag.baseline)
+        self.windows.get(&drag.id).is_some_and(|window| {
+            window.pid == drag.pid
+                && window.space == drag.space
+                && self.drag_origin(drag.id, window, true) == Some(drag.origin)
+        }) && self.desktops.get(&drag.space) == Some(&drag.baseline)
             && self
                 .active_areas
                 .iter()
@@ -3940,6 +3959,27 @@ impl Manager {
         }
         self.toggle_float_at(drag.id, frame, destination, target_area)
     }
+    fn drag_origin(&self, id: u32, window: &Managed, float_enabled: bool) -> Option<DragOrigin> {
+        if self.can_tile_drag(id, window.space) {
+            return Some(DragOrigin::Tile);
+        }
+        if !float_enabled || self.inactive_tabs.contains(&id) {
+            return None;
+        }
+        if self.floating.contains(&id) {
+            return Some(DragOrigin::Floating);
+        }
+        // Keep the distinction between an explicit float and a window waiting
+        // for enough room. A retained window from a hidden Space is not a hit.
+        let desktop = self.desktops.get(&window.space)?;
+        (!desktop.is_hidden_tab(id)
+            && self
+                .last_visible_windows
+                .as_ref()
+                .is_some_and(|visible| visible.contains(&(window.pid, id))))
+        .then_some(DragOrigin::OutsideGrid)
+    }
+
     fn can_tile_drag(&self, id: u32, space: Workspace) -> bool {
         !self.floating.contains(&id)
             && self
@@ -4360,7 +4400,10 @@ impl Manager {
     ) -> Option<()> {
         // Move and resize overlays have separate owners. In particular, the
         // disabled resize preview must never hide an active move destination.
-        let drag = self.drag.as_mut().filter(|d| d.resized)?;
+        let drag = self
+            .drag
+            .as_mut()
+            .filter(|d| d.resized && d.origin == DragOrigin::Tile)?;
         let (space, id) = (drag.space, drag.id);
         let near_only =
             !final_sample && !preview && !self.live.wanted() && !drag.magnet.edge_active();
@@ -5218,15 +5261,10 @@ impl Manager {
                 })
                 .and_then(|(pid, id)| {
                     self.windows.get(&id).and_then(|w| {
-                        if w.pid != pid
-                            || !(self.can_tile_drag(id, w.space)
-                                || (capture_float
-                                    && self.floating.contains(&id)
-                                    && !self.inactive_tabs.contains(&id)))
-                            || !active.iter().any(|(s, _)| *s == w.space)
-                        {
+                        if w.pid != pid || !active.iter().any(|(s, _)| *s == w.space) {
                             return None;
                         }
+                        let origin = self.drag_origin(id, w, capture_float)?;
                         let frame = grab
                             .filter(|grab| grab.id == id && grab.pid == pid)
                             .map(|grab| grab.frame)
@@ -5263,7 +5301,7 @@ impl Manager {
                         Some(Drag {
                             id,
                             pid,
-                            was_floating: self.floating.contains(&id),
+                            origin,
                             space: w.space,
                             start: frame,
                             point: p,
@@ -5290,23 +5328,25 @@ impl Manager {
                 .windows
                 .iter()
                 .filter_map(|(id, w)| {
-                    let floating = self.floating.contains(id);
-                    let recover_float = floating
-                        && capture_float
-                        && !self.drag.as_ref().is_some_and(|drag| drag.was_floating)
-                        && !self.inactive_tabs.contains(id)
-                        && !self.transitions.contains_key(id)
-                        && !self.verifications.contains_key(id);
-                    if self.drag.as_ref().is_some_and(|drag| drag.id == *id)
-                        || !(recover_float || self.can_tile_drag(*id, w.space))
-                    {
+                    if self.drag.as_ref().is_some_and(|drag| drag.id == *id) {
                         return None;
                     }
                     let area = active.iter().find(|(key, _)| *key == w.space)?.1;
-                    let frame = if recover_float {
-                        // Proximity alone cannot select an overlapping float. Start
-                        // from its settled frame; resolve_gesture requires movement
-                        // of this specific window before it can own the card.
+                    let origin = self.drag_origin(*id, w, capture_float)?;
+                    let frame = if origin != DragOrigin::Tile {
+                        // Never let an overlapping window without a slot steal
+                        // an identified press. With missing metadata, demand a
+                        // settled baseline and movement of this exact window.
+                        if (origin == DragOrigin::OutsideGrid && grab.is_some())
+                            || self
+                                .drag
+                                .as_ref()
+                                .is_some_and(|d| d.origin != DragOrigin::Tile)
+                            || self.transitions.contains_key(id)
+                            || self.verifications.contains_key(id)
+                        {
+                            return None;
+                        }
                         let observed = self.observed_frames.get(id)?;
                         if observed.pid != w.pid
                             || observed.space != w.space
@@ -5337,7 +5377,7 @@ impl Manager {
                     Some(Drag {
                         id: *id,
                         pid: w.pid,
-                        was_floating: floating,
+                        origin,
                         space: w.space,
                         start: frame,
                         point: p,
@@ -5398,7 +5438,8 @@ impl Manager {
                     let valid =
                         self.windows.get(&drag.id).is_some_and(|window| {
                             window.pid == drag.pid && window.space == drag.space
-                        }) && self.floating.contains(&drag.id) == drag.was_floating
+                        }) && self.floating.contains(&drag.id)
+                            == (drag.origin == DragOrigin::Floating)
                             && self.desktops.get(&drag.space) == Some(&drag.baseline);
                     if !valid || crate::focus::secure_input() {
                         self.cancel_drag();
@@ -5415,16 +5456,18 @@ impl Manager {
                                 .find(|(key, _)| Some(*key) == pointer_workspace),
                             float_enabled,
                         )
-                        .map(|(frame, highlighted)| (frame, drag.was_floating, highlighted));
+                        .map(|(frame, highlighted)| {
+                            (frame, drag.origin == DragOrigin::Floating, highlighted)
+                        });
                 }
-                if drag.moved || drag.resized {
+                if (drag.moved || drag.resized) && drag.origin != DragOrigin::OutsideGrid {
                     self.dirty |= !self.transitions.is_empty() || !self.verifications.is_empty();
                     self.transitions.clear();
                     self.verifications.clear();
                 }
                 if drag.moved
                     && !drag.resized
-                    && !drag.was_floating
+                    && drag.origin == DragOrigin::Tile
                     && !drag.float_hover
                     && (p.x - drag.point.x).abs() + (p.y - drag.point.y).abs() > 12.
                 {
@@ -5571,7 +5614,11 @@ impl Manager {
                         self.interaction_error = Some(error.into());
                     }
                 }
-            } else if drag.moved && !drag.resized && !self.floating.contains(&drag.id) {
+            } else if drag.moved
+                && !drag.resized
+                && drag.origin == DragOrigin::Tile
+                && !self.floating.contains(&drag.id)
+            {
                 let selected = drag
                     .drop
                     .filter(|(key, _)| Some(*key) == pointer_workspace)
@@ -5601,7 +5648,7 @@ impl Manager {
                     && !drag.resized
                     && !drag.float_hover
                     && self.pending_drop.is_none()
-                    && !drag.was_floating
+                    && drag.origin == DragOrigin::Tile
                 {
                     self.queue_direct(drag.space, drag.id);
                 }
@@ -8310,7 +8357,7 @@ mod tests {
         let drag = Drag {
             id: 30,
             pid: 1,
-            was_floating: false,
+            origin: DragOrigin::Tile,
             space: key,
             start: frame,
             point: NSPoint::new(frame.origin.x + 50., frame.origin.y),
@@ -10514,7 +10561,7 @@ mod tests {
         Drag {
             id: 1,
             pid: 1,
-            was_floating: false,
+            origin: DragOrigin::Tile,
             space: (1, 7),
             start: rect(10., 40., 1500., 800.),
             point: NSPoint::new(200., 45.),

@@ -1,3 +1,14 @@
+## AMSpace 1.0.1 · build 145 · 13 de diciembre de 2026
+
+### Arrastre de una ventana sin hueco
+
+Antes del cambio se reprodujo el fallo en Espiral con cuatro ventanas AppKit de prueba. El tamaño mínimo impedía dividir el último hueco. La cuarta ventana seguía visible y gestionada, pero el gestor de arrastre solo reconocía ventanas con hueco o ya flotantes. La prueba detectó que faltaban tanto la captura de la ventana como el recuadro «Hacer flotante» antes de soltar.
+
+- En Apple Silicon con macOS 27.2.1, `./scripts/check.sh` completó formato, Clippy, 364 pruebas y validación del plist. Quedaron 12 pruebas ignoradas con requisitos específicos. Las regresiones cubren la vuelta cuando vuelve a haber espacio, la conservación de verificaciones pendientes, la zona desactivada, un PID distinto y las pestañas ocultas.
+- `./scripts/bundle.sh --universal` generó arm64 y x86_64 con firma ad hoc verificada. El ejecutable tiene SHA-256 `592d40600b7e08e2c2b061ef7920f8295b3ea12834f7e926cab37808d706c90e`.
+- En depuración y en el paquete universal, `--check-tiling-interaction` superó 19 casos de divisores y 32 casos nuevos. En cada una de las ocho plantillas se probó salir de la zona sin confirmar, soltar tras una pulsación directa, recibir la pulsación tarde y recuperarse sin destinatario inicial. Se comprobó la visibilidad del panel antes de soltar y se contrastaron los tres marcos originales con Accesibilidad y WindowServer tras hacer flotante la cuarta ventana.
+- Las ventanas y el panel eran nativos. Se simularon los mínimos y las muestras del gesto. Se evitó manipular documentos de GridCraft. No se midieron los mínimos exactos del incidente original ni se probó en hardware Intel.
+
 ## AMSpace 1.0.0 · build 144 · 12 de diciembre de 2026
 
 Pruebas locales en Apple Silicon con macOS 27.2.1. El ejecutable universal contiene arm64 y x86_64. Se verificaron la firma ad hoc del paquete y las licencias incluidas.
