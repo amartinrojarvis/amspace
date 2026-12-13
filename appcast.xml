@@ -1,25 +1,17 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.0.0</title><pubDate>Sat, 12 Dec 2026 18:42:39 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.0.0
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.0.1</title><pubDate>Sun, 13 Dec 2026 17:56:28 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.0.1 — Hacer flotante cuando no queda hueco
 
-Ajustes estrena un panel compacto. El menú «Ir a…» te lleva directamente a 16 opciones, desde el idioma hasta los gestos y las pestañas. En Ventanas puedes ver el color y el grosor del borde mientras los ajustas.
-
-Mosaico calcula las distribuciones con menos trabajo y acota las esperas cuando una aplicación tarda en responder. También mejora la recuperación tras cambios de escritorio, de pantalla y de ventanas durante sesiones largas.
-
-Se conservan tus preferencias, atajos, plantillas y escenas.
+Si una ventana nueva no cabe en el mosaico por su tamaño mínimo, ahora puedes arrastrarla al centro superior de la pantalla y soltarla en «Hacer flotante» al primer intento. Las demás ventanas conservan su distribución. La corrección se aplica a las ocho plantillas.
 
 English
 
-The new compact Settings panel has a “Go to…” menu with 16 destinations, from language to gestures and tabs. Windows previews the border color and thickness as you adjust them.
-
-Tiling does less work when calculating layouts and limits how long it waits for unresponsive apps. It also recovers more reliably as desktops, displays and windows change during long sessions.
-
-Your preferences, shortcuts, layouts and scenes carry over.
+If a new window is too large to fit in the layout at its minimum size, you can now drag it to the top center of the display and drop it on “Make floating” on the first try. The other windows stay in place. This fix applies to all eight templates.
 
 Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
 macOS puede pedirte que vuelvas a conceder Accesibilidad / macOS may ask you to grant Accessibility again.
 https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.0.0/AMSpace-universal.zip" length="4029729" type="application/octet-stream" sparkle:version="144" sparkle:shortVersionString="1.0.0" sparkle:edSignature="Pw3k8Grw00ZELWsk3OnYQpBBLZqiG7fiDvXM+Fzv3CI1/01RR4xPg07Y9ekonPVLzsUUBMnXYWp+xoZs4pAZAg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: OBMLM6M2s91O2gWfdQmBEdulR9N0TtE1nuvY6FBtREXTIQHHwYOruBSl5vN/hHpw4WaJ3XB4nTw7T9KFxT2gBg==
-length: 2347
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.0.1/AMSpace-universal.zip" length="4050322" type="application/octet-stream" sparkle:version="145" sparkle:shortVersionString="1.0.1" sparkle:edSignature="HwT2uqsv6XO77S0tQypSs+bm4+FaNG/FNFPzVxesN6heBAyS9wHM+MiNSaEKuEhwz230H5hYE56Z1eJnvR6YBA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: VJ0fLFR4yKX3PKLXkYEjLA3gpzegeSWfZ7MJmLs2VA3iBwTsgwpBecafpTo7xycd6GEiGCg5PHqM1G2MIpNmCA==
+length: 1965
 -->
