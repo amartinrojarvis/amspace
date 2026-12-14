@@ -22,6 +22,7 @@ pub(super) const TOPICS: &[(SettingsPage, isize, &str)] = &[
     (SettingsPage::Windows, 1, "Borde de la ventana activa"),
     (SettingsPage::Windows, 2, "Enfocar al pasar el cursor"),
     (SettingsPage::Windows, 170, "Actividad en segundo plano"),
+    (SettingsPage::Mosaic, 180, "Organización inteligente"),
     (SettingsPage::Mosaic, 130, "Escenas de trabajo"),
     (SettingsPage::Mosaic, 77, "Distribuciones predeterminadas"),
     (SettingsPage::Mosaic, 41, "Mosaico en este escritorio"),

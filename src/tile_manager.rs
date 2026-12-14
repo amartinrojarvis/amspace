@@ -136,13 +136,16 @@ pub struct PickerContext {
 }
 impl PickerContext {
     pub fn proposal(&self, layout: Layout) -> Option<Desktop> {
+        self.preview(layout).map(|p| p.0)
+    }
+    pub(crate) fn preview(&self, layout: Layout) -> Option<(Desktop, Vec<(u32, NSRect)>)> {
         let mut desktop = self.desktop.clone();
         let frames = desktop.reset_template_frames(layout, self.area);
         (frames.len() == desktop.order.len()).then_some(())?;
         frames
             .iter()
             .all(|(_, r)| r.size.width >= 120. && r.size.height >= 90.)
-            .then_some(desktop)
+            .then_some((desktop, frames))
     }
 }
 pub fn max_group_tabs(defaults: Obj) -> usize {
@@ -4647,6 +4650,12 @@ impl Manager {
             );
         }
         self.desktops.insert(context.workspace, proposed);
+        crate::smart_layout::template(defaults, context, layout, |id| {
+            self.windows
+                .get(&id)
+                .filter(|w| w.space == context.workspace)
+                .map(|w| w.pid)
+        });
         self.remember_organization(before);
         self.invalidate();
         true
@@ -5767,9 +5776,14 @@ impl Manager {
                                 );
                             }
                             if drop.source == drop.destination
-                                && matches!(drop.intent, Some(DropIntent::Group(_)))
+                                && let Some(DropIntent::Group(target)) = drop.intent
                             {
                                 self.remember_group(drop.destination, &proposed);
+                                if let (Some(a), Some(b)) =
+                                    (self.windows.get(&drop.id), self.windows.get(&target))
+                                {
+                                    crate::smart_layout::stack(defaults, a.pid, b.pid);
+                                }
                             }
                             self.desktops.insert(drop.destination, proposed);
                             if let Some(w) = self.windows.get_mut(&drop.id) {

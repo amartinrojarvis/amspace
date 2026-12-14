@@ -343,6 +343,72 @@ pub(crate) fn check_localizations() -> Result<(), String> {
                 }
                 pump(0.08);
                 capture_window(&panel, &format!(".cache/locale-{code}-settings-{page}.png"))?;
+                if section == SettingsPage::Mosaic {
+                    let content: Obj = msg_send![&panel, contentView];
+                    let field: Obj = msg_send![content,viewWithTag:180isize];
+                    if field.is_null() {
+                        return Err("Missing smart settings".into());
+                    }
+                    let d = Retained::as_ptr(&defaults) as Obj;
+                    use crate::smart_layout as learn;
+                    let pid = std::process::id() as i32;
+                    let id =
+                        crate::tile_rules::application_id(pid).ok_or("Missing fixture app ID")?;
+                    for mode in [2isize, 1, 0] {
+                        let _: () = msg_send![field,selectItemAtIndex:mode];
+                        let _: bool = msg_send![field,sendAction:sel!(change:),to:&*target];
+                        if crate::smart_layout::mode(d) != mode {
+                            return Err("Smart mode failed".into());
+                        }
+                        learn::stack(d, pid, pid);
+                        if mode == 2 {
+                            learn::stack(d, pid, pid);
+                            if learn::frequent(d, pid, &[pid]) != Some(0)
+                                || learn::frequent(d, pid, &[pid, pid]).is_some()
+                            {
+                                return Err("Ambiguous stack advice".into());
+                            }
+                            let alert = super::smart::inspection(d);
+                            let scroll: Obj = msg_send![&alert, accessoryView];
+                            let view: Obj = msg_send![scroll, documentView];
+                            let value: *mut NSString = msg_send![view, string];
+                            if !value.as_ref().is_some_and(|s| s.to_string().contains(&id)) {
+                                return Err("Missing private pattern in review".into());
+                            }
+                            learn::exclude(d, &id, true);
+                            learn::stack(d, pid, pid);
+                            learn::exclude(d, &id, false);
+                            if !learn::read(d).is_empty() {
+                                return Err("Exclusion failed".into());
+                            }
+                            let area = rect(0., 0., 4200., 3300.);
+                            let mut desktop = crate::tiling::Desktop::default();
+                            desktop.reconcile_at(&[1, 2, 3, 4], area, 10., None);
+                            let context = crate::tile_manager::PickerContext {
+                                area,
+                                desktop,
+                                workspace: (0, 0),
+                            };
+                            for _ in 0..2 {
+                                learn::template(d, &context, crate::tiling::Layout::Grid, |_| {
+                                    Some(pid)
+                                });
+                            }
+                            let owners = [(pid, 1), (pid, 2), (pid, 3), (pid, 4)];
+                            if !learn::advice(d, &context, &owners, &mut vec![]).is_some_and(|a| {
+                                a.learned && a.layout == Some(crate::tiling::Layout::Grid)
+                            }) {
+                                return Err("Missing learned choice".into());
+                            }
+                            let clear: Obj = msg_send![content,viewWithTag:182isize];
+                            let _: bool = msg_send![clear,sendAction:sel!(change:),to:&*target];
+                        }
+                        if !learn::read(d).is_empty() {
+                            return Err("Unexpected retained patterns".into());
+                        }
+                    }
+                    capture_window(&panel, &format!(".cache/locale-{code}-settings-smart.png"))?;
+                }
                 if section == SettingsPage::Windows {
                     let content: Obj = msg_send![&panel, contentView];
                     let field: Obj = msg_send![content,viewWithTag:170isize];

@@ -94,7 +94,7 @@ impl Guide {
                         (
                             crate::i18n::tr("Qué permanece en tu Mac"),
                             crate::i18n::tr(
-                                "AMSpace no necesita Grabación de pantalla ni incluye telemetría. Las preferencias se guardan localmente. Las comprobaciones de actualización de Sparkle consultan el catálogo y descargan paquetes publicados en GitHub; puedes desactivar la búsqueda automática en Ajustes → General.",
+                                "AMSpace no necesita Grabación de pantalla ni incluye telemetría. En Mosaico, el aprendizaje opcional guarda patrones de apps en preferencias locales. Puedes consultarlos y borrarlos. Las comprobaciones de actualización de Sparkle consultan el catálogo y descargan paquetes publicados en GitHub; puedes desactivar la búsqueda automática en Ajustes → General.",
                             ),
                         ),
                         (

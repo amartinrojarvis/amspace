@@ -1,3 +1,11 @@
+## AMSpace 1.2.0 (148) · Organización inteligente · compilación local del 14 de diciembre de 2026
+
+- `./scripts/check.sh` pasó formato, Clippy, 380 pruebas y plist. Quedaron 12 pruebas ignoradas con requisitos específicos. Cinco pruebas nuevas cubren puntuación, mínimos, estabilidad, ambigüedad, límite de registros, datos inválidos, consentimiento y borrado en un dominio aislado.
+- `./scripts/bundle.sh --universal` produjo arm64 y x86_64. Se verificó la firma ad hoc tras extraer el ZIP local y el SHA-256 del ejecutable coincidió con el original, `edf20963a83d832f0c016e54d3fb9491f03cd91e23e1b2e1cdeb65a36ccf82ef`. Sin publicación ni cambios de catálogo.
+- En macOS 27.2.1 sobre Apple Silicon se revisaron las capturas del panel en español e inglés. El diagnóstico de localización recorrió 18 destinos y usó el propio proceso de prueba y preferencias aisladas para comprobar los modos, una plantilla aprendida, una pareja de apilado, el rechazo de destinos duplicados, el contenido del visor, el borrado y la exclusión.
+- Primera ejecución de `./scripts/e2e.sh` con dos fallos. El diagnóstico de pestañas no observó el inicio y movimiento de un pan durante la reentrada AX tras completar Tres divisiones. El de escenas no confirmó la recuperación completa al deshacer una escena vacía. Las preferencias persistentes quedaron idénticas.
+- La repetición completa con el mismo ejecutable y los mismos plazos pasó los 15 diagnósticos, incluidos 246 escenarios de arrastre y retorno, el deshacer de la escena vacía y la conservación exacta de preferencias. La causa de ambos fallos intermitentes sigue sin determinar. No se verificaron hardware Intel, una jornada prolongada de uso real, hábitos con aplicaciones personales ni la batería ampliada de traslados.
+
 ## AMSpace 1.1.1 (147) · 14 de diciembre de 2026
 
 - [Publicación estable](https://github.com/amartinrojarvis/amspace/releases/tag/v1.1.1) del código `ae30b85` con [CI de macOS superada](https://github.com/amartinrojarvis/amspace/actions/runs/49266293406). Formato, Clippy, 375 pruebas y plist correctos. Se mantuvieron 12 pruebas ignoradas con requisitos específicos. Compilación universal arm64 y x86_64 con firma ad hoc verificada. SHA-256 del ejecutable `09b2ef69987b63cfe7549fddb78ae03414434039df24ab444c016a99b05c7a1f`.

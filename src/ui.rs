@@ -33,6 +33,8 @@ mod preferences;
 mod scenes;
 #[path = "ui_colors.rs"]
 mod settings_colors;
+#[path = "ui_smart.rs"]
+mod smart;
 #[path = "ui_stack.rs"]
 mod stack_popup;
 pub(crate) use stack_popup::{check_stack_popup, focused_tile};
@@ -574,7 +576,7 @@ const SETTINGS_GENERAL_HEIGHT: f64 = 548.;
 fn settings_tile_height(width: f64) -> f64 {
     let columns = if width >= 560. { 4 } else { 3 };
     let rows = crate::tiling::Layout::ALL.len().div_ceil(columns);
-    1202. + rows.saturating_sub(2) as f64 * 108.
+    smart::HEIGHT + 1202. + rows.saturating_sub(2) as f64 * 108.
 }
 
 fn settings_origin(visible: NSRect, frame: NSRect) -> NSPoint {
@@ -642,7 +644,7 @@ fn settings_tile_geometry(width: f64) -> (f64, Vec<NSRect>) {
         .map(|i| {
             rect(
                 8. + (i % columns) as f64 * (card_width + 16.),
-                height - 477. - (i / columns) as f64 * 108.,
+                height - smart::HEIGHT - 477. - (i / columns) as f64 * 108.,
                 card_width,
                 90.,
             )
@@ -2961,6 +2963,8 @@ impl App {
                 0.,
                 true,
             );
+            let height = height - smart::HEIGHT;
+            smart::build(root, target, defaults, width, height - 172.);
             card(root, rect(0., height - 326., width, 140.));
             label(
                 root,
@@ -3977,6 +3981,12 @@ impl App {
         }
     }
     fn add_tile_rule(&mut self) {
+        if let Some((id, name)) = self.choose_rule_app() {
+            crate::tile_rules::set(Retained::as_ptr(&self.defaults) as Obj, &id, Some(&name));
+            self.rebuild_tile_rules();
+        }
+    }
+    fn choose_rule_app(&mut self) -> Option<(String, String)> {
         unsafe {
             let panel: Obj = msg_send![class!(NSOpenPanel), openPanel];
             let _: () = msg_send![panel,setTitle:&*NSString::from_str(crate::i18n::tr("Selecciona una aplicación"))];
@@ -3992,19 +4002,15 @@ impl App {
             let result: isize = msg_send![panel, runModal];
             if result == 1 {
                 let url: Obj = msg_send![panel, URL];
-                if let Some((id, name)) = crate::tile_rules::bundle(url) {
-                    crate::tile_rules::set(
-                        Retained::as_ptr(&self.defaults) as Obj,
-                        &id,
-                        Some(&name),
-                    );
-                    self.rebuild_tile_rules();
+                if let Some(app) = crate::tile_rules::bundle(url) {
+                    return Some(app);
                 } else {
                     self.feedback(crate::i18n::tr(
                         "La aplicación seleccionada no tiene identificador de bundle.",
                     ));
                 }
             }
+            None
         }
     }
     unsafe fn build_application_page(&mut self, root: Obj, target: Obj) {
@@ -4634,6 +4640,10 @@ impl App {
     fn change(&mut self, sender: Obj) {
         unsafe {
             let tag: isize = msg_send![sender, tag];
+            if (180..=184).contains(&tag) {
+                self.smart_change(sender, tag);
+                return;
+            }
             if (170..=175).contains(&tag) {
                 self.activity_change(sender, tag);
                 return;

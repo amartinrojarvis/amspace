@@ -1,6 +1,30 @@
 //! Authored settings, sidebar, menu, tooltip, accessibility and feedback strings.
 pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Organización inteligente" => "Smart organization",
+        "Desactivada" => "Off",
+        "Solo geometría" => "Geometry only",
+        "Aprendizaje local" => "Local learning",
+        "★ indica una sugerencia en Plantillas o Apilar con… Tú decides si aplicarla. Solo geometría compara tamaños sin guardar hábitos." => {
+            "★ marks a suggestion in Templates or Stack with… You decide whether to apply it. Geometry only compares sizes without saving habits."
+        }
+        "Aprendizaje local guarda hasta 64 patrones de apps (ID), orientación y recuentos de plantillas y apilados. Sin títulos, capturas ni envíos. Preferencias sin cifrado propio, sujetas a copias de seguridad. Desactivar conserva los datos." => {
+            "Local learning stores up to 64 patterns of app IDs, orientation and counts of layout and stacking choices. No titles, screenshots or uploads. Preferences have no additional encryption and may be backed up. Turning this off keeps the data."
+        }
+        "Consultar patrones…" => "Review patterns…",
+        "Borrar patrones" => "Clear patterns",
+        "Excluir app y borrar sus patrones…" => "Exclude app and clear its patterns…",
+        "Horizontal" => "Landscape",
+        "Vertical" => "Portrait",
+        "Apilar" => "Stack",
+        "No hay patrones guardados." => "No saved patterns.",
+        "Patrones de este Mac" => "Patterns on this Mac",
+        "Del más reciente al más antiguo. Borrar patrones conserva las exclusiones y el modo elegido. No elimina copias de seguridad." => {
+            "Most recent first. Clearing patterns keeps your exclusions and mode. It does not erase backups."
+        }
+        "Patrones borrados. Se conservan el modo y las exclusiones." => {
+            "Patterns cleared. Mode and exclusions kept."
+        }
         "Apilar con…" => "Stack with…",
         "Mover ventanas ya visibles" => "Move windows already on screen",
         "Si el agente necesita el foco, elige «Nunca mover» para esa app." => {

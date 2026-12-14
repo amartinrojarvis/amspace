@@ -24,10 +24,24 @@ pub(super) fn attach(app: &App, menu: &AnyObject) -> Option<StackPopup> {
     }
     let (pid, id) = focused_tile()?;
     let snapshot = app.tile_manager.stack_menu(pid, id)?;
-    let items = build(menu, &app.target, &snapshot);
+    let preferred = crate::smart_layout::frequent(
+        Retained::as_ptr(&app.defaults) as Obj,
+        pid,
+        &snapshot
+            .targets
+            .iter()
+            .map(|(pid, _)| *pid)
+            .collect::<Vec<_>>(),
+    );
+    let items = build(menu, &app.target, &snapshot, preferred);
     Some(StackPopup { snapshot, items })
 }
-fn build(menu: &AnyObject, target: &AnyObject, snapshot: &StackMenu) -> Vec<Retained<AnyObject>> {
+fn build(
+    menu: &AnyObject,
+    target: &AnyObject,
+    snapshot: &StackMenu,
+    preferred: Option<usize>,
+) -> Vec<Retained<AnyObject>> {
     unsafe {
         let sub: Retained<AnyObject> = msg_send![class!(NSMenu), new];
         let _: () = msg_send![&sub,setAutoenablesItems:false];
@@ -37,9 +51,14 @@ fn build(menu: &AnyObject, target: &AnyObject, snapshot: &StackMenu) -> Vec<Reta
         let _: () = msg_send![&parent,setSubmenu:&*sub];
         let _: () = msg_send![menu,insertItem:&*parent, atIndex:0isize];
         let mut items = Vec::with_capacity(snapshot.targets.len());
-        for (_, t) in &snapshot.targets {
+        for (i, (_, t)) in snapshot.targets.iter().enumerate() {
             let title = match t.unavailable {
                 Some(reason) => format!("{} — {}", t.title, reason),
+                None if preferred == Some(i) => crate::tr_format!(
+                    "★ {} · Frecuente en este Mac",
+                    "★ {} · Frequent on this Mac",
+                    t.title
+                ),
                 None => t.title.clone(),
             };
             let item: Retained<AnyObject> = msg_send![&sub,addItemWithTitle:&*NSString::from_str(&title),action:sel!(stackTile:),keyEquivalent:ns_string!("")];
@@ -72,6 +91,11 @@ impl StackPopup {
                 .stack_selected(&self.snapshot, index, focused_tile)
             {
                 Ok(()) => {
+                    crate::smart_layout::stack(
+                        Retained::as_ptr(&app.defaults) as Obj,
+                        self.snapshot.source.pid,
+                        self.snapshot.targets[index].0,
+                    );
                     app.supersede_pointer_focus();
                     app.kick_tiling();
                     app.update_tile_timer();
@@ -86,7 +110,7 @@ pub(crate) fn check_stack_popup(snapshot: &StackMenu, index: usize) -> Result<()
     unsafe {
         let target = controller();
         let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
-        let items = build(&menu, &target, snapshot);
+        let items = build(&menu, &target, snapshot, None);
         let sub: Obj = msg_send![&*items[index], menu];
         let _: () = msg_send![sub,performActionForItemAtIndex:index as isize];
         for (i, item) in items.iter().enumerate() {

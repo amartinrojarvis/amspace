@@ -2,7 +2,7 @@
 use super::*;
 
 pub(crate) struct StackMenu {
-    source: TabContext,
+    pub(crate) source: TabContext,
     pub(crate) targets: Vec<(i32, TabGroupTarget)>,
 }
 

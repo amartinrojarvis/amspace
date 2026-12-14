@@ -15,7 +15,16 @@ Solo cambia el idioma de AMSpace: no modifica macOS, los atajos ni las distribuc
 
 El panel abre por primera vez en **General**. La barra lateral reúne cinco secciones. En **Barra de menús** puedes personalizar el indicador. **Ventanas** muestra cómo queda el borde al cambiar el color y el grosor. **Mosaico** agrupa escenas, plantillas, gestos, pestañas y excepciones. En **Atajos** puedes revisar las combinaciones de teclado.
 
-Usa **Ir a…** para saltar a cualquiera de los 17 destinos. Por ejemplo, **Ir a… → Colocación y gestos** abre Mosaico y desplaza la página hasta sus interruptores. Cuando vuelvas a abrir el panel en otra pantalla, se ajustará al espacio disponible y conservará la sección seleccionada.
+Usa **Ir a…** para saltar a cualquiera de los 18 destinos. Por ejemplo, **Ir a… → Colocación y gestos** abre Mosaico y desplaza la página hasta sus interruptores. Cuando vuelvas a abrir el panel en otra pantalla, se ajustará al espacio disponible y conservará la sección seleccionada.
+
+### Organización inteligente y privacidad
+
+En **Ajustes → Mosaico → Organización inteligente** puedes activar las sugerencias. Están desactivadas por defecto. Una ★ identifica una opción. Tú decides si la aplicas. No se mueve ninguna ventana automáticamente ni se cambia el foco.
+
+- **Solo geometría** compara las ocho plantillas de la primera página para el escritorio y la pantalla actuales, con entre 2 y 12 huecos. Busca mejorar el espacio útil de la ventana más ajustada y penaliza los cambios de posición o tamaño. Puedes previsualizar la sugerencia como cualquier plantilla. Este modo no consulta ni registra hábitos.
+- **Aprendizaje local** cuenta las elecciones de plantillas integradas por combinación de apps y orientación de pantalla. Si ya hay pestañas agrupadas, falta una identidad o hay una app excluida, la plantilla solo se evalúa por geometría. Cuenta también las parejas de apps que apilas mediante el arrastre de ventanas dentro del escritorio o **Apilar con…**. Destaca una preferencia a partir de dos elecciones, sin empates. Con varios destinos de la misma app no escoge uno al azar.
+- **Consultar patrones** muestra hasta 64 registros por orden de uso reciente, con identificadores de apps, orientación y plantilla o pareja de apilado y un contador por patrón (máximo 255). Los patrones pueden revelar qué apps usas juntas. Se guardan en las preferencias locales de macOS sin cifrado adicional y pueden aparecer en copias de seguridad. Este motor no registra títulos, contenido, capturas, horas de uso ni pulsaciones, y no envía datos ni necesita un modelo de IA.
+- **Excluir app** elimina sus patrones y conserva su identificador para impedir que vuelva a aprenderlos. Puedes quitar la exclusión desde el menú contiguo. **Desactivar** conserva los patrones. **Borrar patrones** limpia los contadores locales y mantiene el modo y las exclusiones. Para empezar de cero sin seguir aprendiendo, desactiva y borra. Las copias anteriores quedan fuera del alcance de AMSpace.
 
 ## Contexto
 

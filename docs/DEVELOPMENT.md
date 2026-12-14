@@ -41,6 +41,7 @@ Accesibilidad es necesaria para controlar ventanas. Una recompilación con firma
 | `src/border.rs`, `src/bar_background.rs`, `src/model.rs` | Dibujo/oclusión del borde, fondo del widget y presentación normalizada |
 | `src/tiling.rs` | Modelo de árboles y plantillas, mínimos, proporciones y serialización |
 | `src/tile_manager.rs` | `Workspace`, ventanas gestionadas, reconciliación, animaciones, restauración y traslados |
+| `src/smart_layout.rs`, `src/ui_smart.rs` | Recomendaciones de geometría, contadores locales opcionales, revisión y exclusiones. |
 | `src/tile_mouse.rs`, `src/tile_manager/float_drop.rs`, `src/tile_picker.rs`, `src/layout_thumbnail.rs` | Intención del arrastre, zona superior flotante/mosaico, selector y simulación de plantillas |
 | `src/custom_templates.rs` | Biblioteca validada de plantillas con nombre, sin IDs de ventanas ni cambios de pantalla |
 | `src/tile_rules.rs` | Exclusiones por aplicación para mantener ventanas flotantes |
@@ -111,7 +112,9 @@ El override de argumentos dura solo ese proceso. El bundle debe contener `es.lpr
 
 `--check-localizations` también abre las cinco páginas de Ajustes con áreas útiles de 1600 × 1200, 1280 × 740, 800 × 1400 y 1280 × 640 puntos. Comprueba la escala nativa, el uso del viewport, que el desplazamiento solo exista por desbordamiento real, que ambos extremos sean alcanzables y que los textos de Atajos no queden recortados; guarda capturas `.cache/locale-<idioma>-settings-<caso>-<página>.png`. Son ventanas AppKit propias en nivel flotante, con preferencias aisladas: no cambia resoluciones ni prueba físicamente esas pantallas.
 
-Comprueba los 17 destinos del menú «Ir a…» con acciones nativas, el aspecto claro en la configuración vertical y cuatro cambios de tamaño consecutivos sobre un mismo panel. Verifica la conservación de la sección, el número de controles y la respuesta de la muestra del borde al deslizador. También comprueba que los controles de escenas se vean al abrir Mosaico, sin desplazarse, y usa la selección de la barra lateral AppKit para verificar que activa la página y el título correctos.
+En el dominio temporal, el diagnóstico usa el identificador de su propio proceso para verificar las sugerencias de plantilla, el apilado ambiguo, la revisión, el borrado y la exclusión en los tres modos. Para la parte de modelo ejecuta `cargo test smart_layout`.
+
+Comprueba los 18 destinos del menú «Ir a…» con acciones nativas, el aspecto claro en la configuración vertical y cuatro cambios de tamaño consecutivos sobre un mismo panel. Verifica la conservación de la sección, el número de controles y la respuesta de la muestra del borde al deslizador. También comprueba que los controles de escenas se vean al abrir Mosaico, sin desplazarse, y usa la selección de la barra lateral AppKit para verificar que activa la página y el título correctos.
 
 ## Diagnósticos versionados y efectos
 

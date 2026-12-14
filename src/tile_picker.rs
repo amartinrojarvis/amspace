@@ -434,14 +434,14 @@ unsafe fn icon_view(parent: Obj, bounds: NSRect, image: &AnyObject, maximum: f64
     }
 }
 
-unsafe fn window_icons(context: &PickerContext) -> Images<u32> {
+unsafe fn window_icons(context: &PickerContext, owners: &[(i32, u32)]) -> Images<u32> {
     let mut result = Images::new();
     if context.desktop.order.is_empty() {
         return result;
     }
     let mut apps = std::collections::HashMap::<i32, Option<Retained<AnyObject>>>::new();
     unsafe {
-        for (pid, id) in crate::window_server::visible_stack().unwrap_or_default() {
+        for &(pid, id) in owners {
             if !context.desktop.order.contains(&id) {
                 continue;
             }
@@ -661,7 +661,12 @@ impl Picker {
                 rect(0., 0., area.size.width, area.size.height),
             );
             let _: () = msg_send![root,addSubview:&*ghost];
-            let window_icons = window_icons(&context);
+            let owners = if context.desktop.order.is_empty() {
+                vec![]
+            } else {
+                crate::window_server::visible_stack().unwrap_or_default()
+            };
+            let window_icons = window_icons(&context, &owners);
             let all_custom = crate::custom_templates::entries(defaults);
             let scene_entries = crate::scene_library::entries(defaults);
             let library_size = Layout::ALL.len() + all_custom.len();
@@ -735,6 +740,42 @@ impl Picker {
             let display = name
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| crate::i18n::tr("Distribuciones de esta pantalla").into());
+            let mut valid = Vec::with_capacity(total);
+            let advice = if builtins > 0 {
+                crate::smart_layout::advice(defaults, &context, &owners, &mut valid)
+            } else {
+                None
+            };
+            let suggested = advice.and_then(|a| a.layout);
+            let subtitle = if let Some(a) = advice {
+                let mode = crate::i18n::tr(if a.learning {
+                    "Aprendizaje local"
+                } else {
+                    "Solo geometría"
+                });
+                if let Some(layout) = a.layout {
+                    let key = TEMPLATE_KEYS[layout.selection_index() as usize].1;
+                    if a.learned {
+                        crate::tr_format!(
+                            "★ {key} · Elección frecuente · {mode}",
+                            "★ {key} · Frequent choice · {mode}"
+                        )
+                    } else {
+                        crate::tr_format!(
+                            "★ {key} · Más espacio útil · {mode}",
+                            "★ {key} · More usable space · {mode}"
+                        )
+                    }
+                } else {
+                    crate::tr_format!("Sin mejora clara · {mode}", "No clear improvement · {mode}")
+                }
+            } else {
+                crate::tr_format!(
+                    "Ahora · {display} · {} huecos",
+                    "Now · {display} · {} slots",
+                    context.desktop.order.len()
+                )
+            };
             let text_x = current.origin.x + current.size.width + 12.;
             light_label(
                 root,
@@ -751,11 +792,7 @@ impl Picker {
                     right - text_x,
                     20.,
                 ),
-                &crate::tr_format!(
-                    "Ahora · {display} · {} huecos",
-                    "Now · {display} · {} slots",
-                    context.desktop.order.len()
-                ),
+                &subtitle,
                 12.,
                 false,
             );
@@ -769,10 +806,13 @@ impl Picker {
             let root = Retained::as_ptr(&document) as Obj;
             let mut card_views = vec![];
             let mut buttons = vec![];
-            let mut valid: Vec<bool> = Layout::ALL[..builtins]
-                .iter()
-                .map(|&layout| context.proposal(layout).is_some())
-                .collect();
+            if valid.is_empty() {
+                valid.extend(
+                    Layout::ALL[..builtins]
+                        .iter()
+                        .map(|&layout| context.proposal(layout).is_some()),
+                );
+            }
             let mut titles: Vec<String> = Layout::ALL[..builtins]
                 .iter()
                 .map(|layout| layout.screen_name(area).to_string())
@@ -810,13 +850,19 @@ impl Picker {
                     );
                 }
                 let key = TEMPLATE_KEYS[index].1;
-                card_caption(root, *card, key, layout.short_name(area), valid[index]);
+                let mut caption = layout.short_name(area).to_owned();
+                if suggested == Some(layout) {
+                    caption.insert_str(0, "★ ");
+                    titles[index] =
+                        crate::tr_format!("{} · Sugerida", "{} · Suggested", titles[index]);
+                }
+                card_caption(root, *card, key, &caption, valid[index]);
                 buttons.push(choice(
                     root,
                     *card,
                     target,
                     index as isize,
-                    layout.screen_name(area),
+                    &titles[index],
                     valid[index],
                 ));
             }

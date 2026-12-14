@@ -190,3 +190,9 @@ Una consulta AX temporalmente vacía durante más de 650 ms no debe eliminar una
 Cambiar el escritorio de otro monitor invalida un baseline de gesto antiguo, pero no el presupuesto de verificación de una ventana en un contexto que conservó Space y área. Reiniciar ese retry puede producir ajustes repetidos de una fila inferior con límites de tamaño. Las regresiones cubren diseños modificados y no solo la plantilla inicial. La comprobación física del caso concreto sigue siendo necesaria.
 
 Las plantillas con nombre deben ser portables a IDs de ventana nuevos y no cambiar la rejilla global de otros monitores. Su aplicación requiere el mismo número de huecos y debe ser atómica ante datos inválidos, cambio de pantalla o mínimos incompatibles.
+
+## Privacidad de las sugerencias
+
+- El valor ausente o desconocido desactiva el motor. La geometría no resuelve identidades para aprender. No añadir observadores, sondeo, registro de actividad, servicios externos ni identificadores aprendidos al diagnóstico.
+- Consultar el selector o previsualizar una opción no entrena. Una sugerencia no activa apps, intercepta aperturas ni cambia de escritorio. Las reglas de pertenencia y los mínimos de ventana siguen siendo vinculantes.
+- Excluir purga los patrones de la app. Borrar no elimina la lista de exclusiones ni cambia el consentimiento. En pruebas, usar un dominio aislado y procesos de prueba.

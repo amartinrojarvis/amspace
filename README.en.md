@@ -15,7 +15,16 @@ The choice affects AMSpace only: it does not change macOS, shortcuts or saved la
 
 Settings opens in **General** the first time. Choose **Menu bar** to customize the indicator or **Windows** to preview the border as you adjust its color and thickness. **Tiling** groups scenes, layouts, gestures, tabs and exceptions. **Shortcuts** lists key combinations.
 
-Use **Go to…** to jump to any of 17 destinations. When you reopen Settings on another display, the panel adapts to the available space and keeps your selected section.
+Use **Go to…** to jump to any of 18 destinations. When you reopen Settings on another display, the panel adapts to the available space and keeps your selected section.
+
+### Smart organization and privacy
+
+Open **Settings → Tiling → Smart organization**. Suggestions are off by default. A ★ marks an option you can preview or choose. Suggestions never move windows or change focus automatically.
+
+- **Geometry only** compares the eight built-in templates on the first page for 2–12 slots on the current desktop and display. It rewards a better fit for the tightest window and penalizes moving or resizing windows. This mode neither reads nor records habits.
+- **Local learning** counts built-in template choices by app combination and display orientation. Existing tab groups, unknown identities or excluded apps limit template advice to geometry. It also counts app pairs stacked by dragging a window within the desktop or using **Stack with…**. A preference needs at least two choices and a unique winner. Ambiguous targets are left unmarked.
+- **Review patterns** shows up to 64 recently used records with app identifiers, orientation and template or a stacking pair, and counts capped at 255. This can reveal which apps you use together. Local macOS preferences have no additional encryption and may be backed up. The engine does not record titles, content, screenshots, usage times or keystrokes, upload data or use an AI model.
+- **Exclude app** removes its patterns and retains its identifier to prevent further learning. Use the adjacent menu to remove an exclusion. Turning learning off keeps patterns. **Clear patterns** deletes local counters while keeping exclusions and the selected mode. Turn learning off and clear patterns to stop and start fresh. Earlier backups are unaffected.
 
 ## Context
 

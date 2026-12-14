@@ -21,6 +21,7 @@ mod quiet_open;
 mod scene_library;
 mod shortcuts;
 mod sky_bridge;
+mod smart_layout;
 mod space_style;
 mod space_switch;
 mod spaces;
