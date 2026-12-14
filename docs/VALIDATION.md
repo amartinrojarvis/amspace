@@ -1,3 +1,10 @@
+## AMSpace 1.1.1 (147) · 14 de diciembre de 2026
+
+- [Publicación estable](https://github.com/amartinrojarvis/amspace/releases/tag/v1.1.1) del código `ae30b85` con [CI de macOS superada](https://github.com/amartinrojarvis/amspace/actions/runs/49266293406). Formato, Clippy, 375 pruebas y plist correctos. Se mantuvieron 12 pruebas ignoradas con requisitos específicos. Compilación universal arm64 y x86_64 con firma ad hoc verificada. SHA-256 del ejecutable `09b2ef69987b63cfe7549fddb78ae03414434039df24ab444c016a99b05c7a1f`.
+- En la primera ejecución de `./scripts/e2e.sh`, en Cuatro divisiones la cuarta ventana sin hueco pasó a flotante en el modelo pero conservó su marco anterior según AX y WindowServer. Causa sin determinar. Con el mismo ejecutable y los mismos plazos, `--check-tiling-interaction` pasó en las ocho plantillas y la repetición completa pasó los 15 diagnósticos. Se comprobaron 246 escenarios de arrastre y retorno, el primer arrastre, el foco, el apilado desde el menú entre dos procesos y la conservación de preferencias.
+- Los cuatro archivos públicos coincidieron con los locales. Se montó el DMG descargado y se verificaron la disposición, guía, fondo, enlace a Aplicaciones y firma del bundle. El ZIP de `updates` en `7065dd5` coincidió con el de la publicación y se verificó con la firma Ed25519 del catálogo. Se ejecutaron los diagnósticos de localización sobre copias aisladas del DMG y del ZIP.
+- El catálogo de `c19c2ef` coincidió con el original firmado tanto sin compresión como con las cabeceras de Sparkle. Sparkle 2.10.1 detectó 1.1.1 (147) usando los metadatos de 1.1.0 (146) con identificador de prueba. Ejecución física en Apple Silicon. No se actualizó la instalación habitual ni se probó una cuenta nueva, hardware Intel o el gesto original con Brave y ChatGPT.
+
 ## Primer arrastre y apilado sin mover la ventana · compilación local del 14 de diciembre de 2026
 
 - En la instalación 1.1.0, Accesibilidad indicó que tanto el navegador como el destino eran ventanas aptas para el mosaico del mismo escritorio. No se manipuló ninguna de ellas. No se registró el gesto original y no se puede atribuir a una causa concreta.
