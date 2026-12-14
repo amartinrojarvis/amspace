@@ -229,6 +229,8 @@ Drag a tiled window by its title bar to swap it with the slot of another window 
 
 With **Group as tabs** enabled, dropping in the top third of a slot adds the dragged window to that slot as one more tab: the two share a single slot and one of them is visible, the other keeps its exact geometry so that selecting it causes no second adjustment. Dropping in the lower two thirds still swaps slots as always. The strip lives in the mosaic model; each application's native tabs (its `AXTabGroup`) still use their own mechanism.
 
+**Stack without dragging.** If an app makes it hard to grab a window, activate it, right-click the AMSpace indicator and choose **Stack with…**. For example, with Brave active, choose ChatGPT. Both windows must be tiled on the same desktop and display with grouping enabled. Reopen the menu if the focus or layout changes while you choose.
+
 When dragging between slots in the same layout, the destination shows **both drop zones at once**: “Apilar como pestaña” (Stack as a tab) in the top third and “Intercambiar posiciones” (Swap positions) below. A divider marks the actual boundary, the active zone is highlighted, and icons scale up to **72 pt**, adapting to small slots. Actions that cannot fit are marked unavailable. The overlay does not intercept the mouse or change drop rules.
 
 From version 0.9.8 the tabs sit in a translucent dark bar of **22 points**, **above the window's top edge**, with 4 points of separation. The mosaic reserves that space inside the slot: it does not cover the application's controls, the neighboring windows nor the menu. The active tab is highlighted; single-window groups recover the full height.

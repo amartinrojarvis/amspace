@@ -90,6 +90,8 @@ fn trace_tiling() -> bool {
 pub type Workspace = (u32, u64); // Display identity + native Space identity.
 
 mod direct;
+pub(crate) mod stack_menu;
+
 #[path = "tile_manager/event_clock.rs"]
 mod event_clock;
 #[path = "tile_manager/float_drop.rs"]
@@ -104,6 +106,27 @@ mod magnets;
 mod native_identity;
 #[cfg(test)]
 mod robustness_tests;
+
+// A physical press can precede the global monitor while AX is busy. Once
+// interrupted, never resume a partially applied frame, even after release.
+fn placement_guard(button_down: impl Fn() -> bool) -> impl Fn() -> bool {
+    let interrupted = std::cell::Cell::new(false);
+    move || {
+        if interrupted.get() || crate::ui::input_boundary_pending() || button_down() {
+            interrupted.set(true);
+            return false;
+        }
+        true
+    }
+}
+fn place_while_idle(element: ax::Cf, frame: NSRect) -> bool {
+    crate::desktop_mode::refresh();
+    ax::set_frame_while(
+        element,
+        frame,
+        placement_guard(crate::tile_mouse::primary_button_down),
+    )
+}
 
 #[derive(Clone)]
 pub struct PickerContext {
@@ -4089,7 +4112,7 @@ impl Manager {
         self.observed_frames.remove(&id);
         timing::planned(id);
         let mut verification = Verification::new(frame);
-        verification.accepted = ax::set_frame(element, frame);
+        verification.accepted = place_while_idle(element, frame);
         self.verifications.insert(id, verification);
         self.applied.insert(id, frame);
     }
@@ -4120,7 +4143,7 @@ impl Manager {
             if let Some(w) = self.windows.get(&id) {
                 let element = w.element.0;
                 let mut verification = Verification::new(to);
-                verification.accepted = ax::set_frame(element, to);
+                verification.accepted = place_while_idle(element, to);
                 self.verifications.insert(id, verification);
             }
             return;
@@ -4155,6 +4178,7 @@ impl Manager {
         // Recheck after slow AX IPC even between attributes of one window.
         // Every setter also checks the synchronous presentation/topology gates.
         let checked = std::cell::Cell::new(presentation_checked);
+        let idle = placement_guard(crate::tile_mouse::primary_button_down);
         let allowed = || {
             if crate::ui::input_boundary_pending() {
                 return false;
@@ -4166,7 +4190,7 @@ impl Manager {
                 crate::desktop_mode::refresh();
                 checked.set(Some(Instant::now()));
             }
-            !crate::ui::input_boundary_pending()
+            idle()
         };
         self.transitions.retain(|id, t| {
             let Some(w) = self.windows.get(id) else {
@@ -4321,7 +4345,7 @@ impl Manager {
                     // AX proxy while the compositor identity stays unchanged.
                     let fresh = ax::window_for_id(w.pid, id);
                     let element = fresh.as_ref().map_or(w.element.0, |w| w.0);
-                    verification.accepted = ax::set_frame(element, verification.target);
+                    verification.accepted = place_while_idle(element, verification.target);
                     if let Some(fresh) = fresh {
                         self.windows.get_mut(&id).unwrap().element = fresh;
                     }
@@ -4476,7 +4500,7 @@ impl Manager {
                 if can_move_edge
                     && let Some(&(_, candidate)) =
                         guide.frames.iter().find(|(window, _)| *window == id)
-                    && let Some(next) = drag.magnet.edge_frame(
+                    && let Some((next, retrying)) = drag.magnet.edge_frame(
                         (drag.start, drag.point),
                         frame,
                         candidate,
@@ -4503,7 +4527,7 @@ impl Manager {
                                     "tiling magnet: native edge write refused id={id} {frame:?} -> {next:?}"
                                 );
                             }
-                            drag.magnet.missed_edge_step();
+                            drag.magnet.missed_edge_step(retrying);
                         }
                     } else {
                         drag.magnet.relinquish_edge();
@@ -4946,7 +4970,7 @@ impl Manager {
                     grab.id,
                     None,
                     &mut HashMap::new(),
-                    ax::ReadBudget::Quick
+                    ax::ReadBudget::Retry
                 ),
                 Ok(Some(_))
             )
@@ -4983,7 +5007,9 @@ impl Manager {
                     return;
                 }
                 self.dirty = true;
+                self.events.press_owner = Some(grab.pid);
                 self.tick_mode(defaults, false);
+                self.events.press_owner = None;
                 // This sample is newer than the press, not a pre-gesture baseline.
                 self.observed_frames.remove(&grab.id);
                 if crate::ui::geometry_barrier_pending()
@@ -5777,7 +5803,7 @@ impl Manager {
         }
         // Geometry goes first. The separate discovery pass can wait until the
         // queued boundaries drain; it must never replay the release as easing.
-        if self.drain_direct() {
+        if place_windows && self.drain_direct() {
             return;
         }
         if input.is_some() {
@@ -5855,9 +5881,10 @@ impl Manager {
             self.verify_placements(&active, &visible, settling, &mut space_of);
             self.animate(&active, &visible, &mut space_of, Some(presentation_checked));
         }
-        if !self.transitions.is_empty() {
-            // Do not interleave full AX enumeration with the 160 ms animation.
-            // Space/screen changes and real gestures already cancel that batch.
+        if !self.transitions.is_empty() && self.events.press_owner.is_none() {
+            // Background enumeration waits for the animation. A press on a
+            // newly opened window must discover its owner before motion starts.
+            // That pass never advances the animation or writes geometry.
             return;
         }
         if !scan_due {
@@ -6398,7 +6425,7 @@ impl Manager {
                     if let Some(w) = self.windows.get(&id) {
                         timing::planned(id);
                         let mut verification = Verification::new(frame);
-                        verification.accepted = ax::set_frame(w.element.0, frame);
+                        verification.accepted = place_while_idle(w.element.0, frame);
                         self.verifications.insert(id, verification);
                     }
                 } else {
@@ -8171,6 +8198,17 @@ fn drop_hints_do_not_offer_full_groups_or_invent_zones_for_arrivals() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn press_during_ax_placement_blocks_later_attributes_until_a_new_batch() {
+        let pressed = std::cell::Cell::new(false);
+        let allowed = placement_guard(|| pressed.get());
+        assert!(allowed());
+        pressed.set(true);
+        assert!(!allowed());
+        pressed.set(false);
+        assert!(!allowed());
+        assert!(placement_guard(|| pressed.get())());
+    }
     #[test]
     fn copied_title_is_owned_before_its_cf_object_is_released_and_checks_type() {
         #[link(name = "CoreFoundation", kind = "framework")]

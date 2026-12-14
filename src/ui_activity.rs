@@ -115,7 +115,7 @@ pub(crate) fn regular(pid: i32) -> bool {
         policy == 0 && !msg_send![app, isTerminated]
     }
 }
-fn front() -> Option<i32> {
+pub(super) fn front() -> Option<i32> {
     unsafe {
         let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
         let app: Obj = msg_send![workspace, frontmostApplication];

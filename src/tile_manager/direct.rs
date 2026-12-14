@@ -139,8 +139,11 @@ impl Manager {
         }
         self.observed_frames.remove(&id);
         let mut v = Verification::new(target);
-        v.accepted =
-            ax::set_frame_while(w.element.0, target, || !crate::ui::input_boundary_pending());
+        v.accepted = ax::set_frame_while(
+            w.element.0,
+            target,
+            placement_guard(crate::tile_mouse::primary_button_down),
+        );
         self.verifications.insert(id, v);
         self.applied.insert(id, target);
         Some(true)

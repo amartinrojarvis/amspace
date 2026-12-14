@@ -30,6 +30,7 @@ struct BusyOwner {
 #[derive(Default)]
 pub(super) struct Work {
     pub(super) reduced: bool,
+    pub(super) press_owner: Option<i32>,
     pub(super) owners: HashSet<i32>,
     pub(super) reflow: HashSet<Workspace>,
     pub(super) inventory: bool,
@@ -122,6 +123,14 @@ impl Work {
                 ax::ReadBudget::for_attempt(owner.attempts.into())
             }
         });
+        // The global mouse monitor cannot replay a missed press. Only the
+        // pressed app gets the retry budget during this read-only inventory.
+        // Keep the normal cooldown of any previously unresponsive owner.
+        let budget = if self.press_owner == Some(pid) && !self.busy.contains_key(&pid) {
+            ax::ReadBudget::Retry
+        } else {
+            budget
+        };
         let Ok(frame) = read(budget) else {
             self.timeouts = self.timeouts.saturating_add(1);
             let owner = self.busy.entry(pid).or_insert(BusyOwner {
@@ -526,6 +535,21 @@ mod tests {
         assert_eq!(m.next_wake(end, true), None);
     }
 
+    #[test]
+    fn press_budget_is_local_to_the_owner_and_does_not_override_backoff() {
+        let mut w = Work {
+            press_owner: Some(7),
+            ..Work::default()
+        };
+        let sample = |budget| Ok(Some(budget));
+        assert_eq!(w.read_frame(7, 1, sample), Some(ax::ReadBudget::Retry));
+        assert_eq!(w.read_frame(8, 2, sample), Some(ax::ReadBudget::Quick));
+        w.press_owner = None;
+        assert_eq!(w.read_frame(7, 1, sample), Some(ax::ReadBudget::Quick));
+        w.press_owner = Some(7);
+        w.read_frame::<()>(7, 1, |_| Err(()));
+        assert!(w.read_frame::<()>(7, 1, |_| panic!()).is_none());
+    }
     #[test]
     fn stalled_owner_yields_to_healthy_windows_and_exhausts_its_own_budget() {
         let now = Instant::now();

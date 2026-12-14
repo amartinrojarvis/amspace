@@ -793,6 +793,56 @@ fn check_mixed_app_tabs() -> Result<(), String> {
         );
     }
     println!("PASS: la pestaña elegida subió en su bloque y la otra del mismo PID siguió detrás.");
+    // All writes below are restricted to the two disposable owners.
+    let mut plain = Desktop::configured(Layout::Spiral, None);
+    plain.reconcile_at(&[chosen, cover, previous], frame, 10., None);
+    manager.desktops.insert(space, plain);
+    let menu = manager
+        .stack_menu(shared_pid, chosen)
+        .ok_or("Falta menú de apilado entre apps")?;
+    let index = menu
+        .targets
+        .iter()
+        .position(|(pid, t)| *pid == other_pid && t.id == cover)
+        .ok_or("Falta la otra aplicación")?;
+    crate::ui::check_stack_popup(&menu, index)?;
+    manager.stack_selected(&menu, index, crate::ui::focused_tile)?;
+    let result = &manager.desktops[&space];
+    if !result
+        .tab_strip(chosen)
+        .is_some_and(|(members, _)| members.contains(&cover))
+        || !result.order.contains(&previous)
+    {
+        return Err("Apilado entre aplicaciones incorrecto".into());
+    }
+    let frames = result.window_frames(frame, 10.);
+    let targets = frames
+        .iter()
+        .copied()
+        .chain(hidden_tab_frames(result, &frames))
+        .collect::<Vec<_>>();
+    if targets.len() != 3
+        || targets
+            .iter()
+            .any(|(id, _)| ![chosen, cover, previous].contains(id))
+    {
+        return Err("Destino fuera de la prueba de apilado".into());
+    }
+    while manager.drain_direct() {}
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !targets.iter().all(|(id, r)| {
+        ws::bounds(*id).is_some_and(|actual| near(actual, *r))
+            && ax::geometry(manager.windows[id].element.0)
+                .is_some_and(|(p, s)| near(NSRect::new(p, s), *r))
+    }) {
+        if Instant::now() >= deadline {
+            return Err("No se confirmó la geometría del apilado entre apps".into());
+        }
+        pump(0.01);
+    }
+    println!(
+        "PASS: apilar sin movimiento entre dos procesos con tres ventanas conservó el otro hueco."
+    );
     Ok(())
 }
 
@@ -1121,9 +1171,12 @@ pub fn check(mode: &str) -> Result<(), String> {
         };
         manager.mouse_event(prefs, true, point, Some(grab));
         if manager.drag.as_ref().map(|d| (d.pid, d.id, d.start)) != Some((pid, ids[0], frame)) {
-            return Err(
-                "Primer down con inventario vacío: no se conservó el destinatario nativo.".into(),
-            );
+            return Err(format!(
+                "Primer down con inventario vacío perdido. timeouts={} deferred={} registered={}",
+                manager.events.timeouts,
+                manager.events.deferred(pid),
+                manager.windows.contains_key(&grab.id)
+            ));
         }
         if isolated
             && (manager.windows.len() != ids.len()
@@ -1151,12 +1204,29 @@ pub fn check(mode: &str) -> Result<(), String> {
             manager.events.inventory = false;
             manager.events.owners.clear();
             manager.dirty = false;
+            if already_visible {
+                let mut to = frame;
+                to.origin.x += 50.;
+                manager.animated = Some(true);
+                manager.transition_from(ids[1], frame, to);
+            } else if isolated {
+                manager.queue_direct(space, ids[1]);
+                if manager.direct.is_empty() {
+                    return Err("Falta el lote de colocación pendiente".into());
+                }
+            }
             manager.mouse_event(prefs, true, point, Some(grab));
             if manager.drag.as_ref().map(|d| (d.pid, d.id, d.start)) != Some((pid, grab.id, frame))
             {
-                return Err(
-                    "Primer down antes del aviso de creación con inventario previo perdido.".into(),
-                );
+                return Err(format!(
+                    "Primer down perdido. visible={already_visible} timeouts={} deferred={} transitions={} registered={} pressed={} quiet={}",
+                    manager.events.timeouts,
+                    manager.events.deferred(pid),
+                    manager.transitions.len(),
+                    manager.windows.contains_key(&grab.id),
+                    manager.pressed,
+                    manager.space_quiet_until.is_some()
+                ));
             }
         }
         let target = manager.desktops[&space]
@@ -1220,6 +1290,41 @@ pub fn check(mode: &str) -> Result<(), String> {
         println!(
             "PASS: captura inicial y antes del aviso AX con inventario previo. Apilar, intercambiar y hacer flotante en un arrastre."
         );
+        if isolated {
+            let menu = manager
+                .stack_menu(pid, grab.id)
+                .ok_or("Falta Apilar con…")?;
+            let index = menu
+                .targets
+                .iter()
+                .position(|(_, t)| t.id == ids[1])
+                .ok_or("Falta el destino")?;
+            crate::ui::check_stack_popup(&menu, index)?;
+            let baseline = manager.desktops[&space].clone();
+            let focus = || Some((pid, grab.id));
+            if manager.stack_selected(&menu, index, || None).is_ok()
+                || manager.desktops[&space] != baseline
+            {
+                return Err("Apilado con foco perdido".into());
+            }
+            manager.floating.insert(ids[1]);
+            if manager.stack_selected(&menu, index, focus).is_ok() {
+                return Err("Apilado sobre flotante".into());
+            }
+            manager.floating.remove(&ids[1]);
+            manager.stack_selected(&menu, index, focus)?;
+            if !manager.desktops[&space]
+                .tab_strip(grab.id)
+                .is_some_and(|(members, _)| members.contains(&ids[1]))
+                || manager.stack_selected(&menu, index, focus).is_ok()
+            {
+                return Err("Grupo incorrecto o menú obsoleto".into());
+            }
+            // Only inspect the proposed layout. Never drain the fixture's queued placement.
+            println!(
+                "PASS: menú nativo Apilar con…, foco perdido, flotante, apilado y rechazo de menú obsoleto."
+            );
+        }
         return Ok(());
     }
     if matches!(

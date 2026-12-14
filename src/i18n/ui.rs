@@ -1,6 +1,7 @@
 //! Authored settings, sidebar, menu, tooltip, accessibility and feedback strings.
 pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Apilar con…" => "Stack with…",
         "Mover ventanas ya visibles" => "Move windows already on screen",
         "Si el agente necesita el foco, elige «Nunca mover» para esa app." => {
             "If the agent needs focus, choose “Never move” for that app."

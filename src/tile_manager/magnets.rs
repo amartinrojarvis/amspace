@@ -208,10 +208,11 @@ pub(super) struct Capture {
     held: [Option<Pull>; 2],
     edges: [Option<EdgeMotion>; 2],
     edge_refused: bool,
-    missed_edge_step: bool,
+    retry_edge: bool,
 }
 impl Capture {
     pub(super) fn clear(&mut self) {
+        self.retry_edge = false;
         self.last_handle = [None; 2];
         self.held = [None; 2];
         for edge in self.edges.iter_mut().flatten() {
@@ -222,25 +223,29 @@ impl Capture {
     }
 
     pub(super) fn stop_edge_animation(&mut self) {
+        self.retry_edge = false;
         for edge in self.edges.iter_mut().flatten() {
             edge.spring = None;
         }
     }
 
     pub(super) fn animating_edge(&self) -> bool {
-        self.edges
-            .iter()
-            .flatten()
-            .any(|edge| edge.spring.is_some())
+        self.retry_edge
+            || self
+                .edges
+                .iter()
+                .flatten()
+                .any(|edge| edge.spring.is_some())
     }
 
     pub(super) fn edge_active(&self) -> bool {
         !self.edge_refused
-            && self
-                .edges
-                .iter()
-                .flatten()
-                .any(|edge| edge.contact.is_some() || edge.spring.is_some())
+            && (self.retry_edge
+                || self
+                    .edges
+                    .iter()
+                    .flatten()
+                    .any(|edge| edge.contact.is_some() || edge.spring.is_some()))
     }
 
     fn driven(&self, i: usize) -> bool {
@@ -275,13 +280,14 @@ impl Capture {
         self.stop_edge_animation();
     }
 
-    pub(super) fn missed_edge_step(&mut self) {
-        // A dropped display frame is harmless; a repeatedly busy owner
-        // gets the rest of the gesture. Do not retry the same IPC here.
-        if self.missed_edge_step {
+    pub(super) fn missed_edge_step(&mut self, retrying: bool) {
+        // The last spring sample (or a reduced-motion step) has no future
+        // frame. Recompute from the current hand once on the display clock.
+        if retrying {
             self.relinquish_edge();
+        } else {
+            self.retry_edge = true;
         }
-        self.missed_edge_step = true;
     }
 
     pub(super) fn edge_frame(
@@ -292,7 +298,8 @@ impl Capture {
         pointer: NSPoint,
         now: Instant,
         animate: bool,
-    ) -> Option<NSRect> {
+    ) -> Option<(NSRect, bool)> {
+        let retrying = std::mem::take(&mut self.retry_edge);
         if self.edge_refused {
             return None;
         }
@@ -324,14 +331,16 @@ impl Capture {
                 let hand = coordinate(pointer, i) + state.hand_offset;
                 let goal = pull.map_or(hand, |_| edge(candidate, i, state.high));
                 let current = edge(native, i, state.high);
-                if pull.is_none() && state.contact.is_none() && state.spring.is_none() {
+                if !retrying && pull.is_none() && state.contact.is_none() && state.spring.is_none()
+                {
                     continue;
                 }
                 let value = state.sample(current, goal, pull, now, animate);
                 set_edge(&mut frame, i, state.high, value);
             }
         }
-        (frame.size.width >= 80. && frame.size.height >= 60.).then_some(ax::integral_frame(frame))
+        (frame.size.width >= 80. && frame.size.height >= 60.)
+            .then_some((ax::integral_frame(frame), retrying))
     }
 }
 impl Drag {
@@ -743,6 +752,50 @@ impl Feedback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_last_edge_sample_gets_one_fresh_frame_and_cancels_cleanly() {
+        let mut c = Capture::default();
+        c.edges[0] = Some(EdgeMotion {
+            high: true,
+            hand_offset: 0.,
+            contact: None,
+            settled: false,
+            spring: None,
+        });
+        let native = rect(0., 0., 500., 300.);
+        let point = NSPoint::new(519., 100.);
+        c.missed_edge_step(false);
+        assert!(c.animating_edge() && c.edge_active());
+        let mut cancelled = c.clone();
+        cancelled.clear();
+        assert!(!cancelled.animating_edge());
+        let (next, retry) = c
+            .edge_frame(
+                (native, point),
+                native,
+                native,
+                point,
+                Instant::now(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(next.size.width, 519.);
+        assert!(retry && !c.animating_edge());
+        c.missed_edge_step(retry);
+        assert!(!c.animating_edge() && !c.edge_active());
+        assert!(
+            c.edge_frame(
+                (native, point),
+                native,
+                native,
+                point,
+                Instant::now(),
+                false
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn thirds_and_half_pull_from_either_side_then_let_go() {

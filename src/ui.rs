@@ -33,6 +33,9 @@ mod preferences;
 mod scenes;
 #[path = "ui_colors.rs"]
 mod settings_colors;
+#[path = "ui_stack.rs"]
+mod stack_popup;
+pub(crate) use stack_popup::{check_stack_popup, focused_tile};
 #[path = "ui_tabs.rs"]
 mod tab_delivery;
 #[path = "ui_tiling.rs"]
@@ -5508,12 +5511,14 @@ fn show_status_popup(target: Obj, selector: Sel, anchor: Obj, include_desktops: 
     let mut popup = None;
     if !try_with_app(|app| {
         let button: Retained<AnyObject> = unsafe { msg_send![&app.status, button] };
-        popup = Some((app.status_menu(include_desktops), button));
+        let menu = app.status_menu(include_desktops);
+        let stack = stack_popup::attach(app, &menu);
+        popup = Some((menu, button, stack));
     }) {
         defer_status_menu(target, selector, anchor, 0.01);
         return;
     }
-    if let Some((menu, button)) = popup {
+    if let Some((menu, button, stack)) = popup {
         // The menu-bar host can report a logical button frame unrelated to
         // the clicked display. Use screen coordinates for pointer input so the
         // menu bar cannot intercept a click on the first command.
@@ -5531,6 +5536,9 @@ fn show_status_popup(target: Obj, selector: Sel, anchor: Obj, include_desktops: 
                 let _: bool = msg_send![&menu, popUpMenuPositioningItem:item, atLocation:point, inView:ptr::null::<AnyObject>()];
             }
             let _: () = msg_send![&button, highlight:false];
+        }
+        if let Some(stack) = stack {
+            stack.finish();
         }
     }
 }
@@ -6473,6 +6481,7 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(transferTick:), transfer_tick),
                 (sel!(mouseEntered:), preview_enter),
                 (sel!(tabMenuAction:), tab_menu_action),
+                (sel!(stackTile:), stack_popup::choose),
                 (sel!(toggleMosaicPause:), toggle_mosaic_pause),
                 (sel!(showGuide:), show_guide),
                 (sel!(showFeedback:), show_feedback),

@@ -106,6 +106,10 @@ Durante la solicitud o un inicio sin autorización con alguna función habilitad
 
 Los errores del registro de inicio de sesión se muestran y se consulta el estado real de `SMAppService` para no dejar un interruptor engañoso.
 
+## Apilado desde el indicador
+
+`ui_stack.rs` guarda la selección en el menú temporal de AppKit. La propuesta vive fuera del préstamo de la app hasta que se cierra el menú. `tile_manager/stack_menu.rs` comprueba foco AX, PID e ID de ambos extremos, escritorio, área, distribución y elegibilidad. El destino es el miembro visible de otro hueco. Se reutilizan la propuesta de agrupación, Deshacer y la cola de colocación del arrastre. No hay observadores adicionales.
+
 ## Actividad en segundo plano
 
 `ui_activity.rs` reutiliza la suscripción de Mosaico a `AXWindowCreated`. Si solo se activa esta función se instala la suscripción por aplicación sin observar la geometría. El callback conserva el elemento en una cola fija del hilo principal. La resolución se difiere a la entrega de WindowServer. El aviso de lanzamiento permite recuperar una primera ventana única anterior al observador. Se deduplican PID e ID y se limita la cola a 32 entradas con tres reintentos de lectura y caducidad de 1,2 s. No hay reloj en reposo.

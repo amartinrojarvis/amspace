@@ -1,3 +1,11 @@
+## Primer arrastre y apilado sin mover la ventana · compilación local del 14 de diciembre de 2026
+
+- En la instalación 1.1.0, Accesibilidad indicó que tanto el navegador como el destino eran ventanas aptas para el mosaico del mismo escritorio. No se manipuló ninguna de ellas. No se registró el gesto original y no se puede atribuir a una causa concreta.
+- Una compilación intermedia perdió el primer arrastre en dos de diez ejecuciones. Se reprodujo de forma determinista con una animación pendiente, sin fallos de transporte AX. La prueba final comprueba un inventario vacío, una colocación pendiente y una animación de otra ventana, conservando el destinatario. Pasaron 20 ejecuciones consecutivas en depuración y otras 20 con el binario universal final.
+- Se reprodujo por separado una pérdida del ajuste magnético ante una escritura AX rechazada. Tras acotar la recuperación al fotograma siguiente, pasaron dos ejecuciones de `--check-tiling-interaction` en depuración y el diagnóstico de la batería final.
+- `./scripts/check.sh` pasó formato, Clippy, 375 pruebas y plist, con 12 ignoradas. Compilación universal arm64 y x86_64 con firma ad hoc verificada, SHA-256 del ejecutable `76c43c34b1e27b23d670e1582fec42d397713fa25901d452fa32468dee422ad6`. Ejecución física en Apple Silicon.
+- `--check-tab-stacking` aislado falló una vez esperando el foco de teclado de la ventana desechable antes de probar el menú. Causa sin determinar. Con el mismo ejecutable, `./scripts/e2e.sh` pasó los 15 diagnósticos, incluidos 246 escenarios de arrastre y retorno, foco y apilado entre dos procesos. Se verificaron la selección del submenú AppKit, rechazo por cambio de foco, destino flotante y menú obsoleto, y los tres marcos resultantes mediante AX y WindowServer. Se conservaron las preferencias durante la batería. No se probó manualmente el menú con Brave y ChatGPT.
+
 ## AMSpace 1.1.0 (146) · 14 de diciembre de 2026
 
 - En Apple Silicon, macOS 27.2.1, `./scripts/check.sh` pasó formato, Clippy, 372 pruebas y plist. Se mantuvieron 12 pruebas ignoradas con requisitos específicos. Compilación universal arm64 y x86_64 con firma ad hoc verificada. SHA-256 del ejecutable `d511c3fa7d506ff4c10a09fd0e1d1dd8e07799804f16f506afa420e1e8ed4a0e`.
