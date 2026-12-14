@@ -391,6 +391,12 @@ pub(crate) fn check_localizations() -> Result<(), String> {
                                 let i: isize = msg_send![spaces, indexOfSelectedItem];
                                 i != 1
                             }
+                            || !select(spaces, destinations - 1)
+                            || !select(apps, 1)
+                            || {
+                                let i: isize = msg_send![spaces, indexOfSelectedItem];
+                                i != destinations - 1
+                            }
                             || !select(spaces, 0)
                             || !saved().is_empty()
                         {
@@ -1972,6 +1978,12 @@ pub(crate) fn check_tab_pan(
                     } else {
                         0.035
                     });
+                    if reentrant {
+                        let until = Instant::now() + Duration::from_millis(85);
+                        while tab_delivery::pending_count() < 2 && Instant::now() < until {
+                            pump(0.005);
+                        }
+                    }
                     if matches!(delivery, TabPanDelivery::Burst) {
                         // Stress reentrant delivery, not wall-clock throughput
                         // of Cocoa's synthetic-event queue. The recognizer is
@@ -2008,6 +2020,12 @@ pub(crate) fn check_tab_pan(
                     } else {
                         0.025
                     });
+                    if reentrant {
+                        let until = Instant::now() + Duration::from_millis(85);
+                        while tab_delivery::pending_count() == 0 && Instant::now() < until {
+                            pump(0.005);
+                        }
+                    }
                     if tab_delivery::pending_count() == 0 {
                         return Err("El fin del pan se perdió durante reentrada AX.".into());
                     }

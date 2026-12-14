@@ -785,6 +785,19 @@ fn tiling_row(info: Cf, own_pid: i32) -> Option<(i32, u32, NSRect)> {
     Some((pid, id, row_bounds(info).filter(|frame| valid(*frame))?))
 }
 
+/// A press may beat the creation notification. Avoid a full inventory for
+/// clicks on menus, system panels and other non-tile recipients.
+pub(crate) fn new_tile_recipient(pid: i32, id: u32) -> bool {
+    let Some(list) = compositor_list(1 << 3, id) else {
+        return false;
+    };
+    array(list.0).any(|info| {
+        snapshot_onscreen(get(info, ns_string!("kCGWindowIsOnscreen"))) == Some(true)
+            && tiling_row(info, std::process::id() as i32)
+                .is_some_and(|(owner, window, _)| (owner, window) == (pid, id))
+    })
+}
+
 /// A malformed row has no placement authority but does not hide other windows.
 fn tiling_rows(list: Cf) -> Vec<(i32, u32, NSRect)> {
     let own_pid = std::process::id() as i32;

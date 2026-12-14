@@ -28,11 +28,11 @@ fn source_pid(value: &str) -> Option<i32> {
         Some(msg_send![entry, processIdentifier])
     }
 }
-pub(crate) fn source_space(pid: i32) -> Option<u64> {
+fn source_space(pid: i32, rows: &[ws::TransitionWindow]) -> Option<u64> {
     if pid <= 0 || !activity::regular(pid) {
         return None;
     }
-    let id = activity::origin(&ws::transition_windows()?, pid, 0)?;
+    let id = activity::origin(rows, pid, 0)?;
     spaces::settings_desktops()
         .iter()
         .any(|d| d.id == id)
@@ -126,7 +126,12 @@ impl Hints {
             }
         }
     }
-    pub(crate) fn take(&mut self, bundle: &str, since: Instant) -> Option<u64> {
+    pub(crate) fn take(
+        &mut self,
+        bundle: &str,
+        since: Instant,
+        rows: &[ws::TransitionWindow],
+    ) -> Option<Option<u64>> {
         let now = stamp();
         let event = now.saturating_sub(since.elapsed().as_millis() as u64);
         self.entries
@@ -142,11 +147,14 @@ impl Hints {
                 self.entries.push(hint);
             }
         }
-        let (pid, space) = consume(&mut self.entries, bundle, event)?;
-        (source_space(pid) == Some(space)).then_some(space)
+        // Some(None) vetoes inference for ambiguous or obsolete requests.
+        consume(&mut self.entries, bundle, event).map(|pair| {
+            let (pid, space) = pair?;
+            (source_space(pid, rows) == Some(space)).then_some(space)
+        })
     }
 }
-fn consume(entries: &mut Vec<Hint>, bundle: &str, event: u64) -> Option<(i32, u64)> {
+fn consume(entries: &mut Vec<Hint>, bundle: &str, event: u64) -> Option<Option<(i32, u64)>> {
     let mut matched = None;
     let mut ambiguous = false;
     entries.retain(|hint| {
@@ -157,7 +165,11 @@ fn consume(entries: &mut Vec<Hint>, bundle: &str, event: u64) -> Option<(i32, u6
         matched = Some((hint.source, hint.space));
         false
     });
-    if ambiguous { None } else { matched }
+    if ambiguous {
+        Some(None)
+    } else {
+        matched.map(Some)
+    }
 }
 fn receiver(path: &Path) -> Option<String> {
     unsafe {
@@ -183,7 +195,7 @@ fn announce(source: &str, path: &Path) -> Option<()> {
         return None;
     }
     let pid = source_pid(source)?;
-    let space = source_space(pid)?;
+    let space = source_space(pid, &ws::transition_windows()?)?;
     let bundle = receiver(path)?;
     let socket = UnixDatagram::unbound().ok()?;
     socket.set_nonblocking(true).ok()?;
@@ -224,10 +236,10 @@ mod tests {
         };
         let mut hints = vec![sample(30), sample(35), sample(80)];
         assert_eq!(consume(&mut hints, "different", 40), None);
-        assert_eq!(consume(&mut hints, "a.b", 40), None);
+        assert_eq!(consume(&mut hints, "a.b", 40), Some(None));
         assert_eq!(hints.len(), 1);
         assert_eq!(consume(&mut hints, "a.b", 75), None);
-        assert_eq!(consume(&mut hints, "a.b", 81), Some((7, 11)));
+        assert_eq!(consume(&mut hints, "a.b", 81), Some(Some((7, 11))));
         assert_eq!(consume(&mut hints, "a.b", 81), None);
     }
     #[test]

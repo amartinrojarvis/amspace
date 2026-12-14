@@ -142,7 +142,7 @@ Enable **Settings → Windows → Background activity** and grant Accessibility.
 
 When a background app creates a window, AMSpace can send it to the hidden desktop shared by its other identifiable windows. For a newly launched app, a direct parent process with a clear desktop can also establish the destination. System launch services sometimes obscure the caller.
 
-Use **App rules** to assign a receiving app such as GridCraft to a desktop. The list includes running apps and saved rules. This also applies to windows you open yourself. Select **Automatic** to remove a rule.
+Use **App rules** to assign a receiving app such as GridCraft to a desktop. The list includes running apps and saved rules. This also applies to windows you open yourself. If an agent needs a window in the foreground, select **Never move** for the receiving app to exclude it from background moves. Select **Automatic** to remove a rule.
 
 Choose **Pulse and dot**, **Dot** or **No alert**. Reduce Motion suppresses the pulse. Visiting a desktop clears its dot. With alerts and previews enabled, hovering can highlight the new windows.
 

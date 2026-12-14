@@ -154,6 +154,18 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
         let mut found_app = false;
         let delivered = try_with_app(|app| {
             found_app = true;
+            // A passive move may still be awaiting confirmation. Yield to a
+            // real press and reconcile later, never roll back the native move.
+            if app.transfer.as_ref().is_some_and(|p| p.automatic)
+                && PENDING.with_borrow(|q| {
+                    q.entries[q.head].is_some_and(|e| e.down && e.queued.elapsed() < MAX_AGE)
+                })
+            {
+                app.transfer = None;
+                app.activity.cancel();
+                app.tile_manager.invalidate();
+                app.update_tile_timer();
+            }
             if app.layout_picker.is_some()
                 || geometry_barrier_pending()
                 || crate::desktop_mode::active()

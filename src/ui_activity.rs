@@ -5,6 +5,7 @@ use crate::{i18n::tr, tile_rules};
 use std::collections::{HashMap, VecDeque};
 
 type Key = (i32, u32);
+const NEVER: &str = ":never:";
 const CAP: usize = 32;
 const MAX_AGE: Duration = Duration::from_millis(1200);
 struct Notice {
@@ -14,6 +15,7 @@ struct Notice {
     retry: u8,
 }
 thread_local! {
+    static HAS_CREATIONS:Cell<bool>=const {Cell::new(false)};
     static WATCH:Cell<bool>=const {Cell::new(false)};
     static INBOX:RefCell<[Option<Notice>;CAP]>=const {RefCell::new([const{None};CAP])};
 }
@@ -32,6 +34,7 @@ pub(crate) fn created(pid: i32, retain: impl FnOnce() -> ax::Owned) {
                 since: Instant::now(),
                 retry: 0,
             });
+            HAS_CREATIONS.set(true);
             ws::queue_accessibility_event(false);
         }
     })
@@ -53,7 +56,7 @@ fn late_enabled(d: Obj) -> bool {
     crate::tile_manager::pref_or(d, "activity.allowLate", 1) != 0
 }
 fn resolve_rule<'a>(uuid: &str, mut desks: impl Iterator<Item = (&'a str, u64)>) -> Option<u64> {
-    if uuid.is_empty() {
+    if uuid == NEVER || uuid.is_empty() {
         return None;
     }
     let mut matching = desks.by_ref().filter(|(u, _)| *u == uuid);
@@ -121,6 +124,7 @@ fn front() -> Option<i32> {
 }
 impl Activity {
     pub fn cancel(&mut self) {
+        HAS_CREATIONS.set(false);
         INBOX.with_borrow_mut(|i| i.fill_with(|| None));
         self.pending.clear();
         if let Some(h) = self.hints.as_mut() {
@@ -202,7 +206,7 @@ impl App {
         }
     }
     pub(super) fn activity_arrivals(&mut self) {
-        if !self.activity.enabled {
+        if !self.activity.enabled || !HAS_CREATIONS.replace(false) {
             return;
         }
         let mut added = false;
@@ -236,6 +240,8 @@ impl App {
             || geometry_barrier_pending()
             || focus::secure_input()
             || crate::desktop_mode::active()
+            || mouse_delivery::pending_count() != 0
+            || self.tile_manager.gesture_captured()
             || self.tile_manager.tab_input_blocked()
         {
             self.activity.cancel();
@@ -266,13 +272,18 @@ impl App {
     // False means native identity is not yet available. Never re-send a move.
     fn route_window(&mut self, n: &Notice) -> bool {
         let pid = n.pid;
-        let Some(rows) = ws::transition_windows() else {
-            return false;
-        };
-        let id = if let Some(element) = &n.element {
+        let exact = if let Some(element) = &n.element {
             let Ok(Some(id)) = ax::live_window_id(element.0) else {
                 return false;
             };
+            Some(id)
+        } else {
+            None
+        };
+        let Some(rows) = ws::transition_windows() else {
+            return false;
+        };
+        let id = if let Some(id) = exact {
             id
         } else {
             // The first window may predate installation of the app observer.
@@ -292,6 +303,16 @@ impl App {
             id
         };
         let key = (pid, id);
+        // A delayed launch notification must not consume another request or
+        // override a previous decision for this exact creation.
+        if self
+            .activity
+            .recent
+            .iter()
+            .any(|&(k, t)| k == key && t.elapsed() < Duration::from_secs(3))
+        {
+            return true;
+        }
         let Some(w) = rows
             .iter()
             .find(|w| w.id == id && w.pid == pid && w.layer == 0)
@@ -315,7 +336,7 @@ impl App {
         let bundle = tile_rules::application_id(pid);
         let hinted = bundle
             .as_ref()
-            .and_then(|b| self.activity.hints.as_mut()?.take(b, n.since));
+            .and_then(|b| self.activity.hints.as_mut()?.take(b, n.since, &rows));
         if !on_current {
             if spaces::settings_desktops().iter().any(|d| d.id == space)
                 && ws::ordered_in(id) != Some(false)
@@ -340,8 +361,12 @@ impl App {
                         .filter_map(|s| Some((s.uuid.as_deref()?, s.id))),
                 )
             });
+        if hinted == Some(None) && rule.is_none() {
+            self.activity.remember(key);
+            return true;
+        }
         let target = choose(
-            rule.or_else(|| hinted.map(Some)),
+            rule.or(hinted),
             front().is_some_and(|p| p != pid),
             || origin(&rows, pid, id),
             || {
@@ -359,9 +384,9 @@ impl App {
             },
         );
         let Some(target) = target else { return true };
-        if visible.iter().any(|&(_, s)| s == target)
+        if !self.activity.remember(key)
+            || visible.iter().any(|&(_, s)| s == target)
             || n.since.elapsed() >= MAX_AGE
-            || !self.activity.remember(key)
         {
             return true;
         }
@@ -484,7 +509,7 @@ impl App {
                 root,
                 rect(18., 284., width - 36., 37.),
                 tr(
-                    "Avisa de nuevas ventanas en otros escritorios. Los agentes compatibles pueden indicar el origen al abrir.",
+                    "Avisa de ventanas nuevas en otros escritorios. macOS puede mostrarlas o darles el foco. Sin un origen claro, pueden quedarse aquí.",
                 ),
                 12.,
             );
@@ -538,7 +563,7 @@ impl App {
             label(
                 root,
                 rect(18., 137., width - 36., 20.),
-                tr("Pueden aparecer un instante antes del traslado."),
+                tr("Si el agente necesita el foco, elige «Nunca mover» para esa app."),
                 11.,
                 0.,
                 true,
@@ -561,7 +586,7 @@ impl App {
                 root,
                 rect(18., 27., width - 36., 38.),
                 tr(
-                    "Un destino fijo se aplica también a las ventanas que abras tú. Elige «Automático» para quitar la regla.",
+                    "Solo se mueve entre escritorios de la misma pantalla. Un destino fijo también afecta a las ventanas que abras tú.",
                 ),
                 11.,
             );
@@ -667,9 +692,10 @@ impl App {
                     let uuid = c.desktops.get((selected - 1) as usize);
                     if selected != 0
                         && !uuid.is_some_and(|u| {
-                            spaces::settings_desktops()
-                                .iter()
-                                .any(|s| s.uuid.as_ref() == Some(u))
+                            u == NEVER
+                                || spaces::settings_desktops()
+                                    .iter()
+                                    .any(|s| s.uuid.as_ref() == Some(u))
                         })
                     {
                         return;
@@ -737,6 +763,9 @@ impl Controls {
                     msg_send![self.spaces,addItemWithTitle:&*NSString::from_str(&desk.title())];
                 self.desktops.push(uuid.clone());
             }
+            let _: () =
+                msg_send![self.spaces,addItemWithTitle:&*NSString::from_str(tr("Nunca mover"))];
+            self.desktops.push(NEVER.into());
             if let Some(Some(uuid)) = selection {
                 let index = if let Some(i) = self.desktops.iter().position(|u| u == &uuid) {
                     i + 1
@@ -800,6 +829,14 @@ mod tests {
         assert_eq!(resolve_rule("b", [("a", 5), ("new", 7)].into_iter()), None);
         assert_eq!(resolve_rule("b", [("b", 5), ("b", 7)].into_iter()), None);
         assert_eq!(resolve_rule("", [("", 5)].into_iter()), None);
+    }
+    #[test]
+    fn never_move_overrides_both_automatic_sources() {
+        let rule = resolve_rule(NEVER, [(NEVER, 7)].into_iter());
+        assert_eq!(
+            choose(Some(rule).or(Some(Some(5))), true, || panic!(), || panic!()),
+            None
+        );
     }
     #[test]
     fn ambiguous_membership_is_never_an_origin() {

@@ -4919,6 +4919,39 @@ impl Manager {
         true
     }
 
+    fn press_needs_inventory(&self, grab: crate::tile_mouse::Grab) -> bool {
+        if self.last_scan.is_none()
+            || self.events.inventory
+            || self.events.owners.contains(&grab.pid)
+        {
+            return true;
+        }
+        // A native press can beat AXWindowCreated even with a clean inventory.
+        if self.drag_fixture_pid != Some(grab.pid) && !ws::new_tile_recipient(grab.pid, grab.id) {
+            return false;
+        }
+        if !self
+            .last_visible_windows
+            .as_ref()
+            .is_some_and(|v| v.contains(&(grab.pid, grab.id)))
+        {
+            return true;
+        }
+        // Quartz may already have published a row before AX exposed the window.
+        // Probe only this owner to avoid full scans on known ignored windows.
+        !self.events.deferred(grab.pid)
+            && matches!(
+                scan_window(
+                    grab.pid,
+                    grab.id,
+                    None,
+                    &mut HashMap::new(),
+                    ax::ReadBudget::Quick
+                ),
+                Ok(Some(_))
+            )
+    }
+
     pub(crate) fn mouse_event(
         &mut self,
         defaults: Obj,
@@ -4939,9 +4972,6 @@ impl Manager {
                     .windows
                     .get(&grab.id)
                     .is_some_and(|w| w.pid == grab.pid)
-                && (self.last_scan.is_none()
-                    || self.events.inventory
-                    || self.events.owners.contains(&grab.pid))
                 && !self.gesture_captured()
                 && !self.pressed
                 && self.pending_drop.is_none()
@@ -4949,6 +4979,9 @@ impl Manager {
                 && self.space_quiet_until.is_none()
                 && !crate::focus::secure_input()
             {
+                if !self.press_needs_inventory(grab) {
+                    return;
+                }
                 self.dirty = true;
                 self.tick_mode(defaults, false);
                 // This sample is newer than the press, not a pre-gesture baseline.

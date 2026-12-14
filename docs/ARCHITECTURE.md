@@ -112,7 +112,7 @@ Los errores del registro de inicio de sesión se muestran y se consulta el estad
 
 La opción `--open-from` de `quiet_open.rs` envía una pista por datagrama local sin bloqueo antes de delegar la apertura en macOS. El canal reside en el directorio temporal privado del usuario y no admite rutas ni órdenes de apertura. El receptor solo lee durante una creación real. Descarta pistas futuras, anteriores a tres segundos, duplicadas o sin correspondencia entre bundle receptor y escritorio de origen revalidado. Una pista no interrumpe la apertura ni obliga al agente a esperar confirmación.
 
-Las reglas asocian el identificador de bundle receptor al UUID de un escritorio normal. Una regla obsoleta bloquea la inferencia. Sin regla ni pista válida se exige un origen único de la aplicación en segundo plano o del padre directo de un proceso recién iniciado. Un escritorio visible, una transición o un gesto activo impiden un envío automático.
+Las reglas asocian el identificador de bundle receptor al UUID de un escritorio normal. «Nunca mover» y las reglas obsoletas bloquean la inferencia. Si coinciden varias pistas o cambió el escritorio de origen, se descarta la inferencia para esa creación. Se usa la misma captura de WindowServer para comprobar origen y receptor. Sin regla ni pista se exige un origen único de la aplicación en segundo plano o del padre directo de un proceso recién iniciado. Un escritorio visible, una transición o un gesto activo impiden un envío automático.
 
 `Destination::Background` recibe un ID nativo. Reutiliza el plan de teclado y la confirmación de llegada, sin consultar la ventana activa como candidata ni seguir el envío. El indicador utiliza el ID de Space. La miniatura compara PID e ID al dibujar el contorno. Las marcas son efímeras.
 

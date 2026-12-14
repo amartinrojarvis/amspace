@@ -2,12 +2,12 @@
 pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
         "Mover ventanas ya visibles" => "Move windows already on screen",
-        "Pueden aparecer un instante antes del traslado." => {
-            "Windows may appear briefly before moving."
+        "Si el agente necesita el foco, elige «Nunca mover» para esa app." => {
+            "If the agent needs focus, choose “Never move” for that app."
         }
         "Actividad en segundo plano" => "Background activity",
-        "Avisa de nuevas ventanas en otros escritorios. Los agentes compatibles pueden indicar el origen al abrir." => {
-            "Get alerts for new windows on other desktops. Compatible agents can specify the source when opening."
+        "Avisa de ventanas nuevas en otros escritorios. macOS puede mostrarlas o darles el foco. Sin un origen claro, pueden quedarse aquí." => {
+            "Get alerts for new windows on other desktops. macOS may show or focus them. If their origin is unclear, they may stay here."
         }
         "Aviso en la barra" => "Menu bar alert",
         "Sin aviso" => "No alert",
@@ -15,18 +15,21 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Pulso y punto" => "Pulse and dot",
         "Destacar en la vista previa" => "Highlight in preview",
         "Reglas por aplicación" => "App rules",
-        "Un destino fijo se aplica también a las ventanas que abras tú. Elige «Automático» para quitar la regla." => {
-            "A fixed destination also applies to windows you open yourself. Choose “Automatic” to remove the rule."
+        "Solo se mueve entre escritorios de la misma pantalla. Un destino fijo también afecta a las ventanas que abras tú." => {
+            "Windows move only between desktops on the same display. A fixed destination also applies to windows you open yourself."
         }
         "Elegir aplicación…" => "Choose app…",
         "Aplicación de destino" => "Destination app",
         "Escritorio de destino" => "Destination desktop",
         "Automático" => "Automatic",
+        "Nunca mover" => "Never move",
         ", actividad pendiente" => ", pending activity",
 
         "Idioma, inicio, actualizaciones y ayuda" => "Language, startup, updates and help",
         "Apariencia del indicador y de los escritorios" => "Indicator and desktop appearance",
-        "Borde activo y comportamiento del foco" => "Active border and focus behavior",
+        "Borde, foco y actividad en otros escritorios" => {
+            "Border, focus and activity on other desktops"
+        }
         "Escenas, distribuciones, gestos y pestañas" => "Scenes, layouts, gestures and tabs",
         "Navegación, traslado y combinaciones de teclas" => {
             "Navigation, window moves and key combinations"

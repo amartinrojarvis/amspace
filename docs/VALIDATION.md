@@ -1,3 +1,10 @@
+## AMSpace 1.1.0 (146) · 14 de diciembre de 2026
+
+- En Apple Silicon, macOS 27.2.1, `./scripts/check.sh` pasó formato, Clippy, 372 pruebas y plist. Se mantuvieron 12 pruebas ignoradas con requisitos específicos. Compilación universal arm64 y x86_64 con firma ad hoc verificada. SHA-256 del ejecutable `d511c3fa7d506ff4c10a09fd0e1d1dd8e07799804f16f506afa420e1e8ed4a0e`.
+- Antes de la corrección se reprodujo la pérdida del primer arrastre con inventario previo y sin aviso AX de creación. En la compilación final se ejecutó cinco veces `--check-first-drag --isolated-first-drag` con tres ventanas elevadas desechables. Se comprobó la captura en frío, con inventario previo sin la ventana y con su fila visible pero aún sin registrar en el gestor. En el último caso se verificaron apilar, intercambiar y hacer flotante en un solo gesto. Se simula el orden de eventos con marcos nativos. No reproduce exactamente la sesión del usuario.
+- `--check-background-activity` confirmó creación AX y llegada al escritorio oculto de una ventana desechable sin cambiar los escritorios visibles. `scripts/check-background-open.py` confirmó el arranque en los cinco casos, incluidos receptor sin respuesta y canal cerrado. No se modificó ningún agente externo ni se verificó un flujo de ChatGPT. La prueba no garantiza ausencia de destellos ni que un agente que necesite el foco pueda trabajar en segundo plano.
+- El diagnóstico de pestañas admite hasta 85 ms adicionales para recibir los eventos sintéticos de inicio y final durante reentrada. Se conserva el gesto único y el plazo de caducidad de producción.
+
 ## Actividad en segundo plano · desarrollo local · 14 de diciembre de 2026
 
 Pruebas en Apple Silicon con macOS 27.2.1 sobre una compilación local posterior a la publicación de 1.0.1. El catálogo estable y la versión instalada quedaron sin cambios.

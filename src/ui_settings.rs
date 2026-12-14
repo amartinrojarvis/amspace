@@ -41,7 +41,7 @@ fn subtitle(page: SettingsPage) -> &'static str {
     tr(match page {
         SettingsPage::General => "Idioma, inicio, actualizaciones y ayuda",
         SettingsPage::MenuBar => "Apariencia del indicador y de los escritorios",
-        SettingsPage::Windows => "Borde activo y comportamiento del foco",
+        SettingsPage::Windows => "Borde, foco y actividad en otros escritorios",
         SettingsPage::Mosaic => "Escenas, distribuciones, gestos y pestañas",
         SettingsPage::Shortcuts => "Navegación, traslado y combinaciones de teclas",
     })

@@ -1135,6 +1135,30 @@ pub fn check(mode: &str) -> Result<(), String> {
                 "El inventario aislado debe contener solo las tres ventanas de prueba.".into(),
             );
         }
+        // A new sibling can win the race with AXWindowCreated on a warm desktop.
+        for already_visible in [false, true] {
+            manager.cancel_drag();
+            manager.forget_window(grab.id);
+            manager.last_scan = Some(Instant::now());
+            manager.events.full = false;
+            if !already_visible {
+                manager
+                    .last_visible_windows
+                    .as_mut()
+                    .unwrap()
+                    .remove(&(pid, grab.id));
+            }
+            manager.events.inventory = false;
+            manager.events.owners.clear();
+            manager.dirty = false;
+            manager.mouse_event(prefs, true, point, Some(grab));
+            if manager.drag.as_ref().map(|d| (d.pid, d.id, d.start)) != Some((pid, grab.id, frame))
+            {
+                return Err(
+                    "Primer down antes del aviso de creación con inventario previo perdido.".into(),
+                );
+            }
+        }
         let target = manager.desktops[&space]
             .frames(area, 10.)
             .into_iter()
@@ -1177,10 +1201,24 @@ pub fn check(mode: &str) -> Result<(), String> {
                 ));
             }
         }
+        let card = float_drop::frame(area).ok_or("Sin zona flotante")?;
+        let hover = NSPoint::new(
+            card.origin.x + card.size.width / 2.,
+            card.origin.y + card.size.height / 2.,
+        );
+        manager.mouse_motion(prefs, hover, Duration::from_millis(16));
+        if !manager
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.float_hover && d.drop.is_none())
+            || manager.float_overlay.is_none()
+        {
+            return Err("Sin zona flotante durante el primer arrastre".into());
+        }
         // No release: a commit must never arrange unrelated windows in this diagnostic.
         manager.cancel_drag();
         println!(
-            "PASS: primer down sin inventario; apilar e intercambiar visibles durante el mismo arrastre."
+            "PASS: captura inicial y antes del aviso AX con inventario previo. Apilar, intercambiar y hacer flotante en un arrastre."
         );
         return Ok(());
     }

@@ -2396,10 +2396,13 @@ impl App {
                 || self.scene_owns_geometry()
                 || crate::desktop_mode::active()
                 || focus::secure_input()
-                || !spaces::visible_desktops().contains(&pending.plan.source)
-                || spaces::visible_desktops()
-                    .iter()
-                    .any(|&(_, s)| s == pending.plan.destination.1))
+                || {
+                    let visible = spaces::visible_desktops();
+                    !visible.contains(&pending.plan.source)
+                        || visible
+                            .iter()
+                            .any(|&(_, s)| s == pending.plan.destination.1)
+                })
         {
             self.activity.cancel();
             self.tile_manager.invalidate();
