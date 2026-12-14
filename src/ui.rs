@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "ui_activity.rs"]
+pub(crate) mod activity;
 #[path = "ui_diagnostics.rs"]
 pub(crate) mod diagnostics;
 #[path = "ui_keyboard.rs"]
@@ -216,6 +218,7 @@ struct App {
     shortcut_config: Option<(Vec<crate::shortcuts::Binding>, bool)>,
     shortcut_status: Obj,
     shortcut_fields: Vec<(Obj, String, bool, isize)>,
+    activity: activity::Activity,
     transfer: Option<crate::window_move::Pending>,
     transfer_history: std::collections::VecDeque<String>,
     transfer_feedback_at: Option<Instant>,
@@ -562,7 +565,7 @@ extern "C-unwind" fn navigation_selected(_: Obj, _: Sel, notification: Obj) {
 }
 const SETTINGS_CHROME_HEIGHT: f64 = 180.;
 const SETTINGS_SHORTCUTS_HEIGHT: f64 = 740.;
-const SETTINGS_WINDOWS_HEIGHT: f64 = 548.;
+const SETTINGS_WINDOWS_HEIGHT: f64 = 548. + 366.;
 const SETTINGS_GENERAL_HEIGHT: f64 = 548.;
 
 fn settings_tile_height(width: f64) -> f64 {
@@ -780,6 +783,7 @@ impl App {
                 shortcut_config: None,
                 shortcut_status: ptr::null_mut(),
                 shortcut_fields: vec![],
+                activity: activity::Activity::default(),
                 transfer: None,
                 transfer_history: Default::default(),
                 transfer_feedback_at: None,
@@ -935,6 +939,11 @@ impl App {
         self.apply_space_snapshot(spaces::snapshot(), settings);
     }
     fn apply_space_snapshot(&mut self, s: spaces::Snapshot, settings: bool) -> bool {
+        if let Some(id) = s.active.and_then(|i| s.desktops.get(i))
+            && self.activity.marks.remove(id).is_some()
+        {
+            self.status_appearance = None;
+        }
         unsafe {
             let defaults = Retained::as_ptr(&self.defaults) as Obj;
             let show_tooltips = value(defaults, "desktopPreview.disabled");
@@ -1026,7 +1035,22 @@ impl App {
                 if !equal {
                     let _: () = msg_send![button, setAttributedTitle:&*title];
                 }
-                let label = if compact {
+                let dot = self.activity.dot(
+                    if compact { 0 } else { snapshot.desktops[index] },
+                    &snapshot.desktops,
+                );
+                let marker = match dot {
+                    2 => ns_string!("••"),
+                    1 => ns_string!("•"),
+                    _ => ns_string!(""),
+                };
+                let old: Obj = msg_send![button, alternateTitle];
+                let same: bool = msg_send![old,isEqualToString:marker];
+                if !same {
+                    let _: () = msg_send![button,setAlternateTitle:marker];
+                    let _: () = msg_send![button,setNeedsDisplay:true];
+                }
+                let mut label = if compact {
                     crate::i18n::tr("Elegir escritorio").into()
                 } else {
                     crate::tr_format!(
@@ -1040,6 +1064,9 @@ impl App {
                         }
                     )
                 };
+                if dot != 0 {
+                    label.push_str(crate::i18n::tr(", actividad pendiente"));
+                }
                 let _: () = msg_send![button, setAccessibilityLabel:&*NSString::from_str(&label)];
                 if show_tooltips {
                     let tip = NSString::from_str(&crate::tr_format!(
@@ -1919,6 +1946,7 @@ impl App {
             }
             self.refresh_permission();
             self.refresh_login();
+            self.refresh_activity_rules();
             self.refresh_space_display(true);
             self.start_settings_refresh();
             let panel = self.settings.as_ref().unwrap();
@@ -2088,12 +2116,12 @@ impl App {
             let document = alloc_view(class!(NSView), rect(0., 0., width, SETTINGS_WINDOWS_HEIGHT));
             let root = Retained::as_ptr(&document) as Obj;
             self.build_border_sample(root, width);
-            card(root, rect(0., 180., width, 180.));
-            preferences::divider(root, 18., 304., width - 36.);
-            preferences::divider(root, 18., 247., width - 36.);
+            card(root, rect(0., 546., width, 180.));
+            preferences::divider(root, 18., 670., width - 36.);
+            preferences::divider(root, 18., 613., width - 36.);
             label(
                 root,
-                rect(18., 319., width - 122., 24.),
+                rect(18., 685., width - 122., 24.),
                 crate::i18n::tr("Borde de la ventana activa"),
                 14.,
                 0.3,
@@ -2102,7 +2130,7 @@ impl App {
             self.border_switch = toggle(
                 root,
                 width - 58.,
-                319.,
+                685.,
                 crate::i18n::tr("Borde de la ventana activa"),
                 target,
                 1,
@@ -2110,7 +2138,7 @@ impl App {
             );
             label(
                 root,
-                rect(18., 265., 90., 22.),
+                rect(18., 631., 90., 22.),
                 crate::i18n::tr("Color"),
                 13.,
                 0.,
@@ -2120,14 +2148,14 @@ impl App {
                 root,
                 target,
                 width - 67.,
-                260.,
+                626.,
                 settings_colors::BORDER,
                 crate::i18n::tr("Color del borde"),
                 Some(self.rgb),
             );
             label(
                 root,
-                rect(18., 212., 90., 22.),
+                rect(18., 578., 90., 22.),
                 crate::i18n::tr("Grosor"),
                 13.,
                 0.,
@@ -2135,13 +2163,13 @@ impl App {
             );
             self.width_label = label(
                 root,
-                rect(width - 72., 212., 58., 22.),
+                rect(width - 72., 578., 58., 22.),
                 &format!("{:.1} pt", self.width),
                 12.,
                 0.,
                 true,
             );
-            let slider = alloc_view(class!(NSSlider), rect(105., 211., width - 202., 24.));
+            let slider = alloc_view(class!(NSSlider), rect(105., 577., width - 202., 24.));
             let _: () = msg_send![&slider, setMinValue:1f64];
             let _: () = msg_send![&slider, setMaxValue:6f64];
             let _: () = msg_send![&slider, setDoubleValue:self.width];
@@ -2152,10 +2180,10 @@ impl App {
             let _: () = msg_send![&slider, setAccessibilityLabel:&*NSString::from_str(crate::i18n::tr("Grosor del borde en puntos"))];
             let _: () = msg_send![root, addSubview:&*slider];
             self.slider = Retained::as_ptr(&slider) as Obj;
-            card(root, rect(0., 20., width, 144.));
+            card(root, rect(0., 386., width, 144.));
             label(
                 root,
-                rect(18., 122., width - 122., 24.),
+                rect(18., 488., width - 122., 24.),
                 crate::i18n::tr("Enfocar al pasar el cursor"),
                 14.,
                 0.3,
@@ -2164,7 +2192,7 @@ impl App {
             self.hover_switch = toggle(
                 root,
                 width - 58.,
-                122.,
+                488.,
                 crate::i18n::tr("Enfocar al pasar el cursor"),
                 target,
                 2,
@@ -2172,7 +2200,7 @@ impl App {
             );
             label(
                 root,
-                rect(18., 77., width - 122., 22.),
+                rect(18., 443., width - 122., 22.),
                 crate::i18n::tr("Traer al primer plano"),
                 13.,
                 0.,
@@ -2181,7 +2209,7 @@ impl App {
             self.raise_switch = toggle(
                 root,
                 width - 58.,
-                77.,
+                443.,
                 crate::i18n::tr("Traer al primer plano"),
                 target,
                 11,
@@ -2190,12 +2218,13 @@ impl App {
             let _: () = msg_send![self.raise_switch, setEnabled:self.hover_enabled];
             label(
                 root,
-                rect(18., 36., width - 47., 18.),
+                rect(18., 402., width - 47., 18.),
                 crate::i18n::tr("Mantén ⌥ para pausar el foco automático."),
                 11.,
                 0.,
                 true,
             );
+            self.build_activity(root, width, target);
             finish_settings_scroll(Retained::as_ptr(&scroll) as Obj, root);
         }
     }
@@ -2360,6 +2389,23 @@ impl App {
         let Some(mut pending) = self.transfer.take() else {
             return;
         };
+        if pending.automatic
+            && (!self.activity.allow_late
+                || geometry_barrier_pending()
+                || self.switching.is_some()
+                || self.scene_owns_geometry()
+                || crate::desktop_mode::active()
+                || focus::secure_input()
+                || !spaces::visible_desktops().contains(&pending.plan.source)
+                || spaces::visible_desktops()
+                    .iter()
+                    .any(|&(_, s)| s == pending.plan.destination.1))
+        {
+            self.activity.cancel();
+            self.tile_manager.invalidate();
+            self.update_tile_timer();
+            return;
+        }
         match pending.poll() {
             crate::window_move::Progress::Waiting => {
                 self.transfer = Some(pending);
@@ -2394,6 +2440,14 @@ impl App {
                 self.hover_resume = Instant::now() + Duration::from_millis(400);
                 self.update_tile_timer();
                 self.update_window();
+                self.finish_activity(
+                    arrived && pending.automatic,
+                    destination,
+                    (pending.pid, pending.id),
+                );
+                if pending.automatic {
+                    return;
+                }
                 if let crate::window_move::Progress::Failed(message) = result {
                     self.record_transfer(message, true);
                 } else if arrived {
@@ -4574,6 +4628,10 @@ impl App {
     fn change(&mut self, sender: Obj) {
         unsafe {
             let tag: isize = msg_send![sender, tag];
+            if (170..=175).contains(&tag) {
+                self.activity_change(sender, tag);
+                return;
+            }
             if tag == 120 {
                 let selected: isize = msg_send![sender, indexOfSelectedItem];
                 if selected >= 0
@@ -5116,6 +5174,9 @@ pub fn window_server_event(
     border_event: bool,
 ) -> bool {
     try_with_app(|a| {
+        if accessibility && a.activity.enabled {
+            a.activity_arrivals();
+        }
         if a.tile_active {
             crate::interaction_trace::mark(crate::interaction_trace::Stage::Delivered);
             let mut changed = false;
@@ -5271,7 +5332,17 @@ extern "C-unwind" fn preview_show(_: Obj, _: Sel, _: Obj) {
         if a.sleeping || a.switching.is_some() || crate::desktop_mode::active() {
             a.desktop_preview.hide();
         } else {
-            a.desktop_preview.show();
+            let disabled =
+                unsafe { value(Retained::as_ptr(&a.defaults) as Obj, "activity.previewOff") };
+            let marks = a
+                .desktop_preview
+                .pending
+                .and_then(|(id, _)| a.activity.marks.get(&id));
+            a.desktop_preview.show(if disabled {
+                &[]
+            } else {
+                marks.map(Vec::as_slice).unwrap_or_default()
+            });
         }
     });
 }
@@ -5288,6 +5359,15 @@ extern "C-unwind" fn desktop_draw(button: Obj, _: Sel, _: NSRect) {
             bounds.origin.y + (bounds.size.height - size.height) / 2.,
         );
         let _: () = msg_send![title, drawAtPoint:origin];
+        let marker: Obj = msg_send![button, alternateTitle];
+        let dot: usize = msg_send![marker, length];
+        if dot != 0 {
+            let size = if dot == 2 { 6. } else { 4. };
+            let path: Obj = msg_send![class!(NSBezierPath),bezierPathWithOvalInRect:rect(bounds.size.width-3.5-size*0.5,3.5-size*0.5,size,size)];
+            let c: Obj = msg_send![class!(NSColor), systemOrangeColor];
+            let _: () = msg_send![c, setFill];
+            let _: () = msg_send![path, fill];
+        }
     }
 }
 extern "C-unwind" fn status_click(target: Obj, _: Sel, sender: Obj) {
@@ -5642,7 +5722,7 @@ extern "C-unwind" fn desktop_lifecycle(target: Obj, selector: Sel, note: Obj) {
     }
     with_app_deferred(target, selector, |app| {
         app.ensure_desktop_observer();
-        if app.tile_active {
+        if app.tile_active || app.activity.enabled {
             app.tile_observers.refresh();
             app.schedule_tile_observer();
             app.update_tile_timer();
@@ -6084,6 +6164,10 @@ extern "C-unwind" fn space_changed(target: Obj, selector: Sel, _: Obj) {
     keyboard::invalidate();
     with_app_deferred(target, selector, |a| {
         TOPOLOGY_BARRIERS.set(TOPOLOGY_BARRIERS.get() & !SPACE_BARRIER);
+        a.activity.cancel();
+        if !a.activity.marks.is_empty() && a.activity.clear_visible(&spaces::visible_desktops()) {
+            a.status_appearance = None;
+        }
         a.cancel_tile_inputs();
         a.desktop_preview.hide();
         a.pause_border_for_space();
@@ -6104,6 +6188,7 @@ extern "C-unwind" fn screens_changed(target: Obj, selector: Sel, _: Obj) {
     TOPOLOGY_BARRIERS.set(TOPOLOGY_BARRIERS.get() | SCREEN_BARRIER);
     with_app_deferred(target, selector, |a| {
         TOPOLOGY_BARRIERS.set(TOPOLOGY_BARRIERS.get() & !SCREEN_BARRIER);
+        a.activity.cancel();
         let configuration = screen_configuration();
         if configuration == a.screen_configuration {
             a.update_tile_timer();
@@ -6379,6 +6464,9 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(deliverPower:), deliver_power),
                 (sel!(quit:), quit),
                 (sel!(settingsRefresh:), settings_refresh),
+                (sel!(activityStep:), activity::step),
+                (sel!(activityFade:), activity::fade),
+                (sel!(activityLaunch:), activity::launched),
                 (sel!(transferTick:), transfer_tick),
                 (sel!(mouseEntered:), preview_enter),
                 (sel!(tabMenuAction:), tab_menu_action),
@@ -6463,6 +6551,12 @@ pub fn run() {
         ] {
             observe(center, Retained::as_ptr(&target) as Obj, name, sel!(sleep:));
         }
+        observe(
+            center,
+            Retained::as_ptr(&target) as Obj,
+            "NSWorkspaceDidLaunchApplicationNotification",
+            sel!(activityLaunch:),
+        );
         for name in [
             "NSWorkspaceDidLaunchApplicationNotification",
             "NSWorkspaceDidTerminateApplicationNotification",

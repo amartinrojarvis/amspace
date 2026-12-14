@@ -213,7 +213,10 @@ impl App {
         self.tile_manager.cancel_drag();
     }
     pub(super) fn schedule_tile_observer(&mut self) {
-        if self.tile_active && !self.tile_observer_queued && self.tile_observers.has_pending() {
+        if (self.tile_active || self.activity.enabled)
+            && !self.tile_observer_queued
+            && self.tile_observers.has_pending()
+        {
             self.tile_observer_queued = true;
             schedule_app_callback(
                 Retained::as_ptr(&self.target) as Obj,
@@ -228,7 +231,9 @@ impl App {
         self.cancel_tile_inputs();
         self.tile_mouse = None;
         self.tile_fallback_at = None;
-        if self.tile_active {
+        let watching = self.activity.enabled;
+        self.activity.suspend();
+        if self.tile_active || watching {
             self.tile_active = false;
             self.tile_observers.clear();
             if self.tile_observer_queued {
@@ -252,6 +257,11 @@ impl App {
             || !ax::trusted()
         {
             self.suspend_tile_sources();
+            self.configure_activity();
+            if self.activity.enabled {
+                self.tile_observers.refresh();
+                self.schedule_tile_observer();
+            }
             self.layout_picker = None;
             self.cancel_scene(
                 crate::tr_format!(
@@ -262,6 +272,10 @@ impl App {
             );
             return;
         }
+        if !self.tile_active && self.activity.enabled {
+            self.tile_observers.clear();
+        }
+        self.configure_activity();
         if self.tile_active {
             self.update_tile_timer();
             return;
@@ -473,6 +487,10 @@ pub(super) extern "C-unwind" fn observer_step(target: Obj, selector: Sel, _: Obj
     with_app_deferred(target, selector, |a| {
         a.tile_observer_queued = false;
         if !a.tile_active {
+            if a.activity.enabled {
+                a.tile_observers.install_creation();
+                a.schedule_tile_observer();
+            }
             return;
         }
         if let Some(pid) = a.tile_observers.install_next()

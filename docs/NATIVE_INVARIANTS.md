@@ -21,6 +21,12 @@ El puente de **traslado de ventanas** es otra operación: `window_move.rs` const
 
 `sky_bridge` lee la tabla Mach-O de la imagen SkyLight cargada, valida límites y dirección ejecutable y devuelve ausencia si no encuentra una entrada válida. No escanea instrucciones, parchea memoria, inyecta código ni desactiva SIP. El antecedente de esta técnica está en yabai; su licencia se distribuye en [YABAI-LICENSE.txt](YABAI-LICENSE.txt). No simplifiques los límites de `__LINKEDIT`: la caché compartida de dyld puede tener una tabla de cadenas mucho mayor que un binario corriente.
 
+## Actividad de otros escritorios
+
+- Solo una creación AX identificada o la primera ventana inequívoca de un proceso recién lanzado puede originar un envío automático. Una activación o un refresco del inventario no lo justifican.
+- Una regla se resuelve por bundle y UUID. No reasignar por índice si desaparece el destino. Un envío automático no sigue el destino aunque el atajo manual esté configurado para seguirlo.
+- Marcar actividad solo en una ubicación nativa oculta confirmada. Cancelar intenciones pendientes al cambiar la topología, suspender o desactivar. Nunca activar una app para corregir el foco de otra.
+
 ## El traslado tiene preparación, petición y confirmación
 
 1. Capturar ventana activa, identidad, geometría AX/WindowServer y contexto visible real. Rechazar fullscreen, modales, minimización, pertenencia ambigua, entrada segura o ratón pulsado.

@@ -17,6 +17,7 @@ mod interaction_trace;
 mod layout_thumbnail;
 mod model;
 mod native;
+mod quiet_open;
 mod scene_library;
 mod shortcuts;
 mod sky_bridge;
@@ -35,6 +36,24 @@ mod window_move;
 mod window_server;
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--open-from")
+    {
+        let args = std::env::args_os()
+            .skip(2)
+            .map(|v| v.into_string())
+            .collect::<Result<Vec<_>, _>>();
+        let result = objc2::rc::autoreleasepool(|_| {
+            args.map_err(|_| "Ruta inválida.")
+                .and_then(|a| quiet_open::run(&a))
+        });
+        if let Err(message) = result {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+        return;
+    }
     interaction_trace::configure();
     i18n::init();
     if std::env::args().any(|a| a == "--space-transfer-fixture") {
@@ -53,6 +72,7 @@ fn main() {
                 | "--check-floating-transfer"
                 | "--check-window-motion"
                 | "--check-tiling-observers"
+                | "--check-background-activity"
                 | "--check-tiling-interaction"
                 | "--check-first-drag"
                 | "--check-tab-stacking"

@@ -244,7 +244,7 @@ impl Drop for Process {
         }
     }
 }
-extern "C" fn changed(_: Cf, _: Cf, notice: Cf, ctx: *mut c_void) {
+extern "C" fn changed(_: Cf, element: Cf, notice: Cf, ctx: *mut c_void) {
     let key = ctx as usize as u64;
     let pid = (key >> 32) as i32;
     let id = key as u32;
@@ -261,6 +261,9 @@ extern "C" fn changed(_: Cf, _: Cf, notice: Cf, ctx: *mut c_void) {
             crate::window_server::queue_tiling_title(pid, id);
         }
     } else {
+        if is(ns_string!("AXWindowCreated")) && !element.is_null() {
+            crate::ui::activity::created(pid, || Owned(unsafe { CFRetain(element) }));
+        }
         let geometry = is(ns_string!("AXMoved"))
             || is(ns_string!("AXResized"))
             || is(ns_string!("AXWindowMoved"))
@@ -439,6 +442,17 @@ impl TilingObservers {
             self.update_retry_at();
         }
     }
+    // With tiling off, subscribe only to creation, never to window geometry.
+    pub(crate) fn install_creation(&mut self) {
+        if let Some((&pid, owner)) = self.owners.iter_mut().find(|(_, o)| o.pending) {
+            owner.pending = false;
+            owner.attempt = Some(Instant::now());
+            if !unsafe { msg_send![&owner.running, isTerminated] } {
+                owner.process = Process::new(pid);
+                owner.complete = owner.process.as_ref().is_some_and(|p| p.create);
+            }
+        }
+    }
     pub(crate) fn install_next(&mut self) -> Option<i32> {
         self.install_next_using(Process::new)
     }
@@ -484,6 +498,10 @@ impl TilingObservers {
 #[path = "observer_probe.rs"]
 mod probe;
 pub(crate) use probe::ObserverProbe;
+
+pub(crate) fn observe_creation_for_check(pid: i32) -> Option<impl Drop> {
+    Process::new(pid).filter(|p| p.create)
+}
 
 #[cfg(test)]
 mod tests {

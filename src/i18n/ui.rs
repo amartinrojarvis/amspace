@@ -1,6 +1,29 @@
 //! Authored settings, sidebar, menu, tooltip, accessibility and feedback strings.
 pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Mover ventanas ya visibles" => "Move windows already on screen",
+        "Pueden aparecer un instante antes del traslado." => {
+            "Windows may appear briefly before moving."
+        }
+        "Actividad en segundo plano" => "Background activity",
+        "Avisa de nuevas ventanas en otros escritorios. Los agentes compatibles pueden indicar el origen al abrir." => {
+            "Get alerts for new windows on other desktops. Compatible agents can specify the source when opening."
+        }
+        "Aviso en la barra" => "Menu bar alert",
+        "Sin aviso" => "No alert",
+        "Punto" => "Dot",
+        "Pulso y punto" => "Pulse and dot",
+        "Destacar en la vista previa" => "Highlight in preview",
+        "Reglas por aplicación" => "App rules",
+        "Un destino fijo se aplica también a las ventanas que abras tú. Elige «Automático» para quitar la regla." => {
+            "A fixed destination also applies to windows you open yourself. Choose “Automatic” to remove the rule."
+        }
+        "Elegir aplicación…" => "Choose app…",
+        "Aplicación de destino" => "Destination app",
+        "Escritorio de destino" => "Destination desktop",
+        "Automático" => "Automatic",
+        ", actividad pendiente" => ", pending activity",
+
         "Idioma, inicio, actualizaciones y ayuda" => "Language, startup, updates and help",
         "Apariencia del indicador y de los escritorios" => "Indicator and desktop appearance",
         "Borde activo y comportamiento del foco" => "Active border and focus behavior",

@@ -14,8 +14,11 @@ pub fn application_id(pid: i32) -> Option<String> {
     }
 }
 pub fn entries(defaults: Obj) -> Vec<(String, String)> {
+    dictionary(defaults, ns_string!("tile.floatingApps"))
+}
+pub(crate) fn dictionary(defaults: Obj, storage: &NSString) -> Vec<(String, String)> {
     unsafe {
-        let dict: Obj = msg_send![defaults,dictionaryForKey:ns_string!("tile.floatingApps")];
+        let dict: Obj = msg_send![defaults,dictionaryForKey:storage];
         if dict.is_null() {
             return vec![];
         }
@@ -59,8 +62,11 @@ fn floats_identifier(defaults: Obj, id: &NSString) -> bool {
     }
 }
 pub fn set(defaults: Obj, id: &str, name: Option<&str>) {
+    store(defaults, ns_string!("tile.floatingApps"), id, name)
+}
+pub(crate) fn store(defaults: Obj, storage: &NSString, id: &str, name: Option<&str>) {
     unsafe {
-        let saved: Obj = msg_send![defaults,dictionaryForKey:ns_string!("tile.floatingApps")];
+        let saved: Obj = msg_send![defaults,dictionaryForKey:storage];
         let dict: Retained<AnyObject> = if saved.is_null() {
             msg_send![class!(NSMutableDictionary), new]
         } else {
@@ -71,7 +77,7 @@ pub fn set(defaults: Obj, id: &str, name: Option<&str>) {
         } else {
             let _: () = msg_send![&dict,removeObjectForKey:&*NSString::from_str(id)];
         }
-        let _: () = msg_send![defaults,setObject:&*dict,forKey:ns_string!("tile.floatingApps")];
+        let _: () = msg_send![defaults,setObject:&*dict,forKey:storage];
     }
 }
 /// NSOpenPanel-selected bundle URL; does not launch the application.

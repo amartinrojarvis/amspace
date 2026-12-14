@@ -106,6 +106,16 @@ Durante la solicitud o un inicio sin autorización con alguna función habilitad
 
 Los errores del registro de inicio de sesión se muestran y se consulta el estado real de `SMAppService` para no dejar un interruptor engañoso.
 
+## Actividad en segundo plano
+
+`ui_activity.rs` reutiliza la suscripción de Mosaico a `AXWindowCreated`. Si solo se activa esta función se instala la suscripción por aplicación sin observar la geometría. El callback conserva el elemento en una cola fija del hilo principal. La resolución se difiere a la entrega de WindowServer. El aviso de lanzamiento permite recuperar una primera ventana única anterior al observador. Se deduplican PID e ID y se limita la cola a 32 entradas con tres reintentos de lectura y caducidad de 1,2 s. No hay reloj en reposo.
+
+La opción `--open-from` de `quiet_open.rs` envía una pista por datagrama local sin bloqueo antes de delegar la apertura en macOS. El canal reside en el directorio temporal privado del usuario y no admite rutas ni órdenes de apertura. El receptor solo lee durante una creación real. Descarta pistas futuras, anteriores a tres segundos, duplicadas o sin correspondencia entre bundle receptor y escritorio de origen revalidado. Una pista no interrumpe la apertura ni obliga al agente a esperar confirmación.
+
+Las reglas asocian el identificador de bundle receptor al UUID de un escritorio normal. Una regla obsoleta bloquea la inferencia. Sin regla ni pista válida se exige un origen único de la aplicación en segundo plano o del padre directo de un proceso recién iniciado. Un escritorio visible, una transición o un gesto activo impiden un envío automático.
+
+`Destination::Background` recibe un ID nativo. Reutiliza el plan de teclado y la confirmación de llegada, sin consultar la ventana activa como candidata ni seguir el envío. El indicador utiliza el ID de Space. La miniatura compara PID e ID al dibujar el contorno. Las marcas son efímeras.
+
 ## Referencias técnicas
 
 - [Apple: NSWorkspace.activeSpaceDidChangeNotification](https://developer.apple.com/documentation/appkit/nsworkspace/activespacedidchangenotification).

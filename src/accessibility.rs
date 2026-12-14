@@ -4,7 +4,9 @@ use std::{ffi::c_void, ptr};
 pub type Cf = *const c_void;
 #[path = "tiling_observers.rs"]
 mod tiling_observers;
-pub(crate) use tiling_observers::{ObserverProbe, TilingObservers, note_front_pid};
+pub(crate) use tiling_observers::{
+    ObserverProbe, TilingObservers, note_front_pid, observe_creation_for_check,
+};
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(value: Cf);

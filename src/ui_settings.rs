@@ -21,6 +21,7 @@ pub(super) const TOPICS: &[(SettingsPage, isize, &str)] = &[
     (SettingsPage::MenuBar, 0, "Barra de menús"),
     (SettingsPage::Windows, 1, "Borde de la ventana activa"),
     (SettingsPage::Windows, 2, "Enfocar al pasar el cursor"),
+    (SettingsPage::Windows, 170, "Actividad en segundo plano"),
     (SettingsPage::Mosaic, 130, "Escenas de trabajo"),
     (SettingsPage::Mosaic, 77, "Distribuciones predeterminadas"),
     (SettingsPage::Mosaic, 41, "Mosaico en este escritorio"),
@@ -412,10 +413,10 @@ impl App {
             let paper: Obj = msg_send![class!(NSColor), controlBackgroundColor];
             let line: Obj = msg_send![class!(NSColor), separatorColor];
             let ink: Obj = msg_send![class!(NSColor), tertiaryLabelColor];
-            surface(root, rect(0., 376., width, 172.), wash, 13.);
+            surface(root, rect(0., 742., width, 172.), wash, 13.);
             for (front, x, y) in [
-                (false, width / 2. - 142., 434.),
-                (true, width / 2. - 54., 396.),
+                (false, width / 2. - 142., 800.),
+                (true, width / 2. - 54., 762.),
             ] {
                 let w = if front { 196. } else { 162. };
                 let panel = surface(root, rect(x, y, w, 94.), paper, 10.);

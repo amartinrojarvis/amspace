@@ -15,7 +15,7 @@ The choice affects AMSpace only: it does not change macOS, shortcuts or saved la
 
 Settings opens in **General** the first time. Choose **Menu bar** to customize the indicator or **Windows** to preview the border as you adjust its color and thickness. **Tiling** groups scenes, layouts, gestures, tabs and exceptions. **Shortcuts** lists key combinations.
 
-Use **Go to…** to jump to any of 16 destinations. When you reopen Settings on another display, the panel adapts to the available space and keeps your selected section.
+Use **Go to…** to jump to any of 17 destinations. When you reopen Settings on another display, the panel adapts to the available space and keeps your selected section.
 
 ## Context
 
@@ -135,6 +135,20 @@ The picker uses application icons without capturing documents. Scene cards summa
 **Work Scenes → Save current variant** updates the selected scene for one display (Laptop) or multiple displays (Station). Both variants share a name and a shortcut. Only the visible desktop of the **macOS main display** is captured and restored, regardless of pointer position. A single modern variant adapts to the current main display. Legacy scenes require a matching display; otherwise explicitly save a variant. Connecting a display never applies a scene. The confirmation counts windows to reuse, open or minimize; no documents are closed.
 
 **Settings → Shortcuts → Undo layout change** restores the last template, grouping or scene placement of this session. Its global shortcut is optional and configurable. Undo never closes apps opened during a scene load. If the desktop, windows or their positions have changed, it can decline rather than overwrite your work.
+
+### Background activity
+
+Enable **Settings → Windows → Background activity** and grant Accessibility. This works independently of tiling. Pausing tiling also suspends automatic moves. Turn off **Move windows already on screen** to keep alerts without moving windows after they appear.
+
+When a background app creates a window, AMSpace can send it to the hidden desktop shared by its other identifiable windows. For a newly launched app, a direct parent process with a clear desktop can also establish the destination. System launch services sometimes obscure the caller.
+
+Use **App rules** to assign a receiving app such as GridCraft to a desktop. The list includes running apps and saved rules. This also applies to windows you open yourself. Select **Automatic** to remove a rule.
+
+Choose **Pulse and dot**, **Dot** or **No alert**. Reduce Motion suppresses the pulse. Visiting a desktop clears its dot. With alerts and previews enabled, hovering can highlight the new windows.
+
+Only standard resizable windows can move to a hidden desktop on the same display. Windows already on hidden desktops may trigger an alert in place. AMSpace stays on your current desktop. macOS may still show or activate the window before delivering the event.
+
+Agents that control how a file opens can call `dist/AMSpace.app/Contents/MacOS/amspace --open-from "$SOURCE_PID" "$ABSOLUTE_PATH"` from a local build. A source bundle ID also works. This requests a background launch via `open -g` even if AMSpace is unavailable. The exit status reports whether macOS accepted the launch. Other apps must explicitly integrate this command. Window placement and the ability to automate a background UI depend on the receiving app.
 
 ### Tabs and helpers
 

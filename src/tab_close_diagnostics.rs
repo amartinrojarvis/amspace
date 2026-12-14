@@ -972,7 +972,11 @@ fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Resu
 pub fn check(mode: &str) -> Result<(), String> {
     let scenes_only = mode == "--check-work-scenes";
     let focus_only = mode == "--check-tab-focus";
-    let four_windows = focus_only || mode == "--check-tiling-interaction";
+    let four_windows = focus_only
+        || matches!(
+            mode,
+            "--check-tiling-interaction" | "--check-background-activity"
+        );
     if !ax::trusted() {
         return Err(
             "El diagnóstico de cierre necesita Accesibilidad; no modifica permisos.".into(),
@@ -1048,10 +1052,12 @@ pub fn check(mode: &str) -> Result<(), String> {
         .into_iter()
         .filter_map(|key| area(key.0).map(|area| (key, area)))
         .collect();
-    if mode == "--check-tiling-interaction"
-        && !visible_areas
-            .iter()
-            .any(|(key, _)| spaces::window_space(ids[0]) == Some(key.1))
+    if matches!(
+        mode,
+        "--check-tiling-interaction" | "--check-background-activity"
+    ) && !visible_areas
+        .iter()
+        .any(|(key, _)| spaces::window_space(ids[0]) == Some(key.1))
     {
         // A fullscreen primary can leave new fixture windows assigned to a
         // hidden Space even when AppKit receives a frame on the other display.
@@ -1178,7 +1184,10 @@ pub fn check(mode: &str) -> Result<(), String> {
         );
         return Ok(());
     }
-    if matches!(mode, "--check-tab-close" | "--check-tab-transfer") {
+    if matches!(
+        mode,
+        "--check-tab-close" | "--check-tab-transfer" | "--check-background-activity"
+    ) {
         // The production mouse-up compares the whole current topology.
         // The manager still owns only the fixture's windows.
         manager.active_areas = visible_areas;
@@ -1456,6 +1465,76 @@ pub fn check(mode: &str) -> Result<(), String> {
             retry = true;
             pump(0.08);
         }
+    }
+    if mode == "--check-background-activity" {
+        use crate::window_move::{Destination, Pending, Progress};
+        let id = crate::ui::activity::observe_fixture(pid, || {
+            send("new", &mut input, &mut output)?;
+            let mut line = String::new();
+            output.read_line(&mut line).map_err(|e| e.to_string())?;
+            line.trim().parse::<u32>().map_err(|e| e.to_string())
+        })?;
+        println!("PASS: creación AX identificada por PID e ID del fixture.");
+        let (source, work, target) = manager
+            .active_areas
+            .iter()
+            .find_map(|&(key, area)| {
+                spaces::desktop_ids_for_display(key.0)
+                    .into_iter()
+                    .find(|&s| s != key.1)
+                    .map(|s| (key, area, s))
+            })
+            .ok_or("Se necesitan dos escritorios normales en una pantalla visible.")?;
+        let e = ax::window_for_id(pid, id).ok_or("Sin ventana nueva")?;
+        if spaces::window_space(id) != Some(source.1)
+            && !crate::window_move::park_diagnostic_fixture(pid, id, source.1)
+        {
+            return Err("Sin escritorio de prueba".into());
+        }
+        pump(0.12);
+        if !ax::set_frame(
+            e.0,
+            rect(work.origin.x + 50., work.origin.y + 60., 360., 300.),
+        ) {
+            return Err("Sin marco de prueba".into());
+        }
+        pump(0.15);
+        let before = spaces::visible_desktops();
+        let suite = NSString::from_str(&format!("amspace.background.{}", std::process::id()));
+        let prefs: Retained<AnyObject> = unsafe {
+            let a: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+            msg_send![a,initWithSuiteName:&*suite]
+        };
+        let d = Retained::as_ptr(&prefs) as Obj;
+        if pref(d, "tile.enabled") != 0 {
+            return Err("Se necesita un dominio de prueba vacío".into());
+        }
+        let mut p = Pending::start_expected(
+            &mut manager,
+            d,
+            Destination::Background(target),
+            Some((pid, id)),
+        )?;
+        if p.follow || !p.automatic || !p.plan.background_frames().is_empty() {
+            return Err("El envío no está aislado".into());
+        }
+        loop {
+            match p.poll() {
+                Progress::Waiting => pump(0.05),
+                Progress::Failed(reason) => return Err(reason.into()),
+                Progress::Arrived => break,
+            }
+        }
+        if !p.arrived()
+            || spaces::window_space(id) != Some(target)
+            || spaces::visible_desktops() != before
+        {
+            return Err("No se confirmó un traslado en segundo plano.".into());
+        }
+        println!(
+            "PASS: llegada nativa confirmada sin cambiar de escritorio ni colocar ventanas de terceros."
+        );
+        return Ok(());
     }
     if mode == "--check-floating-transfer" {
         use crate::window_move::{Destination, Pending, Progress};

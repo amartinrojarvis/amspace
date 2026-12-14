@@ -1,3 +1,16 @@
+## Actividad en segundo plano · desarrollo local · 14 de diciembre de 2026
+
+Pruebas en Apple Silicon con macOS 27.2.1 sobre una compilación local posterior a la publicación de 1.0.1. El catálogo estable y la versión instalada quedaron sin cambios.
+
+- `./scripts/check.sh` completó formato, Clippy, 371 pruebas y validación del plist. Quedaron 12 pruebas ignoradas con requisitos específicos. Se cubrieron escritorio ambiguo o eliminado, reordenación, caducidad, cola acotada, duplicados, pistas simultáneas y limpieza al visitar el destino.
+- `./scripts/bundle.sh --universal` produjo arm64 y x86_64. Se verificó la firma ad hoc y el SHA-256 del ejecutable `89f4e1311fcfcb0aa698e8e7a33c3075671135b41f3339fc3986654889396ece`.
+- `--check-background-activity` identificó la creación de una ventana AppKit desechable mediante PID e ID en el aviso de Accesibilidad. Con un destino explícito se confirmó su llegada a un escritorio oculto y la conservación del conjunto de escritorios visibles. Se usó un gestor aislado, sin colocar ventanas de terceros.
+- `python3 scripts/check-background-open.py --source-pid PID` comprobó que la app de prueba arrancó con AMSpace ausente, origen desconocido, receptor sin respuesta y canal cerrado. En el caso identificado el receptor de prueba recibió origen, escritorio y bundle correcto, sin ruta del documento.
+- Las pruebas nativas en español e inglés verificaron la marca en el tercer botón y su retirada al visitarlo con una lista de escritorios simulada. Se validaron los 17 destinos de Ajustes, el alta y la eliminación de una regla en preferencias aisladas, el bloqueo de los controles de reglas al desactivar los traslados y la disposición en cuatro tamaños. Se revisó la nueva sección en ambos idiomas.
+- En la primera ejecución de `./scripts/e2e.sh` sobre este binario falló la comprobación de inicio y movimiento de un arrastre de pestaña durante reentrada AX. La repetición completa sobre el mismo SHA-256, sin cambiar los plazos, superó los 15 diagnósticos y los 246 escenarios de arrastre y retorno. Se conservaron las 89 preferencias. La causa del fallo intermitente queda sin aislar. No se cerró la instancia de uso habitual para ejecutar la variante de traslados entre Spaces.
+
+Los diagnósticos de apertura y traslado verifican fases separadas. No se modificó ChatGPT ni se probó una tarea real de un agente de terceros. La aplicación receptora puede activarse, mostrar una ventana brevemente o requerir primer plano para automatizar su interfaz. Tampoco se validó Intel físico.
+
 ## AMSpace 1.0.1 · build 145 · 13 de diciembre de 2026
 
 ### Arrastre de una ventana sin hueco

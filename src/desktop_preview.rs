@@ -21,7 +21,7 @@ impl Preview {
             }
         }
     }
-    pub fn show(&mut self) {
+    pub fn show(&mut self, marks: &[(i32, u32)]) {
         let Some((id, anchor)) = self.pending else {
             return;
         };
@@ -43,7 +43,7 @@ impl Preview {
                 self.hide();
                 return;
             }
-            let thumb = thumbnail(id, screen.frame);
+            let thumb = thumbnail(id, screen.frame, marks);
             let image_size: NSSize = msg_send![&thumb, size];
             let width = image_size.width + 12.;
             let height = image_size.height + 12.;
@@ -170,7 +170,7 @@ fn miniature(frame: NSRect, screen: NSRect, primary_height: f64, canvas: NSRect)
         canvas,
     ))
 }
-fn thumbnail(space: u64, screen: NSRect) -> Retained<AnyObject> {
+fn thumbnail(space: u64, screen: NSRect, marks: &[(i32, u32)]) -> Retained<AnyObject> {
     unsafe {
         let screens = screen_configuration();
         let canvas = union(&screens).unwrap_or(screen);
@@ -197,7 +197,7 @@ fn thumbnail(space: u64, screen: NSRect) -> Retained<AnyObject> {
                 if window_server::ordered_in(w.id) == Some(false) {
                     return None;
                 }
-                Some((w.pid, spaces::window_spaces(w.id)?, w.frame?))
+                Some((w.pid, w.id, spaces::window_spaces(w.id)?, w.frame?))
             })
             .collect();
         let blue = color(0.48, 0.60, 1., 0.20);
@@ -224,10 +224,10 @@ fn thumbnail(space: u64, screen: NSRect) -> Retained<AnyObject> {
                     .find(|(id, _)| *id == display.id)
                     .map(|(_, id)| *id)
             };
-            for (pid, _, geometry) in windows
+            for (pid, id, _, geometry) in windows
                 .iter()
                 .rev()
-                .filter(|(_, ids, _)| display_space.is_some_and(|space| ids.contains(&space)))
+                .filter(|(_, _, ids, _)| display_space.is_some_and(|space| ids.contains(&space)))
             {
                 let Some(mut frame) =
                     miniature(*geometry, display.frame, primary.size.height, canvas)
@@ -245,8 +245,14 @@ fn thumbnail(space: u64, screen: NSRect) -> Retained<AnyObject> {
                 let _: () = msg_send![blue, setFill];
                 let path: Obj = msg_send![class!(NSBezierPath), bezierPathWithRoundedRect:frame, xRadius:2.5f64, yRadius:2.5f64];
                 let _: () = msg_send![path, fill];
-                let _: () = msg_send![stroke, setStroke];
-                let _: () = msg_send![path, setLineWidth:0.65f64];
+                let highlight = display_space == Some(space) && marks.contains(&(*pid, *id));
+                let edge: Obj = if highlight {
+                    msg_send![class!(NSColor), systemOrangeColor]
+                } else {
+                    stroke
+                };
+                let _: () = msg_send![edge, setStroke];
+                let _: () = msg_send![path, setLineWidth:if highlight{2f64}else{0.65f64}];
                 let _: () = msg_send![path, stroke];
                 let app: Obj = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier:*pid];
                 let icon: Obj = msg_send![app, icon];
@@ -289,7 +295,7 @@ pub fn render_diagnostics() {
             else {
                 continue;
             };
-            let image = thumbnail(id, screen.frame);
+            let image = thumbnail(id, screen.frame, &[]);
             let tiff: Obj = msg_send![&image, TIFFRepresentation];
             let bitmap: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
             let bitmap: Retained<AnyObject> = msg_send![bitmap, initWithData:tiff];

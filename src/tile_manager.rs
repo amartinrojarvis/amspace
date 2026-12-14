@@ -1538,7 +1538,7 @@ impl Manager {
         activated && ax::focus_only_window(window.element.0)
     }
 
-    fn tab_input_blocked(&mut self) -> bool {
+    pub(crate) fn tab_input_blocked(&mut self) -> bool {
         self.presentation_blocks_input()
             || !ax::trusted()
             || self.drag.is_some()

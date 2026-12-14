@@ -15,7 +15,7 @@ Solo cambia el idioma de AMSpace: no modifica macOS, los atajos ni las distribuc
 
 El panel abre por primera vez en **General**. La barra lateral reúne cinco secciones. En **Barra de menús** puedes personalizar el indicador. **Ventanas** muestra cómo queda el borde al cambiar el color y el grosor. **Mosaico** agrupa escenas, plantillas, gestos, pestañas y excepciones. En **Atajos** puedes revisar las combinaciones de teclado.
 
-Usa **Ir a…** para saltar a cualquiera de los 16 destinos. Por ejemplo, **Ir a… → Colocación y gestos** abre Mosaico y desplaza la página hasta sus interruptores. Cuando vuelvas a abrir el panel en otra pantalla, se ajustará al espacio disponible y conservará la sección seleccionada.
+Usa **Ir a…** para saltar a cualquiera de los 17 destinos. Por ejemplo, **Ir a… → Colocación y gestos** abre Mosaico y desplaza la página hasta sus interruptores. Cuando vuelvas a abrir el panel en otra pantalla, se ajustará al espacio disponible y conservará la sección seleccionada.
 
 ## Contexto
 
@@ -138,6 +138,26 @@ En el selector, la vista previa de cada plantilla identifica las ventanas por el
 **Escenas de trabajo → Guardar variante actual** actualiza la escena seleccionada para una pantalla (Portátil) o varias (Estación). Las dos variantes comparten nombre y atajo. Solo se captura y restaura el escritorio visible de la **pantalla principal de macOS**, independientemente de dónde esté el puntero. Si solo existe una variante nueva, se ajusta al área útil de la principal. Las escenas antiguas solo se aplican si incluyen esa pantalla; si no, guarda una variante explícita. Conectar un monitor no carga nada. Antes de actuar, el diálogo cuenta las ventanas que se reutilizarán, abrirán o minimizarán; nunca se cierran documentos.
 
 **Ajustes → Atajos → Deshacer organización** recupera la última plantilla, agrupación o colocación de escena de esta sesión. Puedes activar y personalizar su atajo. No es un historial de documentos: no cierra aplicaciones que se hayan abierto durante la carga. Si cambiaron el escritorio, las ventanas o sus posiciones, puede rechazar la operación en lugar de sobrescribir tu trabajo.
+
+### Actividad en segundo plano
+
+Actívala en **Ajustes → Ventanas → Actividad en segundo plano**. Requiere Accesibilidad y funciona también con Mosaico desactivado. Al pausar Mosaico se suspenden los traslados automáticos. **Mover ventanas ya visibles** permite corregir el destino tras la apertura como último recurso. Desactívalo para recibir solo los avisos.
+
+- Si una aplicación en segundo plano abre una ventana y sus otras ventanas normales identificables comparten un escritorio oculto, AMSpace intenta enviarla allí. Al arrancar una aplicación también puede usar el escritorio de su proceso padre directo si se identifica sin ambigüedad.
+- En **Reglas por aplicación**, selecciona la aplicación que recibe la ventana y un escritorio. Por ejemplo, si trabajas en el 1 y quieres que GridCraft abra en el 3, selecciona **GridCraft → Escritorio 3**. Se aplica también a las ventanas de GridCraft que abras tú. Elige **Automático** para quitar la regla. El menú incluye las aplicaciones abiertas y las reglas guardadas.
+- Elige **Pulso y punto**, **Punto** o **Sin aviso**. Con Reducir movimiento se usa un punto fijo. La marca desaparece al visitar el escritorio. Con aviso y vista previa habilitados, puedes destacar los marcos nuevos al pasar el puntero por el indicador.
+
+Solo se envían ventanas normales redimensionables a un escritorio oculto de la misma pantalla. Una ventana que ya está en un escritorio oculto puede generar un aviso sin moverse. AMSpace no sigue el traslado. macOS puede mostrar la ventana o activar la aplicación antes de avisar. Si otra app abre un documento mediante un servicio del sistema, el origen puede perderse. En caso de duda, usa una regla para la aplicación que abre el documento.
+
+#### Apertura desde un agente
+
+Una automatización que controle la apertura puede comunicar el origen **antes** de lanzar una aplicación o abrir un archivo. Usa el PID o identificador de bundle de la aplicación de origen y una ruta absoluta. Por ejemplo, desde el repositorio compilado con `./scripts/bundle.sh --universal`:
+
+```sh
+dist/AMSpace.app/Contents/MacOS/amspace --open-from "$PID_ORIGEN" "$RUTA_ABSOLUTA"
+```
+
+La orden pide a macOS abrir en segundo plano con `open -g`. Sigue adelante aunque AMSpace esté cerrado, el origen sea ambiguo o el traslado no sea posible. El resultado de la orden indica si macOS aceptó la apertura. No confirma en qué escritorio se dibujó la ventana ni que un agente que requiera el primer plano vaya a poder trabajar con ella. Las aperturas realizadas directamente por otras aplicaciones no usan este mecanismo automáticamente.
 
 ### Pestañas y ayudas
 

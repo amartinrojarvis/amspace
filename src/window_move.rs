@@ -76,6 +76,8 @@ pub(crate) fn park_diagnostic_fixture(pid: i32, id: u32, destination: u64) -> bo
 #[derive(Clone, Copy)]
 pub enum Destination {
     Space(usize),
+    // Native id, never a volatile index. The caller supplies the new window.
+    Background(u64),
     Monitor(bool),
 }
 #[derive(Default)]
@@ -104,6 +106,7 @@ pub struct Pending {
     pub original: NSRect,
     pub plan: KeyboardTransfer,
     pub follow: bool,
+    pub automatic: bool,
     started: Instant,
     geometry_started: Option<Instant>,
     attempts: u8,
@@ -268,34 +271,55 @@ impl Pending {
                 "El traslado está en pausa en este contexto.",
             ));
         }
-        let (pid, id, element) = unsafe {
-            let buttons: usize = msg_send![class!(NSEvent), pressedMouseButtons];
-            if buttons != 0 {
-                return Err(crate::i18n::tr(
-                    "Suelta el ratón antes de trasladar una ventana.",
-                ));
+        let automatic = matches!(destination, Destination::Background(_));
+        let (pid, id, element) = if automatic {
+            let (pid, id) = expected.ok_or(SAME_DESTINATION)?;
+            let buttons: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
+            if buttons != 0
+                || pid <= 0
+                || pid == std::process::id() as i32
+                || ws::owned_visible_frame(pid, id).is_none()
+            {
+                return Err(SAME_DESTINATION);
             }
-            let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
-            let app: Obj = msg_send![workspace, frontmostApplication];
-            let pid: i32 = msg_send![app, processIdentifier];
-            if pid == std::process::id() as i32 || ax::focus_is_protected(pid) {
-                return Err(crate::i18n::tr(
-                    "Selecciona una ventana normal de otra aplicación.",
-                ));
-            }
-            let element = ax::application(pid)
-                .and_then(|app| ax::attr(app.0, "AXFocusedWindow"))
-                .ok_or(crate::i18n::tr("No hay una ventana activa."))?;
-            let id = ax::window_id(element.0)
-                .ok_or(crate::i18n::tr("La ventana activa ya no está disponible."))?;
-            if expected.is_some_and(|key| key != (pid, id))
-                || !ax::movable_standard(element.0)
+            let element = ax::window_for_id(pid, id).ok_or(SAME_DESTINATION)?;
+            if !ax::tileable(element.0)
                 || ax::flag(element.0, "AXFullScreen")
                 || ax::flag(element.0, "AXMinimized")
             {
-                return Err(crate::i18n::tr("Esta ventana no admite traslados."));
+                return Err(SAME_DESTINATION);
             }
             (pid, id, element)
+        } else {
+            unsafe {
+                let buttons: usize = msg_send![class!(NSEvent), pressedMouseButtons];
+                if buttons != 0 {
+                    return Err(crate::i18n::tr(
+                        "Suelta el ratón antes de trasladar una ventana.",
+                    ));
+                }
+                let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
+                let app: Obj = msg_send![workspace, frontmostApplication];
+                let pid: i32 = msg_send![app, processIdentifier];
+                if pid == std::process::id() as i32 || ax::focus_is_protected(pid) {
+                    return Err(crate::i18n::tr(
+                        "Selecciona una ventana normal de otra aplicación.",
+                    ));
+                }
+                let element = ax::application(pid)
+                    .and_then(|app| ax::attr(app.0, "AXFocusedWindow"))
+                    .ok_or(crate::i18n::tr("No hay una ventana activa."))?;
+                let id = ax::window_id(element.0)
+                    .ok_or(crate::i18n::tr("La ventana activa ya no está disponible."))?;
+                if expected.is_some_and(|key| key != (pid, id))
+                    || !ax::movable_standard(element.0)
+                    || ax::flag(element.0, "AXFullScreen")
+                    || ax::flag(element.0, "AXMinimized")
+                {
+                    return Err(crate::i18n::tr("Esta ventana no admite traslados."));
+                }
+                (pid, id, element)
+            }
         };
         let fixed = !ax::resizable(element.0);
         if fixed && matches!(destination, Destination::Monitor(_)) {
@@ -336,6 +360,14 @@ impl Pending {
             ));
         }
         let (destination, monitor) = match destination {
+            Destination::Background(target) => {
+                if !spaces::desktop_ids_for_display(source_display).contains(&target)
+                    || spaces::visible_desktops().iter().any(|&(_, s)| s == target)
+                {
+                    return Err(SAME_DESTINATION);
+                }
+                ((source_display, target), false)
+            }
             Destination::Space(index) => {
                 let target = *spaces::desktop_ids_for_display(source_display)
                     .get(index)
@@ -374,6 +406,24 @@ impl Pending {
             fixed,
         )?;
         let background_windows = manager.keyboard_transfer_windows(&plan);
+        if automatic
+            && (spaces::window_space(id) != Some(source.1)
+                || ws::owned_visible_frame(pid, id).is_none()
+                || ax::window_id(element.0) != Some(id)
+                || crate::focus::secure_input()
+                || crate::desktop_mode::active()
+                || !spaces::visible_desktops().contains(&source)
+                || !spaces::desktop_ids_for_display(source_display).contains(&destination.1)
+                || spaces::visible_desktops()
+                    .iter()
+                    .any(|&(_, s)| s == destination.1)
+                || unsafe {
+                    let n: usize = msg_send![class!(NSEvent), pressedMouseButtons];
+                    n
+                } != 0)
+        {
+            return Err(SAME_DESTINATION);
+        }
         if destination.1 != source.1 && !request(id, destination.1) {
             return Err("macOS no ha aceptado la solicitud de traslado.");
         }
@@ -383,7 +433,10 @@ impl Pending {
             element,
             original,
             plan,
-            follow: !monitor && tile_manager::pref_or(defaults, "shortcuts.stay", 1) == 0,
+            automatic,
+            follow: !automatic
+                && !monitor
+                && tile_manager::pref_or(defaults, "shortcuts.stay", 1) == 0,
             started: Instant::now(),
             geometry_started: None,
             attempts: 0,

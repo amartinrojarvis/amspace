@@ -250,6 +250,27 @@ pub(crate) fn check_localizations() -> Result<(), String> {
         // Match launch followed by the first opening of Settings: the compact
         // preview has no view during the first refresh and must paint on opening.
         app.refresh_spaces();
+        let demo = |active| spaces::Snapshot {
+            title: format!("test-{active}"),
+            detail: String::new(),
+            desktops: vec![11, 22, 33],
+            active: Some(active),
+        };
+        app.activity.marks.insert(33, vec![(22, 13)]);
+        app.apply_space_snapshot(demo(0), false);
+        for (i, b) in app.status_buttons.iter().enumerate() {
+            let marker: Retained<NSString> = msg_send![b, alternateTitle];
+            if marker.to_string() != if i == 2 { "•" } else { "" } {
+                return Err("Wrong activity marker".into());
+            }
+        }
+        app.apply_space_snapshot(demo(2), false);
+        let marker: Retained<NSString> = msg_send![&app.status_buttons[2], alternateTitle];
+        if !app.activity.marks.is_empty() || !marker.to_string().is_empty() {
+            return Err("Activity marker persisted after visit".into());
+        }
+        println!("PASS: activity marker on the destination button and cleared on visit.");
+        app.refresh_spaces();
         app.build_settings_for_screen(App::settings_screen());
         app.refresh_space_display(true);
         // A non-normal layer keeps the installed tiler from treating this
@@ -322,6 +343,64 @@ pub(crate) fn check_localizations() -> Result<(), String> {
                 }
                 pump(0.08);
                 capture_window(&panel, &format!(".cache/locale-{code}-settings-{page}.png"))?;
+                if section == SettingsPage::Windows {
+                    let content: Obj = msg_send![&panel, contentView];
+                    let field: Obj = msg_send![content,viewWithTag:170isize];
+                    if field.is_null() {
+                        return Err("Missing background activity control".into());
+                    }
+                    let document: Obj = msg_send![field, superview];
+                    let _: () = msg_send![document,scrollPoint:NSPoint::new(0.,0.)];
+                    pump(0.06);
+                    capture_window(
+                        &panel,
+                        &format!(".cache/locale-{code}-settings-activity.png"),
+                    )?;
+                    let late: Obj = msg_send![document,viewWithTag:175isize];
+                    let apps: Obj = msg_send![document,viewWithTag:173isize];
+                    if late.is_null() {
+                        return Err("Missing late transfer control".into());
+                    }
+                    let _: () = msg_send![late,setState:0isize];
+                    let _: bool = msg_send![late,sendAction:sel!(change:),to:&*target];
+                    let enabled: bool = msg_send![apps, isEnabled];
+                    if enabled {
+                        return Err("Disabling late moves left the app rules active".into());
+                    }
+                    let _: () = msg_send![late,setState:1isize];
+                    let _: bool = msg_send![late,sendAction:sel!(change:),to:&*target];
+                    let spaces: Obj = msg_send![document,viewWithTag:174isize];
+                    let count: isize = msg_send![apps, numberOfItems];
+                    let destinations: isize = msg_send![spaces, numberOfItems];
+                    if count > 1 && destinations > 1 {
+                        let select = |control: Obj, index: isize| -> bool {
+                            let _: () = msg_send![control,selectItemAtIndex:index];
+                            msg_send![control,sendAction:sel!(change:),to:&*target]
+                        };
+                        let saved = || {
+                            crate::tile_rules::dictionary(
+                                Retained::as_ptr(&defaults) as Obj,
+                                ns_string!("activity.rules"),
+                            )
+                        };
+                        if !select(apps, 1)
+                            || !select(spaces, 1)
+                            || saved().len() != 1
+                            || !select(apps, 1)
+                            || {
+                                let i: isize = msg_send![spaces, indexOfSelectedItem];
+                                i != 1
+                            }
+                            || !select(spaces, 0)
+                            || !saved().is_empty()
+                        {
+                            return Err("Background activity rule did not round-trip.".into());
+                        }
+                        println!(
+                            "PASS: saved, reselected and removed a desktop rule in the isolated suite."
+                        );
+                    }
+                }
                 if section == SettingsPage::Mosaic {
                     let content: Obj = msg_send![&panel, contentView];
                     for (tag, layout) in [
