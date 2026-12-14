@@ -1601,6 +1601,7 @@ fn check_permission_recovery(target: Obj, defaults: &AnyObject) -> Result<(), St
                     "Conceder AX no arrancó el motor/monitor sin actividad de ventanas.".into(),
                 );
             }
+            println!("Mouse stream: {}", app.tile_mouse.as_ref().unwrap().label());
             // Never run global reconciliation: cancel both the first-cycle
             // selector and clock before yielding this borrowed main-thread turn.
             app.tiling_paused = true;

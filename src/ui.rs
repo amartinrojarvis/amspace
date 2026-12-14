@@ -25,6 +25,7 @@ pub(crate) mod diagnostics;
 mod keyboard;
 #[path = "ui_motion.rs"]
 mod motion_delivery;
+pub(crate) use motion_delivery::check_geometry_drag;
 #[path = "ui_mouse.rs"]
 mod mouse_delivery;
 #[path = "ui_settings.rs"]
@@ -210,8 +211,7 @@ struct App {
     tile_observer_queued: bool,
     tile_ws_covered: bool,
     tile_fallback_at: Option<Instant>,
-    tile_mouse: Option<crate::tile_mouse::Monitor>,
-    tile_motion: Option<crate::tile_mouse::Monitor>,
+    tile_mouse: Option<crate::tile_mouse::Stream>,
     tiling_paused: bool,
     pause_button: Obj,
     tab_menu: Option<TabMenuState>,
@@ -776,7 +776,6 @@ impl App {
                 tile_ws_covered: false,
                 tile_fallback_at: None,
                 tile_mouse: None,
-                tile_motion: None,
                 tiling_paused: false,
                 pause_button: ptr::null_mut(),
                 tab_menu: None,
@@ -4581,7 +4580,7 @@ impl App {
                 screen_configuration()
             );
             report.push_str(&format!(
-                "Navigation enabled={} Mosaic enabled={} source={} clock_armed={}\n",
+                "Navigation enabled={} Mosaic enabled={} source={} mouse={} clock_armed={}\n",
                 crate::tile_manager::pref(
                     Retained::as_ptr(&self.defaults) as Obj,
                     "shortcuts.enabled"
@@ -4589,6 +4588,9 @@ impl App {
                 crate::tile_manager::pref(Retained::as_ptr(&self.defaults) as Obj, "tile.enabled")
                     != 0,
                 self.tile_coverage_label(),
+                self.tile_mouse
+                    .as_ref()
+                    .map_or("off", |stream| stream.label()),
                 self.tile_clock.armed()
             ));
             for binding in crate::shortcuts::bindings(Retained::as_ptr(&self.defaults) as Obj, true)

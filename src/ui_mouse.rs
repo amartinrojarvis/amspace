@@ -21,9 +21,26 @@ struct Boundaries {
     len: usize,
     cancel: bool,
     armed: bool,
+    // At most one move after the newest boundary, including AX reentry
+    // while drain is still resolving the recipient of a press.
+    early: Option<(NSPoint, Token)>,
 }
 impl Boundaries {
+    fn clear_motion(&mut self) {
+        if let Some((_, token)) = self.early.take() {
+            trace::mark_for(token, Stage::Superseded);
+        }
+    }
+    fn park_motion(&mut self, point: NSPoint, token: Token) -> bool {
+        if !self.armed {
+            return false;
+        }
+        self.clear_motion();
+        self.early = Some((point, token));
+        true
+    }
     fn discard(&mut self) {
+        self.clear_motion();
         for event in self.entries.iter().flatten() {
             trace::mark_for(event.token, Stage::Dropped);
         }
@@ -33,6 +50,7 @@ impl Boundaries {
         };
     }
     fn push(&mut self, event: Boundary) {
+        self.clear_motion();
         if self.len == CAPACITY {
             // Never keep a release whose matching press was lost to overflow.
             self.discard();
@@ -75,6 +93,28 @@ pub(super) fn clear(target: Obj) {
     });
     unsafe {
         let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget:target, selector:sel!(tileMouseEvent:), object:ptr::null::<AnyObject>()];
+    }
+}
+
+pub(super) fn receive(target: Obj, input: crate::tile_mouse::Input) {
+    use crate::tile_mouse::Input;
+    match input {
+        Input::Boundary(down, point, grab, token) => enqueue(target, down, point, grab, token),
+        Input::Motion(point, token) => {
+            if !PENDING.with_borrow_mut(|q| q.park_motion(point, token)) {
+                motion_delivery::dragged(target, point, token);
+            }
+        }
+        Input::Cancel => {
+            let wake = PENDING.with_borrow_mut(|q| {
+                q.discard();
+                q.cancel = true;
+                !std::mem::replace(&mut q.armed, true)
+            });
+            if wake {
+                schedule_app_callback(target, sel!(tileMouseEvent:), 0.);
+            }
+        }
     }
 }
 
@@ -203,9 +243,9 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
                 motion_delivery::end(app);
             }
             if let Some(event) = event {
-                if !event.down {
-                    app.tile_clock.mouse_released();
-                }
+                // A delivered boundary supersedes the slow, untracked-button
+                // wait even if a placement noticed the press before the tap.
+                app.tile_clock.resume_after_boundary();
                 motion_delivery::end(app);
                 let _scope = trace::enter(event.token);
                 trace::mark(Stage::Delivered);
@@ -232,7 +272,11 @@ pub(super) extern "C-unwind" fn drain(target: Obj, _: Sel, _: Obj) {
             return;
         }
         if !found_app || pending_count() == 0 {
+            let early = PENDING.with_borrow_mut(|q| q.early.take());
             clear(target);
+            if found_app && let Some((point, token)) = early {
+                motion_delivery::dragged(target, point, token);
+            }
             return;
         }
     }
@@ -256,6 +300,28 @@ mod tests {
             grab: None,
             token: Token::EMPTY,
         }
+    }
+    #[test]
+    fn motion_during_press_delivery_is_bounded_and_never_crosses_a_boundary() {
+        let now = Instant::now();
+        let mut q = Boundaries::default();
+        assert!(!q.park_motion(NSPoint::ZERO, Token::EMPTY));
+        q.push(event(true, 20., now));
+        q.armed = true;
+        for i in 0..10000 {
+            assert!(q.park_motion(NSPoint::new(i as f64, 0.), Token::EMPTY));
+        }
+        assert_eq!(q.len, 1);
+        assert_eq!(q.pop(now).unwrap().point.x, 20.);
+        assert_eq!(q.early.unwrap().0.x, 9999.);
+        assert!(q.park_motion(NSPoint::new(1., 5.), Token::EMPTY));
+        q.push(event(false, 30., now));
+        assert!(q.early.is_none());
+        assert!(!q.pop(now).unwrap().down);
+        q.push(event(true, 50., now));
+        q.park_motion(NSPoint::ZERO, Token::EMPTY);
+        assert!(q.pop(now + MAX_AGE).is_none());
+        assert!(q.cancel && q.early.is_none());
     }
     #[test]
     fn native_press_and_release_keep_order_and_the_actual_release_point() {

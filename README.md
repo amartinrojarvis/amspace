@@ -251,6 +251,8 @@ Con **Agrupar como pestañas** activo, soltar en el tercio superior de un hueco 
 
 **Apilar sin arrastrar.** Si una app no deja agarrar la ventana, actívala y haz clic derecho en el indicador de AMSpace. En **Apilar con…**, elige la ventana de destino. Por ejemplo, con Brave activo elige ChatGPT. Ambas ventanas deben formar parte del mosaico del mismo escritorio y pantalla, con **Agrupar como pestañas** activo. Si cambia el foco o el reparto mientras eliges, vuelve a abrir el menú.
 
+**Privacidad del arrastre.** Con Mosaico activo, AMSpace observa la pulsación, el arrastre y el soltado del botón principal. Este seguimiento es pasivo, no intercepta clics, no escucha el teclado ni guarda trayectorias. La guía requiere que la ventana se mueva realmente. Seleccionar texto o mover el cursor por sí solo no activa un destino.
+
 Al arrastrar entre huecos del mismo mosaico, el destino muestra **las dos zonas a la vez**: «Apilar como pestaña» en el tercio superior e «Intercambiar posiciones» debajo. Un separador marca el límite real, la zona activa resalta y los iconos llegan a **72 pt**, adaptándose a huecos pequeños. Las acciones que no caben aparecen como no disponibles. El indicador no intercepta el ratón ni cambia las reglas de soltado.
 
 Desde la versión 0.9.8 las pestañas se sitúan en una barra oscura translúcida de **22 puntos**, **por encima del borde superior de la ventana**, con 4 puntos de separación. El mosaico reserva ese espacio dentro del hueco: no tapa los controles de la aplicación, las ventanas vecinas ni el menú. La pestaña activa queda resaltada; los grupos de una sola ventana recuperan todo el alto.

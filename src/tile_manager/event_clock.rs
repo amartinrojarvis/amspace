@@ -258,6 +258,18 @@ impl Manager {
             .chain(&self.gesture_candidates)
             .any(|d| d.id == id && pid.is_none_or(|pid| d.pid == pid))
     }
+    /// A fallback may only advance an existing native move. In particular,
+    /// geometry written by live resize must never feed back into another write.
+    pub(crate) fn can_recover_motion(&self) -> bool {
+        self.pressed
+            && self.mouse_release_pending.is_none()
+            && self.tab_drag.is_none()
+            && self.space_quiet_until.is_none()
+            && self.drag.as_ref().map_or_else(
+                || self.gesture_candidates.iter().any(|d| d.native_captured),
+                |drag| drag.native_captured && !drag.resized,
+            )
+    }
     pub(crate) fn animating_magnetic_edge(&self) -> bool {
         self.mouse_release_pending.is_none()
             && !self.magnet_disabled

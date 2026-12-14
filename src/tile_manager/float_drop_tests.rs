@@ -518,3 +518,27 @@ fn a_retained_window_or_hidden_tab_cannot_claim_the_overflow_gesture() {
     m.desktops.insert(drag.space, grouped);
     assert_eq!(origin(&m), None);
 }
+
+#[test]
+fn fallback_needs_a_native_capture_and_stops_at_release_resize_or_space_change() {
+    let mut drag = gesture();
+    let mut manager = manager_for(&drag);
+    manager.pressed = true;
+    assert!(!manager.can_recover_motion());
+    drag.native_captured = false;
+    manager.drag = Some(drag.clone());
+    assert!(!manager.can_recover_motion());
+    drag.native_captured = true;
+    manager.drag = Some(drag.clone());
+    assert!(manager.can_recover_motion());
+    manager.drag.as_mut().unwrap().resized = true;
+    assert!(!manager.can_recover_motion());
+    manager.drag = None;
+    manager.gesture_candidates.push(drag);
+    assert!(manager.can_recover_motion());
+    let now = Instant::now();
+    manager.defer_native_release(None, false, now);
+    assert!(!manager.can_recover_motion());
+    manager.space_changed_with_visible_at(now, &[(1, 9)]);
+    assert!(!manager.can_recover_motion());
+}

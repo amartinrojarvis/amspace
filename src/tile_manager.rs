@@ -265,7 +265,7 @@ pub(crate) fn area(display: u32) -> Option<NSRect> {
         None
     }
 }
-fn pointer() -> Option<NSPoint> {
+pub(crate) fn pointer() -> Option<NSPoint> {
     unsafe {
         let screens: Obj = msg_send![class!(NSScreen), screens];
         let first: Obj = msg_send![screens, firstObject];

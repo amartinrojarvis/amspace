@@ -1258,7 +1258,7 @@ pub fn check(mode: &str) -> Result<(), String> {
                 target.origin.x + target.size.width * 0.5,
                 target.origin.y + target.size.height * fraction,
             );
-            manager.mouse_motion(prefs, p, Duration::from_millis(16));
+            crate::ui::check_geometry_drag(&mut manager, &defaults, pid, grab.id, p)?;
             if manager.drag.as_ref().and_then(|d| d.drop) != Some((space, intent))
                 || !manager
                     .preview
@@ -1276,7 +1276,7 @@ pub fn check(mode: &str) -> Result<(), String> {
             card.origin.x + card.size.width / 2.,
             card.origin.y + card.size.height / 2.,
         );
-        manager.mouse_motion(prefs, hover, Duration::from_millis(16));
+        crate::ui::check_geometry_drag(&mut manager, &defaults, pid, grab.id, hover)?;
         if !manager
             .drag
             .as_ref()

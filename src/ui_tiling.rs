@@ -103,7 +103,7 @@ impl Clock {
         self.at(target, now + COVERAGE_RECHECK, now);
     }
 
-    pub(super) fn mouse_released(&mut self) {
+    pub(super) fn resume_after_boundary(&mut self) {
         if std::mem::take(&mut self.waiting_for_mouse_up) {
             self.deadline = None;
         }
@@ -187,7 +187,7 @@ fn check_untracked_drag(target: Obj) -> Result<(), String> {
             && retry.is_some()
             && retry == app.tile_clock.deadline.as_ref().map(|deadline| deadline.at)
             && !app.tile_manager.gesture_captured();
-        app.tile_clock.mouse_released();
+        app.tile_clock.resume_after_boundary();
         app.update_tile_timer();
         resumed = parked && app.tile_clock.queued;
         app.tile_clock.clear(target);
@@ -296,9 +296,8 @@ impl App {
     fn ensure_tile_mouse(&mut self) {
         if self.tile_mouse.is_none() {
             let target = Retained::as_ptr(&self.target) as Obj;
-            self.tile_mouse = crate::tile_mouse::Monitor::new(move |down, point, grab, token| {
-                mouse_delivery::enqueue(target, down, point, grab, token);
-            });
+            self.tile_mouse =
+                crate::tile_mouse::Stream::new(move |event| mouse_delivery::receive(target, event));
         }
     }
     pub(super) fn update_reduce_motion(&mut self) {
@@ -347,7 +346,7 @@ impl App {
         }
         let work = self
             .tile_manager
-            .next_wake(now, self.tile_motion.is_some())
+            .next_wake(now, self.tile_mouse.is_some())
             .map(|delay| now + delay);
         let observer = self
             .tile_observers
@@ -365,7 +364,7 @@ impl App {
     }
     fn gesture_owns_tiling_turn(&self) -> bool {
         self.tile_manager.gesture_captured()
-            && (self.tile_motion.is_some() || !self.tile_manager.native_pointer_captured())
+            && (self.tile_mouse.is_some() || !self.tile_manager.native_pointer_captured())
     }
     pub(super) fn deliver_tiling(&mut self, target: Obj, timer: Obj) {
         self.deliver_tiling_sample(target, timer, crate::tile_mouse::primary_button_down);
@@ -392,6 +391,7 @@ impl App {
         }
         if self.gesture_owns_tiling_turn() {
             self.tile_manager.capture_watchdog(now);
+            motion_delivery::recover_stalled(self, now);
             motion_delivery::sync_capture(self);
             // Defer degraded inventory until the native gesture has returned;
             // do not rearm a fallback that is already overdue.
@@ -418,7 +418,7 @@ impl App {
             if self.tile_fallback_at.is_none_or(|at| at > now)
                 && self
                     .tile_manager
-                    .next_wake(now, self.tile_motion.is_some())
+                    .next_wake(now, self.tile_mouse.is_some())
                     .is_none()
             {
                 self.update_tile_timer();
@@ -435,7 +435,7 @@ impl App {
                 self.tile_manager.fallback_scan();
             } else if self
                 .tile_manager
-                .next_wake(now, self.tile_motion.is_some())
+                .next_wake(now, self.tile_mouse.is_some())
                 .is_none()
             {
                 self.update_tile_timer();
@@ -470,7 +470,7 @@ impl App {
         if !self.tile_active {
             "inactive"
         } else if self.tile_mouse.is_none() {
-            "partial: NSEvent"
+            "partial: mouse"
         } else if self.tile_manager.missing_authority() {
             "partial: Space/visibleFrame"
         } else if self.tile_ws_covered {
