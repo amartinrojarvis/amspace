@@ -1,21 +1,17 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.2.1</title><pubDate>Mon, 14 Dec 2026 12:01:31 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.2.1 — Arrastre de ventanas
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.2.2</title><pubDate>Tue, 15 Dec 2026 10:23:57 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.2.2 — Arrastre de ventanas y pestañas
 
-• Corrige una pérdida de movimiento que podía dejar una ventana sin las guías de apilado, intercambio y flotación. Conserva el primer arrastre aunque la ventana se mueva mientras se procesa la pulsación.
-• Mosaico observa la pulsación, el arrastre y el soltado del botón principal mediante un único canal pasivo. No bloquea los clics ni guarda recorridos. La acción se confirma al soltar.
-• Arrastra desde una zona que permita mover la ventana. Si una app no permite agarrarla, el menú del indicador ofrece «Apilar con…».
+• Al arrastrar una ventana, otra que se mueve por detrás ya no puede quedarse con el gesto. Se mantiene el ajuste de tamaño desde bordes compartidos.
+• Si sueltas una pestaña mientras AMSpace consulta una aplicación, el mosaico procesa el final del arrastre en cuanto queda libre la interfaz.
+• Mosaico evita consultas de posición innecesarias cuando el puntero apenas se mueve.
 
 English
 
-• Fixes a missed movement that could leave a window without stacking, swapping or floating guides. The first drag is preserved even if the window moves while the press is being processed.
-• Tiling observes primary button presses, drags and releases through one passive stream. It does not block clicks or save pointer paths. Releasing the button confirms the action.
-• Drag from a movable part of the window. If an app makes it hard to grab, use “Stack with…” in the indicator menu.
-
-Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
-macOS puede pedirte que vuelvas a conceder Accesibilidad / macOS may ask you to grant Accessibility again.
-https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.2.1/AMSpace-universal.zip" length="4178612" type="application/octet-stream" sparkle:version="149" sparkle:shortVersionString="1.2.1" sparkle:edSignature="0rNtt9xIHVKovLIsYFYnOGYO4yJktGc4v7NbRCRzX8Te0eqS4pk7jyfA9iCGrN5TDmUdjOSDt2HrsVHOkxHFBA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: faXjVsAIpYYmadYFi5ggTNJWm3gIRai4Jq5HsdLl6dPOd+1lX9Z6cJe6x7AbN5ZA+lEiKslsR43UWAUdjw6rBA==
-length: 2461
+• Moving an overlapping window in the background can no longer take over a drag on an identified window. Shared edges still support resizing.
+• If you release a tab while AMSpace is querying an app, tiling processes the end of the drag as soon as the interface is available.
+• Tiling skips unnecessary window position checks when the pointer barely moves.
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.2.2/AMSpace-universal.zip" length="4182206" type="application/octet-stream" sparkle:version="150" sparkle:shortVersionString="1.2.2" sparkle:edSignature="WZNUhgx7qwltgjCNDy8Qcif7b60DdpZD0y/yXkz9eg0A1J3JXvK+MOSdWkWP3+zTGstbmNu42DUeJIFKpNePAQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: DtzAkOxeMmvq2yLMJi3j1y5jBLGfP7FVhwdbJbz62XY+jfptjc7Hy2n227fGopneBQWPAjbaxqnFDj1H/jKqCA==
+length: 1868
 -->
