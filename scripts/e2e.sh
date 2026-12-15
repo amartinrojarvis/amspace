@@ -124,7 +124,8 @@ def input_trace_error(log):
     expected = ["Press", "Release", "Press"] + ["Press", "Release"] * 4 + [
         "Release", "TabDrag", "TabControl"
     ]
-    if dropped != expected or (counts.get("mouse_park"), counts.get("tab_park")) != (1, 1):
+    # One expired tab sequence and two completed pans with/without a nested turn.
+    if dropped != expected or (counts.get("mouse_park"), counts.get("tab_park")) != (1, 3):
         return f"Traza de reentrada incorrecta: descartes={dropped}, contadores={counts}"
     return None
 

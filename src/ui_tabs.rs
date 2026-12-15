@@ -214,6 +214,7 @@ fn arm(target: Obj) {
     // A nested AX run loop need not execute a selector just to discover
     // that the UI is borrowed. Its owner already has a wake on return.
     if APP.with(|app| app.try_borrow().is_err()) {
+        trace::count(trace::Counter::TabPark);
         PARKED_INPUT.set(PARKED_INPUT.get() | PARKED_TAB);
     } else {
         schedule_app_callback(target, sel!(tileTabClick:), 0.);
