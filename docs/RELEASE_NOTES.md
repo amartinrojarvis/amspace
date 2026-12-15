@@ -1,15 +1,11 @@
-AMSpace 1.2.1 — Arrastre de ventanas
+AMSpace 1.2.2 — Arrastre de ventanas y pestañas
 
-• Corrige una pérdida de movimiento que podía dejar una ventana sin las guías de apilado, intercambio y flotación. Conserva el primer arrastre aunque la ventana se mueva mientras se procesa la pulsación.
-• Mosaico observa la pulsación, el arrastre y el soltado del botón principal mediante un único canal pasivo. No bloquea los clics ni guarda recorridos. La acción se confirma al soltar.
-• Arrastra desde una zona que permita mover la ventana. Si una app no permite agarrarla, el menú del indicador ofrece «Apilar con…».
+• Al arrastrar una ventana, otra que se mueve por detrás ya no puede quedarse con el gesto. Se mantiene el ajuste de tamaño desde bordes compartidos.
+• Si sueltas una pestaña mientras AMSpace consulta una aplicación, el mosaico procesa el final del arrastre en cuanto queda libre la interfaz.
+• Mosaico evita consultas de posición innecesarias cuando el puntero apenas se mueve.
 
 English
 
-• Fixes a missed movement that could leave a window without stacking, swapping or floating guides. The first drag is preserved even if the window moves while the press is being processed.
-• Tiling observes primary button presses, drags and releases through one passive stream. It does not block clicks or save pointer paths. Releasing the button confirms the action.
-• Drag from a movable part of the window. If an app makes it hard to grab, use “Stack with…” in the indicator menu.
-
-Universal Apple Silicon/Intel, macOS 13+. Firma ad hoc, sin Developer ID ni notarización / Ad hoc signed, no Developer ID or notarization.
-macOS puede pedirte que vuelvas a conceder Accesibilidad / macOS may ask you to grant Accessibility again.
-https://github.com/amartinrojarvis/amspace/blob/main/docs/VALIDATION.md
+• Moving an overlapping window in the background can no longer take over a drag on an identified window. Shared edges still support resizing.
+• If you release a tab while AMSpace is querying an app, tiling processes the end of the drag as soon as the interface is available.
+• Tiling skips unnecessary window position checks when the pointer barely moves.

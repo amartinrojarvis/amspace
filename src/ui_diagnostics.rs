@@ -1274,6 +1274,35 @@ pub(crate) fn check_deferred_callbacks() -> Result<(), String> {
             println!(
                 "PASS: ratón y pestañas esperan el fin de la reentrada sin reintentar; la edad se comprueba al salir."
             );
+            // A completed pan must not depend on another turn after AX returns.
+            // Cover both a selector that already ran and one still awaiting delivery.
+            for nested_turn in [true, false] {
+                with_app(|_| {
+                    for state in [1, 2, 3] {
+                        tab_delivery::enqueue(
+                            target_ptr,
+                            sender,
+                            tab_delivery::Action::Drag {
+                                state,
+                                location: NSPoint::ZERO,
+                                independent: false,
+                            },
+                        );
+                    }
+                    if nested_turn {
+                        pump(0.025);
+                    }
+                    parked = tab_delivery::pending_count() == 3;
+                });
+                if !parked || tab_delivery::pending_count() != 0 || PARKED_INPUT.get() != 0 {
+                    return Err(format!(
+                        "Pan pendiente al devolver la UI (turno anidado={nested_turn}, cola={}, aparcado={}).",
+                        tab_delivery::pending_count(),
+                        PARKED_INPUT.get()
+                    ));
+                }
+            }
+            println!("PASS: pan completo entregado al devolver la UI con y sin turno anidado.");
             tab_delivery::check_visual_fallback(target_ptr, sender)?;
             check_permission_recovery(target_ptr, &defaults)?;
             check_power_reentry(target_ptr, &defaults)?;
@@ -2113,6 +2142,12 @@ pub(crate) fn check_tab_pan(
                     }
                     Ok(())
                 })?;
+            }
+            if reentrant && tab_delivery::pending_count() != 0 {
+                return Err(format!(
+                    "Quedaron {} acciones antes del siguiente turno de AppKit ({delivery:?}).",
+                    tab_delivery::pending_count()
+                ));
             }
             pump(0.045);
             if tab_delivery::pending_count() != 0 {

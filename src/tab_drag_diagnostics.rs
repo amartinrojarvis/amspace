@@ -986,6 +986,7 @@ fn check_destinations(
                     drop_anchor: None,
                     moved: false,
                     resized: false,
+                    identified_recipient: false,
                     resize_gesture: false,
                     baseline: baseline.clone(),
                     area,

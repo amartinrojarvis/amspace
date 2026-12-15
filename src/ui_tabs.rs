@@ -87,6 +87,17 @@ impl Deliveries {
         self.entries[(self.head + self.len) % CAPACITY] = Some(delivery);
         self.len += 1;
     }
+    fn completed_pan(&self) -> bool {
+        self.len != 0
+            && self
+                .entries
+                .iter()
+                .flatten()
+                .all(|d| matches!(d.action, Action::Drag { .. }))
+            && self.entries[(self.head + self.len - 1) % CAPACITY]
+                .as_ref()
+                .is_some_and(|d| matches!(d.action, Action::Drag { state: 3..=5, .. }))
+    }
     fn expire(&mut self) {
         while self.len != 0
             && self.entries[self.head]
@@ -197,7 +208,25 @@ pub(super) fn enqueue(target: Obj, sender: Obj, action: Action) {
     enqueue_sample(target, sender, action, None)
 }
 fn arm(target: Obj) {
-    if !ARMED.replace(true) {
+    if ARMED.replace(true) {
+        return;
+    }
+    // A nested AX run loop need not execute a selector just to discover
+    // that the UI is borrowed. Its owner already has a wake on return.
+    if APP.with(|app| app.try_borrow().is_err()) {
+        PARKED_INPUT.set(PARKED_INPUT.get() | PARKED_TAB);
+    } else {
+        schedule_app_callback(target, sel!(tileTabClick:), 0.);
+    }
+}
+
+pub(super) fn resume(target: Obj) {
+    // A terminal pan has no more visual frames to wait for. Keep ARMED
+    // through the bounded FIFO drain so nested input joins that same drain.
+    // Clicks, closes and ongoing previews retain their deferred delivery.
+    if PENDING.with_borrow(Deliveries::completed_pan) {
+        drain(target, sel!(tileTabClick:), ptr::null_mut());
+    } else {
         schedule_app_callback(target, sel!(tileTabClick:), 0.);
     }
 }
@@ -339,6 +368,32 @@ mod tests {
             },
             queued: Instant::now(),
             token: Token::EMPTY,
+        }
+    }
+
+    #[test]
+    fn only_a_terminal_pan_can_resume_inline_even_across_queue_wrap() {
+        let button: Retained<AnyObject> = unsafe { msg_send![class!(NSObject), new] };
+        for terminal in 3..=5 {
+            let mut queue = Deliveries::new();
+            for _ in 1..CAPACITY {
+                queue.push(pan(&button, 2, 0., false));
+                queue.pop();
+            }
+            assert!(!queue.completed_pan());
+            queue.push(pan(&button, 1, 0., false));
+            queue.push(pan(&button, 2, 8., false));
+            assert!(!queue.completed_pan());
+            queue.push(pan(&button, terminal, 12., true));
+            assert!(queue.completed_pan());
+            queue.push(Delivery {
+                action: Action::Close,
+                ..pan(&button, 1, 0., false)
+            });
+            queue.push(pan(&button, terminal, 16., false));
+            assert!(!queue.completed_pan());
+            queue.cancel();
+            assert!(!queue.completed_pan());
         }
     }
 

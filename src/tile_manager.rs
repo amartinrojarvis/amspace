@@ -342,6 +342,8 @@ struct Drag {
     drop_anchor: Option<NSPoint>,
     moved: bool,
     resized: bool,
+    // A native hit takes precedence over movement of overlapping windows.
+    identified_recipient: bool,
     resize_gesture: bool,
     baseline: Desktop,
     area: NSRect,
@@ -898,6 +900,12 @@ impl Drag {
             self.drop_anchor = candidate.map(|_| point);
         }
     }
+    fn pointer_changed(&self, point: NSPoint) -> bool {
+        (point.x - self.point.x)
+            .abs()
+            .max((point.y - self.point.y).abs())
+            > 3.
+    }
     fn observe(&mut self, frame: NSRect, point: NSPoint, pointer_workspace: Option<Workspace>) {
         // Once a move is underway, a native size change on another screen is
         // still a move. Never reinterpret it as resizing the source layout.
@@ -906,11 +914,7 @@ impl Drag {
         }
         // Activation and delayed AX writes can change geometry under a stationary
         // click. A native gesture requires actual pointer movement as well.
-        if (point.x - self.point.x)
-            .abs()
-            .max((point.y - self.point.y).abs())
-            <= 3.
-        {
+        if !self.pointer_changed(point) {
             return;
         }
         let size_changed = (frame.size.width - self.start.size.width).abs() > 3.
@@ -940,24 +944,40 @@ fn resolve_gesture(
     workspace: Option<Workspace>,
     bounds: impl Fn(u32) -> Option<NSRect>,
 ) {
-    if selected.as_ref().is_some_and(|d| d.moved || d.resized) {
+    // All candidates share the down point. Avoid WindowServer calls until
+    // the pointer can actually classify a gesture, including on mouse-up.
+    if selected
+        .as_ref()
+        .or_else(|| candidates.first())
+        .is_none_or(|d| d.moved || d.resized || !d.pointer_changed(point))
+    {
         return;
     }
-    if let Some(drag) = selected.as_mut() {
-        if let Some(frame) = bounds(drag.id) {
-            drag.observe(frame, point, workspace);
+    if let Some(drag) = selected.as_mut()
+        && let Some(frame) = bounds(drag.id)
+    {
+        drag.observe(frame, point, workspace);
+        if drag.moved || drag.resized {
+            return;
         }
     }
-    if selected.as_ref().is_some_and(|d| d.moved || d.resized) {
-        return;
-    }
-    for candidate in candidates.iter_mut() {
+    // A neighbouring resize handle may extend beyond the window. Only
+    // anchored resizing can override an identified recipient, never translation.
+    let resize_only = selected.as_ref().is_some_and(|d| d.identified_recipient);
+    for candidate in candidates {
+        if resize_only && !candidate.resize_gesture {
+            continue;
+        }
         if let Some(frame) = bounds(candidate.id) {
             candidate.observe(frame, point, workspace);
+            if resize_only {
+                candidate.moved = false;
+            }
+            if candidate.moved || candidate.resized {
+                *selected = Some(candidate.clone());
+                return;
+            }
         }
-    }
-    if let Some(candidate) = candidates.iter().find(|d| d.moved || d.resized) {
-        *selected = Some(candidate.clone());
     }
 }
 #[derive(Clone, Copy)]
@@ -5377,6 +5397,7 @@ impl Manager {
                             drop_anchor: None,
                             moved: false,
                             resized: false,
+                            identified_recipient: grab.is_some(),
                             resize_gesture: edge <= 12.,
                             baseline: self.desktops.get(&w.space)?.clone(),
                             area: active.iter().find(|(s, _)| *s == w.space)?.1,
@@ -5453,6 +5474,7 @@ impl Manager {
                         drop_anchor: None,
                         moved: false,
                         resized: false,
+                        identified_recipient: false,
                         resize_gesture: edge <= 12.,
                         baseline: self.desktops.get(&w.space)?.clone(),
                         area,
@@ -8450,6 +8472,7 @@ mod tests {
             drop_anchor: None,
             moved: false,
             resized: true,
+            identified_recipient: false,
             resize_gesture: true,
             baseline: desktop.clone(),
             area,
@@ -10654,6 +10677,7 @@ mod tests {
             drop_anchor: None,
             moved: false,
             resized: false,
+            identified_recipient: false,
             resize_gesture: true,
             baseline,
             area,
@@ -10899,6 +10923,53 @@ mod tests {
         );
     }
     #[test]
+    fn native_press_ignores_motion_of_an_overlapping_window() {
+        let mut original = test_drag();
+        original.native_captured = true;
+        original.identified_recipient = true;
+        let mut other = original.clone();
+        other.id = 2;
+        other.pid = 42;
+        other.identified_recipient = false;
+        let mut selected = Some(original.clone());
+        let mut candidates = [other];
+        for ready in [false, true] {
+            resolve_gesture(
+                &mut selected,
+                &mut candidates,
+                NSPoint::new(280., 45.),
+                Some(original.space),
+                |id| {
+                    let mut frame = original.start;
+                    if id == 2 || ready {
+                        frame.origin.x += 80.;
+                    }
+                    Some(frame)
+                },
+            );
+            let drag = selected.as_ref().unwrap();
+            assert_eq!((drag.pid, drag.id, drag.moved), (1, 1, ready));
+        }
+    }
+
+    #[test]
+    fn stationary_press_skips_geometry_queries() {
+        let original = test_drag();
+        let mut selected = Some(original.clone());
+        let mut other = original.clone();
+        other.id = 2;
+        for dx in [0., 1., 3.] {
+            resolve_gesture(
+                &mut selected,
+                std::slice::from_mut(&mut other),
+                NSPoint::new(original.point.x + dx, original.point.y),
+                Some(original.space),
+                |_| panic!("unnecessary geometry query"),
+            );
+        }
+    }
+
+    #[test]
     fn native_geometry_resolves_neighbor_handle_and_latches_actual_owner() {
         let mut previous_focus = test_drag();
         previous_focus.start = rect(0., 30., 790., 900.);
@@ -10906,6 +10977,7 @@ mod tests {
         let mut actual = previous_focus.clone();
         actual.id = 2;
         actual.start = rect(800., 30., 800., 900.);
+        previous_focus.identified_recipient = true;
         let mut selected = Some(previous_focus.clone());
         let mut candidates = vec![actual.clone()];
         let point = NSPoint::new(840., 400.);

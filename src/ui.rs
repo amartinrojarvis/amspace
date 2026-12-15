@@ -75,7 +75,7 @@ fn resume_parked_input(target: Obj) {
         schedule_app_callback(target, sel!(tileMouseEvent:), 0.);
     }
     if pending & PARKED_TAB != 0 {
-        schedule_app_callback(target, sel!(tileTabClick:), 0.);
+        tab_delivery::resume(target);
     }
     if pending & PARKED_COLOR != 0 {
         schedule_app_callback(target, sel!(applySettingsColors:), 0.);

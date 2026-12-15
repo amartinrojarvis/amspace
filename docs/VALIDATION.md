@@ -1,3 +1,18 @@
+## Desarrollo local · Entrega del arrastre de pestañas · 15 de diciembre de 2026
+
+- En macOS 27.3 (26C62), antes del cambio, el nuevo caso de `--check-tab-controls` encontró las tres fases del gesto pendientes inmediatamente después de liberar la interfaz. Esto reproduce la dependencia de otro turno de AppKit. La muestra original a los 45 ms carecía de traza suficiente para atribuirle una causa única.
+- Tras el cambio, el caso exige cola vacía al devolver la interfaz, con y sin turno anidado. En `--check-tab-close` también se comprueba la entrega del fin reentrante antes de la espera original de 45 ms. La caducidad sigue en 350 ms. La prueba de modelo incluye el retorno al inicio del búfer circular, cancelación, fallo y colas con cierres.
+- Pasaron formato, Clippy, plist y 389 pruebas (12 ignoradas). El bundle universal arm64 y x86_64 superó la verificación de firma ad hoc. El diagnóstico de controles en depuración pasó el nuevo caso y falló después al capturar un panel. En el bundle universal pasó completo, incluida la captura.
+- Dos ejecuciones consecutivas de `--check-tab-close` en Apple Silicon completaron 246 escenarios cada una con ventanas desechables y eventos locales. Las preferencias coincidieron antes y después de la serie. Sin gesto físico del usuario, prueba en Intel real, instalación ni publicación.
+
+## Desarrollo local · Arrastre en macOS 27.3 (26C62) · 15 de diciembre de 2026
+
+- Revisados el SDK 27.3 y las [notas de Apple](https://developer.apple.com/documentation/macos-release-notes/macos-27_3-release-notes). La propiedad de NSWindow `disablesDirectTouchSystemGestures` afecta a los gestos táctiles del sistema al mostrar una ventana propia. Se conserva la observación pasiva para ventanas de otras aplicaciones.
+- Antes del cambio fallaron dos pruebas de modelo. Con la geometría del destinatario todavía inmóvil, la traslación de otra ventana solapada cambiaba el par PID/ID de la captura. Además, el clasificador consultaba marcos incluso sin desplazamiento del puntero. Ahora espera el movimiento del destinatario y conserva la excepción de redimensionado anclado de un borde vecino. Con desplazamientos de 0, 1 y 3 puntos el clasificador hizo cero consultas de marcos. La captura inicial sigue leyendo geometría.
+- Pasaron formato, Clippy, plist y 388 pruebas mediante `./scripts/check.sh`, con 12 ignoradas. Se cubren también la resolución sin destinatario, la cancelación por pérdida del soltado y los cambios de pantalla.
+- `./scripts/bundle.sh --universal` produjo arm64 y x86_64 con firma ad hoc verificada. En Apple Silicon pasaron dos ejecuciones de `--check-first-drag --isolated-first-drag`, además de `--check-tiling-interaction` y `--check-tiling-observers`. El dominio persistente coincidió antes y después de la serie.
+- En la primera ejecución de `--check-tab-close` quedaban acciones pendientes tras 45 ms al liberar la interfaz después de ThreeBands. Al repetir sin cambios pasaron los 246 escenarios de arrastre y retorno y los casos de cierre. Causa del fallo intermitente sin determinar. Las ventanas eran desechables y los gestos simulados. Falta verificar el gesto físico original e Intel real. Sin instalación ni publicación.
+
 ## AMSpace 1.2.1 (149) · Arrastre de ventanas · 14 de diciembre de 2026
 
 - En 1.2.0, el sistema entregó secuencias de pulsación, arrastre y soltado a un observador Quartz de diagnóstico con destinatarios del escritorio 3. Esto no demuestra qué recibió la instancia de AMSpace, que usaba monitores AppKit, ni si se desplazó cada ventana. Se retiró el diagnóstico temporal.

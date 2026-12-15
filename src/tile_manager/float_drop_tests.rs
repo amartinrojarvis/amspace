@@ -16,6 +16,7 @@ fn gesture() -> Drag {
         drop_anchor: Some(NSPoint::new(200., 45.)),
         moved: false,
         resized: false,
+        identified_recipient: false,
         resize_gesture: true,
         baseline,
         area,
