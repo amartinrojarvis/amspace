@@ -1,3 +1,11 @@
+## AMSpace 1.2.2 (150) · Publicación · 15 de diciembre de 2026
+
+- [Versión estable](https://github.com/amartinrojarvis/amspace/releases/tag/v1.2.2) desde `563caea` con [CI de macOS aprobada](https://github.com/amartinrojarvis/amspace/actions/runs/49517645098). Pasaron formato, Clippy, plist y 389 pruebas. Se mantuvieron 12 ignoradas.
+- La primera pasada detectó que faltaba contar la espera anticipada de pestañas. Tras corregir la instrumentación, el bundle definitivo registró una espera de ratón y tres de pestañas. Pasaron 14 de 15 diagnósticos de integración en macOS 27.3 sobre Apple Silicon, incluidos los 246 escenarios de arrastre y retorno. El dominio persistente permaneció idéntico.
+- Falló la comprobación de escenas con dos pantallas. El compositor no confirmó en dos segundos el Space de una ventana desechable. Se reprodujo por separado en la 1.2.1 instalada y en la 1.2.2. Queda pendiente determinar la causa. Se indicó la limitación en GitHub.
+- Las cuatro descargas públicas coincidieron con los archivos locales. Verificados el DMG montado en solo lectura, posiciones, fondo, guía, enlace a Aplicaciones, firma separada, firma ad hoc de ambos bundles y coincidencia de ejecutables. El ZIP de `updates` en `3a9c890` se verificó con la firma del catálogo y SHA-256 `3cb932f4636558b983718f06681b08ba732dd08dd62e9035394f0a6836b229c3`.
+- El catálogo de `c1677f5` coincidió byte a byte con la copia firmada en ambas variantes HTTP. Sparkle 2.10.1 detectó la actualización 1.2.2 (150) en una copia de prueba de 1.2.1 con identificador independiente. Sin instalación interactiva, reinicio, cuenta nueva ni equipo Intel físico.
+
 ## Desarrollo local · Entrega del arrastre de pestañas · 15 de diciembre de 2026
 
 - En macOS 27.3 (26C62), antes del cambio, el nuevo caso de `--check-tab-controls` encontró las tres fases del gesto pendientes inmediatamente después de liberar la interfaz. Esto reproduce la dependencia de otro turno de AppKit. La muestra original a los 45 ms carecía de traza suficiente para atribuirle una causa única.
