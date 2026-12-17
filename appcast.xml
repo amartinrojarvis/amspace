@@ -1,17 +1,19 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.2.2</title><pubDate>Tue, 15 Dec 2026 10:23:57 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.2.2 — Arrastre de ventanas y pestañas
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.2.3</title><pubDate>Thu, 17 Dec 2026 15:16:32 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.2.3 — Enviar ventanas a otro escritorio en macOS 27.3
 
-• Al arrastrar una ventana, otra que se mueve por detrás ya no puede quedarse con el gesto. Se mantiene el ajuste de tamaño desde bordes compartidos.
-• Si sueltas una pestaña mientras AMSpace consulta una aplicación, el mosaico procesa el final del arrastre en cuanto queda libre la interfaz.
-• Mosaico evita consultas de posición innecesarias cuando el puntero apenas se mueve.
+• Vuelven a funcionar los atajos de envío en ventanas con una barra de título accesible. Se conserva tu combinación. AMSpace sujeta la ventana y recorre los escritorios con Control + ← y Control + →. Activa ambas combinaciones en Mission Control y deja el ratón quieto durante el cambio.
+• Por defecto vuelves al escritorio original. Para quedarte con la ventana, desactiva «Volver al escritorio de origen» en Ajustes → Atajos.
+• El traslado entre pantallas visibles utiliza Accesibilidad. Los errores se muestran en pantalla.
+• macOS 27.3 bloquea el envío silencioso. Se conservan las reglas guardadas y los avisos. El envío automático queda desactivado. No se atraviesan aplicaciones a pantalla completa.
 
 English
 
-• Moving an overlapping window in the background can no longer take over a drag on an identified window. Shared edges still support resizing.
-• If you release a tab while AMSpace is querying an app, tiling processes the end of the drag as soon as the interface is available.
-• Tiling skips unnecessary window position checks when the pointer barely moves.
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.2.2/AMSpace-universal.zip" length="4182206" type="application/octet-stream" sparkle:version="150" sparkle:shortVersionString="1.2.2" sparkle:edSignature="WZNUhgx7qwltgjCNDy8Qcif7b60DdpZD0y/yXkz9eg0A1J3JXvK+MOSdWkWP3+zTGstbmNu42DUeJIFKpNePAQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: DtzAkOxeMmvq2yLMJi3j1y5jBLGfP7FVhwdbJbz62XY+jfptjc7Hy2n227fGopneBQWPAjbaxqnFDj1H/jKqCA==
-length: 1868
+• On macOS 27.3, send shortcuts work again for windows with accessible title bars. Keep your shortcut. AMSpace holds the window and moves through desktops using Control + ← and Control + →. Enable both in Mission Control and keep the mouse still during the move.
+• By default you return to your original desktop. Turn off “Return to the original desktop” in Settings → Shortcuts to follow the window.
+• Moves between visible displays use Accessibility. Failures are shown on screen.
+• macOS 27.3 blocks silent moves. Saved rules and alerts are preserved. Automatic moves are disabled. The shortcut will not cross full-screen apps.
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.2.3/AMSpace-universal.zip" length="4211501" type="application/octet-stream" sparkle:version="151" sparkle:shortVersionString="1.2.3" sparkle:edSignature="D4r32q0DzAjnPJrepzxZGqvUxtePQSIqz335NvY4JeVc9TO/yhWNOgOOrZXtJ0sWdORLuIBeLMqwu8ZVjakKDQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: BnpAT1dcL8df9RFwDAfzZc04dCkk0IToxT4DSGwIfpSeHfaHeSYsXEIsvanJdVVnRNh77ow8HbrEnxuxvRz+Dg==
+length: 2510
 -->
