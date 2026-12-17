@@ -35,6 +35,8 @@ El puente de **traslado de ventanas** es otra operación: `window_move.rs` const
 4. Solicitar una sola vez el traslado nativo. Confirmar identidad y pertenencia con dos observaciones consecutivas, con plazo global de dos segundos. Los reintentos de geometría no son reenvíos ciegos de Space.
 5. Colocar la propuesta del destino oculto sin activarlo. Confirmar el modelo después de la llegada; liberar la hoja del origen y conservar flotantes/restauración. Si falla, reconciliar con la ubicación nativa real, sin activar una propuesta no confirmada ni hacer rollback nativo a ciegas.
 
+En macOS 27.3 o posterior el envío manual usa el arrastre visible del título. Comprobar el foco, PID e ID en el punto de pulsación y el movimiento de esa ventana antes del primer salto. Cada salto se emite una sola vez. No atravesar pantalla completa ni continuar al detectar intervención del usuario. Liberar el botón incluso al cancelar. No usar esta vía en segundo plano. Los dos segundos de confirmación final empiezan al terminar el recorrido visible. Entre pantallas visibles se admite una escritura AX desde el origen verificado y se sigue exigiendo pertenencia de destino para confirmar.
+
 La configuración de pantallas participantes se captura al iniciar. Rotación, posición, área útil, escala o desaparición invalidan las coordenadas preparadas. Un cambio de orden de enumeración no equivale a un cambio físico. Se usan las áreas validadas del plan hasta su cancelación o confirmación.
 
 No deben quedar animaciones, verificaciones o gestos anteriores escribiendo al origen mientras se confirma un nuevo destino. La retención breve de monitor tolera geometría nativa retrasada, pero no puede anular otro Space confirmado o recuperar una pantalla desconectada.

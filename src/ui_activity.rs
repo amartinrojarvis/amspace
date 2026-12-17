@@ -53,7 +53,8 @@ pub(super) struct Activity {
 }
 
 fn late_enabled(d: Obj) -> bool {
-    crate::tile_manager::pref_or(d, "activity.allowLate", 1) != 0
+    crate::window_move::space_moves_available()
+        && crate::tile_manager::pref_or(d, "activity.allowLate", 1) != 0
 }
 fn resolve_rule<'a>(uuid: &str, mut desks: impl Iterator<Item = (&'a str, u64)>) -> Option<u64> {
     if uuid == NEVER || uuid.is_empty() {
@@ -559,11 +560,17 @@ impl App {
                 0.3,
                 false,
             );
-            toggle(root, width - 58., 162., late, target, 175, late_enabled(d));
+            let available = crate::window_move::space_moves_available();
+            let late_switch = toggle(root, width - 58., 162., late, target, 175, late_enabled(d));
+            let _: () = msg_send![late_switch,setEnabled:available];
             label(
                 root,
                 rect(18., 137., width - 36., 20.),
-                tr("Si el agente necesita el foco, elige «Nunca mover» para esa app."),
+                tr(if available {
+                    "Si el agente necesita el foco, elige «Nunca mover» para esa app."
+                } else {
+                    "macOS no permite mover ventanas en segundo plano."
+                }),
                 11.,
                 0.,
                 true,

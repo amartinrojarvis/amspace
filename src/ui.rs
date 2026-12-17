@@ -2369,6 +2369,9 @@ impl App {
             }
             Err(message) => {
                 self.record_transfer(message, true);
+                if !transfer_flashes(message) {
+                    self.show_notice(message, crate::discovery::NoticeKind::Error);
+                }
                 // A reselection of the current desktop produces no native
                 // slide, so the soft frame is the only visible confirmation.
                 if transfer_flashes(message) {
@@ -2457,6 +2460,7 @@ impl App {
                 }
                 if let crate::window_move::Progress::Failed(message) = result {
                     self.record_transfer(message, true);
+                    self.show_notice(message, crate::discovery::NoticeKind::Error);
                 } else if arrived {
                     let message = if capacity_fallback {
                         crate::i18n::tr(
@@ -2502,7 +2506,7 @@ impl App {
         if bindings
             .iter()
             .any(|binding| matches!(binding.action, crate::tile_hotkey::Action::SendSpace(_)))
-            && !crate::window_move::space_moves_available()
+            && !crate::window_move::manual_moves_available()
         {
             bindings.retain(|b| !matches!(b.action, crate::tile_hotkey::Action::SendSpace(_)));
         }
@@ -2569,7 +2573,7 @@ impl App {
                 self.shortcuts.unavailable.len()
             ));
         }
-        if !crate::window_move::space_moves_available() {
+        if !crate::window_move::manual_moves_available() {
             status.push_str(crate::i18n::tr(
                 "\nEl envío entre escritorios no está disponible en este macOS.",
             ));
@@ -2799,7 +2803,11 @@ impl App {
             let stay = button(
                 root,
                 rect(18., 59., width - 36., 26.),
-                crate::i18n::tr("Al enviar a otro escritorio, permanecer en el origen"),
+                crate::i18n::tr(if crate::window_move::interactive_moves() {
+                    "Volver al escritorio de origen después de enviar la ventana"
+                } else {
+                    "Al enviar a otro escritorio, permanecer en el origen"
+                }),
                 target,
                 93,
             );
@@ -2808,9 +2816,11 @@ impl App {
             wrapping_label(
                 root,
                 rect(18., 8., width - 214., 44.),
-                crate::i18n::tr(
-                    "Los escritorios se numeran por pantalla. Flotante y selector requieren Mosaico activo.",
-                ),
+                crate::i18n::tr(if crate::window_move::interactive_moves() {
+                    "El envío usa la barra de título y Control + ←/→. Deja el ratón quieto durante el cambio."
+                } else {
+                    "Los escritorios se numeran por pantalla. Flotante y selector requieren Mosaico activo."
+                }),
                 11.,
             );
             button(

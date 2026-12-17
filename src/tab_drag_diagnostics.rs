@@ -740,8 +740,15 @@ fn check_drag_after_transfer(
     manager.mouse_event(prefs, true, down, Some(grab));
     // The local fixture does not inject a global titlebar drag. Reproduce
     // the compositor's destination membership and frame before mouse-up.
-    if space.1 != other.1 && !crate::window_move::request(id, other.1) {
+    if space.1 != other.1
+        && !crate::window_move::interactive_moves()
+        && !crate::window_move::request(id, other.1)
+    {
         return Err("macOS no aceptó el cambio de Space del fixture".into());
+    }
+    let moved = restoration_frame(start, area, other_area);
+    if !ax::set_frame(manager.windows[&id].element.0, moved) {
+        return Err("AX rechazó el movimiento previo a regresar a la otra pantalla".into());
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     while spaces::window_space(id) != Some(other.1) {
@@ -749,10 +756,6 @@ fn check_drag_after_transfer(
             return Err("macOS no confirmó el cambio de Space del fixture".into());
         }
         super::diagnostics::pump(0.012);
-    }
-    let moved = restoration_frame(start, area, other_area);
-    if !ax::set_frame(manager.windows[&id].element.0, moved) {
-        return Err("AX rechazó el movimiento previo a regresar a la otra pantalla".into());
     }
     finish_placements(manager, &[(id, moved)])?;
     manager.mouse_motion(prefs, other_point, Duration::from_millis(16));

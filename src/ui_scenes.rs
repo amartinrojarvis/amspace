@@ -1787,7 +1787,18 @@ pub(crate) fn check_scene_fixture(
                     && crate::spaces::destination(desktop.id)
                         .is_some_and(|target| target.current == workspace)
             });
-            if let Some(alternate) = alternate {
+            if crate::window_move::interactive_moves() {
+                if active.contains_space(workspace)
+                    && alternate.is_some_and(|dest| {
+                        crate::window_move::park_diagnostic_fixture(fixture_pid, ids[2], dest.id)
+                    })
+                {
+                    return Err("Una operación de fondo inició un traslado interactivo.".into());
+                }
+                println!(
+                    "SKIP: el sistema no permite preparar un Space oculto en segundo plano. Se mantiene la comprobación de aislamiento entre pantallas."
+                );
+            } else if let Some(alternate) = alternate {
                 let park = |destination| -> Result<(), String> {
                     if !crate::window_move::park_diagnostic_fixture(
                         fixture_pid,

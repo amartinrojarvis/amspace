@@ -1,5 +1,33 @@
 pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
+        "El foco cambió antes de enviar la ventana." => {
+            "Focus changed before the window could be moved."
+        }
+        "Deja el ratón quieto y vuelve a pulsar el atajo." => {
+            "Keep the mouse still and press the shortcut again."
+        }
+        "macOS no permite mover ventanas en segundo plano." => {
+            "macOS does not allow background window moves."
+        }
+        "Activa Control + ← y Control + → en los atajos de Mission Control." => {
+            "Enable Control + ← and Control + → in Mission Control shortcuts."
+        }
+        "Traslado interrumpido. Comprueba el escritorio de la ventana." => {
+            "Move interrupted. Check which desktop contains the window."
+        }
+        "No se pudo sujetar la barra de título de esta ventana." => {
+            "Could not grab this window's title bar."
+        }
+        "El trayecto incluye una pantalla completa o ha cambiado el orden de los escritorios." => {
+            "The route crosses a full-screen app or the desktop order has changed."
+        }
+        "El traslado ha superado el tiempo de espera." => "The window move timed out.",
+        "Volver al escritorio de origen después de enviar la ventana" => {
+            "Return to the original desktop after moving the window"
+        }
+        "El envío usa la barra de título y Control + ←/→. Deja el ratón quieto durante el cambio." => {
+            "Moves use the title bar and Control + ←/→. Keep the mouse still during the move."
+        }
         "Espiral" => "Spiral",
         "Se ha revocado Accesibilidad; el traslado queda cancelado." => {
             "Accessibility permission was revoked; the move was cancelled."

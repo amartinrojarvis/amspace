@@ -65,7 +65,7 @@ impl Manager {
                 "El traslado está en pausa en este contexto.",
             ));
         }
-        if drag.space.1 != remote.space.1 {
+        if drag.space.1 != remote.space.1 && !crate::window_move::interactive_moves() {
             if !crate::window_move::space_moves_available() {
                 return Err(crate::i18n::tr(
                     "Esta versión de macOS no ofrece el traslado seguro entre escritorios.",
@@ -158,7 +158,14 @@ impl Manager {
             fail(self, "La ventana ha cambiado durante el traslado.");
             return;
         }
-        if native_space != Some(drop.destination.1) {
+        let confirmed_space = native_space == Some(drop.destination.1);
+        // AX moves a visible window across displays on 27.3. Never commit
+        // geometry until its native Space has also caught up.
+        if !confirmed_space
+            && !(crate::window_move::interactive_moves()
+                && native_space == Some(drop.source.1)
+                && drop.source.0 != drop.destination.0)
+        {
             tab.observed_arrival = false;
             self.pending_drop = Some(drop);
             return;
@@ -171,8 +178,8 @@ impl Manager {
                 && ax::geometry(window.element.0)
                     .is_some_and(|(p, s)| near(NSRect::new(p, s), tab.frame))
         });
-        let confirmed = at_target.filter(|_| tab.observed_arrival);
-        tab.observed_arrival = at_target.is_some();
+        let confirmed = at_target.filter(|_| confirmed_space && tab.observed_arrival);
+        tab.observed_arrival = confirmed_space && at_target.is_some();
         let write_due = at_target.is_none()
             && tab.writes < 2
             && tab

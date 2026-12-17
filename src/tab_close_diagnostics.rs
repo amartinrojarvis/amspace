@@ -1697,6 +1697,7 @@ pub fn check(mode: &str) -> Result<(), String> {
             manager.floating.insert(float);
         }
         send("focus-last", &mut input, &mut output)?;
+        pump(0.35);
         let original = manager.windows[&float].original;
         let suite = NSString::from_str(&format!("amspace.float-transfer.{}", std::process::id()));
         let prefs: Retained<AnyObject> = unsafe {
@@ -1736,7 +1737,7 @@ pub fn check(mode: &str) -> Result<(), String> {
             return Err("Se alteró el marco, el estado flotante o el escritorio de origen".into());
         }
         println!(
-            "PASS: flotante {float} enviada de {} a {} sin cambiar de escritorio, marco ni mosaico.",
+            "PASS: flotante {float} enviada de {} a {} con escritorio de origen, marco y mosaico conservados al terminar.",
             space.1, destination.1
         );
         return Ok(());

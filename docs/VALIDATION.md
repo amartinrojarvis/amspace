@@ -1,3 +1,10 @@
+## AMSpace 1.2.3 (151) · Traslados en macOS 27.3 · 17 de diciembre de 2026
+
+- En 27.3 (26C62), WindowManager registró tres rechazos de `SLSBridgedMoveWindowsToManagedSpaceOperation` para el PID de AMSpace 1.2.2. Se reprodujo el rechazo sobre una ventana desechable de otro proceso en `--check-background-activity`. Tampoco cambió la pertenencia con la petición directa de SkyLight ni con un gesto de navegación sobre la ventana agarrada.
+- La combinación de arrastre por el título y Control + flecha sí produjo un cambio verificable. Se probó la llegada a un vecino y a dos y tres posiciones de distancia, seguimiento, regreso y cancelación tras la pulsación. Durante el desarrollo se observó desplazamiento residual del marco, corregido al llevar el título al punto inicial antes de soltar. Se verificaron ventanas flotantes fijas y redimensionables. Otras pasadas se interrumpieron antes de comenzar el arrastre o con un cambio del escritorio activo. Se añadieron mensajes separados para foco, permisos, puntero y título.
+- La prueba de pestañas entre dos pantallas físicas comprobó apilado, traslado de pestaña oculta, ⌥, cancelación, marcos AX y pertenencia a los Spaces. En escenas se informa por separado de la omisión de la preparación silenciosa de una ventana oculta, que el sistema rechaza. Los envíos automáticos no usan el ratón.
+- Formato, Clippy, plist y 392 pruebas superadas, 12 ignoradas. Los casos interactivos usan ventanas temporales. No acreditan el comportamiento de barras personalizadas de terceros ni el uso prolongado o hardware Intel.
+
 ## AMSpace 1.2.2 (150) · Publicación · 15 de diciembre de 2026
 
 - [Versión estable](https://github.com/amartinrojarvis/amspace/releases/tag/v1.2.2) desde `563caea` con [CI de macOS aprobada](https://github.com/amartinrojarvis/amspace/actions/runs/49517645098). Pasaron formato, Clippy, plist y 389 pruebas. Se mantuvieron 12 ignoradas.

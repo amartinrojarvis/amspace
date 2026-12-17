@@ -1,0 +1,548 @@
+//! Foreground-only title drag with the user's enabled Mission Control arrows.
+//! No event is posted for automatic rules, scenes or hidden windows.
+use super::*;
+use objc2_foundation::{NSPoint, NSProcessInfo};
+
+unsafe extern "C" {
+    fn CGEventCreateKeyboardEvent(src: ax::Cf, key: u16, down: bool) -> ax::Cf;
+    fn CGEventCreateMouseEvent(source: ax::Cf, kind: u32, p: NSPoint, button: u32) -> ax::Cf;
+    fn CGEventSetLocation(event: ax::Cf, p: NSPoint);
+    fn CGEventSetFlags(event: ax::Cf, flags: u64);
+    fn CGEventPost(tap: u32, event: ax::Cf);
+    fn CGWarpMouseCursorPosition(p: NSPoint) -> i32;
+    fn CGPreflightPostEventAccess() -> bool;
+}
+const ARROWS: &str = "Activa Control + ← y Control + → en los atajos de Mission Control.";
+const STOP: &str = "Traslado interrumpido. Comprueba el escritorio de la ventana.";
+const TITLE: &str = "No se pudo sujetar la barra de título de esta ventana.";
+const FLAGS: u64 = 0x840000; // Control + numeric pad (arrows)
+pub(super) fn required() -> bool {
+    let v = NSProcessInfo::processInfo().operatingSystemVersion();
+    (v.majorVersion, v.minorVersion) >= (27, 3)
+}
+fn arrows() -> bool {
+    type Read = unsafe extern "C" fn(i32, *mut u16, *mut u16, *mut u32) -> i32;
+    type On = unsafe extern "C" fn(i32) -> bool;
+    static API: OnceLock<Option<(Read, On)>> = OnceLock::new();
+    let Some((read, on)) = API.get_or_init(|| unsafe {
+        let a = libc::dlsym(libc::RTLD_DEFAULT, c"CGSGetSymbolicHotKeyValue".as_ptr());
+        let b = libc::dlsym(libc::RTLD_DEFAULT, c"CGSIsSymbolicHotKeyEnabled".as_ptr());
+        if a.is_null() || b.is_null() {
+            return None;
+        }
+        Some((
+            std::mem::transmute::<*mut libc::c_void, Read>(a),
+            std::mem::transmute::<*mut libc::c_void, On>(b),
+        ))
+    }) else {
+        return false;
+    };
+    [(79, 123), (81, 124)].into_iter().all(|(id, code)| unsafe {
+        let (mut ch, mut key, mut flags) = (0, 0, 0);
+        on(id)
+            && read(id, &mut ch, &mut key, &mut flags) == 0
+            && key == code
+            && u64::from(flags) == FLAGS
+    })
+}
+fn mouse(kind: u32, p: NSPoint) -> Option<ax::Owned> {
+    unsafe {
+        let e = ax::Owned::new(CGEventCreateMouseEvent(std::ptr::null(), kind, p, 0))?;
+        CGEventSetFlags(e.0, 0);
+        Some(e)
+    }
+}
+fn arrow(right: bool) -> Result<(), &'static str> {
+    if !arrows() {
+        return Err(crate::i18n::tr(ARROWS));
+    }
+    let key = if right { 124 } else { 123 };
+    unsafe {
+        let make = |down| {
+            ax::Owned::new(CGEventCreateKeyboardEvent(std::ptr::null(), key, down))
+                .ok_or(crate::i18n::tr(STOP))
+        };
+        let pair = [make(true)?, make(false)?];
+        for event in pair {
+            CGEventSetFlags(event.0, FLAGS);
+            CGEventPost(0, event.0);
+        }
+    }
+    Ok(())
+}
+
+fn close(a: NSPoint, b: NSPoint) -> bool {
+    (a.x - b.x).abs().max((a.y - b.y).abs()) <= 2.
+}
+fn route(ids: &[u64], from: u64, to: u64) -> Option<Vec<u64>> {
+    let a = ids.iter().position(|&id| id == from)?;
+    let b = ids.iter().position(|&id| id == to)?;
+    if a == b || a.abs_diff(b) > 8 {
+        return None;
+    }
+    let mut r = ids[a.min(b)..=a.max(b)].to_vec();
+    if b < a {
+        r.reverse();
+    }
+    if ids.contains(&0)
+        || ids
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != ids.len()
+    {
+        return None;
+    }
+    Some(r)
+}
+fn path(display: u32, from: u64, to: u64) -> Option<(Vec<u64>, bool)> {
+    let ids = spaces::desktop_ids_for_display(display);
+    let steps = route(&ids, from, to)?;
+    let right = ids.iter().position(|&i| i == to)? > ids.iter().position(|&i| i == from)?;
+    steps
+        .windows(2)
+        .all(|p| spaces::neighbor(p[0], right) == Some(p[1]))
+        .then_some((steps, right))
+}
+
+fn crossing(visible: u64, from: u64, to: u64, seen: bool) -> Option<bool> {
+    match visible {
+        v if v == to => Some(true),
+        v if v == from && !seen => Some(false),
+        _ => None,
+    }
+}
+#[derive(Debug)]
+enum Phase {
+    Pressed,
+    Dragged,
+    Crossing,
+    Aligning,
+    Released,
+    Returning,
+}
+pub(super) struct Slide {
+    pid: i32,
+    id: u32,
+    display: u32,
+    steps: Vec<u64>,
+    right: bool,
+    stay: bool,
+    original: NSPoint,
+    point: NSPoint,
+    end: NSPoint,
+    origin: NSPoint,
+    up: Option<ax::Owned>,
+    drag: ax::Owned,
+    phase: Phase,
+    index: usize,
+    since: Instant,
+    settled: Option<Instant>,
+}
+impl Drop for Slide {
+    fn drop(&mut self) {
+        self.release();
+        self.restore_cursor();
+    }
+}
+impl Slide {
+    fn release(&mut self) {
+        if let Some(e) = self.up.take() {
+            unsafe {
+                if let Some(p) = tile_manager::pointer() {
+                    CGEventSetLocation(e.0, p);
+                }
+                CGEventPost(0, e.0)
+            }
+        }
+    }
+    fn restore_cursor(&self) {
+        if tile_manager::pointer().is_some_and(|p| close(p, self.end) || close(p, self.point)) {
+            unsafe {
+                CGWarpMouseCursorPosition(self.original);
+            }
+        }
+    }
+    pub(super) fn begin(
+        pid: i32,
+        id: u32,
+        frame: NSRect,
+        source: Workspace,
+        to: u64,
+        stay: bool,
+    ) -> Result<Self, &'static str> {
+        let stop = crate::i18n::tr(STOP);
+        let title = crate::i18n::tr(TITLE);
+        if !arrows() {
+            return Err(crate::i18n::tr(ARROWS));
+        }
+        let (steps, right) = path(source.0, source.1, to).ok_or(crate::i18n::tr(
+            "El trayecto incluye una pantalla completa o ha cambiado el orden de los escritorios.",
+        ))?;
+        let area = tile_manager::area(source.0).ok_or(stop)?;
+        let original = tile_manager::pointer().ok_or(stop)?;
+        let point = [0.5, 0.7, 0.35, 0.85, 0.55]
+            .into_iter()
+            .map(|f| NSPoint::new(frame.origin.x + frame.size.width * f, frame.origin.y + 10.))
+            .find(|p| {
+                p.x >= frame.origin.x + 85.
+                    && p.x < frame.origin.x + frame.size.width - 26.
+                    && p.x > area.origin.x + 25.
+                    && p.x < area.origin.x + area.size.width - 25.
+                    && p.y > area.origin.y
+                    && p.y < area.origin.y + area.size.height - 20.
+                    && ax::title_hit(*p, pid, id)
+            })
+            .ok_or(title)?;
+        let dx = if frame.origin.x > area.origin.x + 20. {
+            -12.
+        } else {
+            12.
+        };
+        let end = NSPoint::new(point.x + dx, point.y);
+        let down = mouse(1, point).ok_or(stop)?;
+        let drag = mouse(6, end).ok_or(stop)?;
+        let up = mouse(2, end).ok_or(stop)?;
+        let front: i32 = unsafe {
+            let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let app: Obj = msg_send![workspace, frontmostApplication];
+            msg_send![app, processIdentifier]
+        };
+        if front != pid || ax::focused_id(pid) != Some(id) {
+            return Err(crate::i18n::tr(
+                "El foco cambió antes de enviar la ventana.",
+            ));
+        }
+        if !ax::trusted() || !unsafe { CGPreflightPostEventAccess() } {
+            return Err(crate::i18n::tr(
+                "Concede Accesibilidad para usar los atajos de ventanas.",
+            ));
+        }
+        if ws::owner_pid(id) != Some(pid)
+            || spaces::window_space(id) != Some(source.1)
+            || !spaces::visible_desktops().contains(&source)
+            || ws::bounds(id) != Some(frame)
+            || !ax::title_hit(point, pid, id)
+        {
+            return Err(title);
+        }
+        if crate::focus::secure_input()
+            || crate::desktop_mode::active()
+            || crate::ui::geometry_barrier_pending()
+        {
+            return Err(stop);
+        }
+        if unsafe {
+            let n: usize = msg_send![class!(NSEvent), pressedMouseButtons];
+            n
+        } != 0
+            || !tile_manager::pointer().is_some_and(|p| close(p, original))
+        {
+            return Err(crate::i18n::tr(
+                "Deja el ratón quieto y vuelve a pulsar el atajo.",
+            ));
+        }
+        unsafe {
+            CGEventPost(0, down.0);
+        }
+        Ok(Self {
+            pid,
+            id,
+            display: source.0,
+            steps,
+            right,
+            stay,
+            original,
+            point,
+            end,
+            origin: frame.origin,
+            up: Some(up),
+            drag,
+            phase: Phase::Pressed,
+            index: 0,
+            since: Instant::now(),
+            settled: None,
+        })
+    }
+    fn hop(&mut self, back: bool) -> Result<(), &'static str> {
+        let next = if back { self.index - 1 } else { self.index + 1 };
+        let right = self.right != back;
+        if spaces::neighbor(self.steps[self.index], right) != Some(self.steps[next])
+            || crate::ui::geometry_barrier_pending()
+        {
+            return Err(crate::i18n::tr(STOP));
+        }
+        arrow(right)?;
+        self.phase = if back {
+            Phase::Returning
+        } else {
+            Phase::Crossing
+        };
+        self.since = Instant::now();
+        self.settled = None;
+        Ok(())
+    }
+    pub(super) fn step(&mut self) -> Result<bool, &'static str> {
+        let stop = crate::i18n::tr(STOP);
+        let elapsed = self.since.elapsed();
+        let target = *self.steps.last().unwrap();
+        let visible = spaces::destination(target)
+            .filter(|d| d.display == self.display)
+            .ok_or(stop)?
+            .current;
+        if matches!(
+            self.phase,
+            Phase::Pressed | Phase::Released | Phase::Aligning
+        ) && elapsed < Duration::from_millis(35)
+        {
+            return Ok(false);
+        }
+        let cursor = tile_manager::pointer().ok_or(stop)?;
+        let pressed: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
+        if std::env::var_os("AMSPACE_TRACE_TRANSFERS").is_some() {
+            eprintln!(
+                "phase {:?} visible {visible} membership {:?}",
+                self.phase,
+                spaces::window_space(self.id)
+            );
+        }
+        if elapsed > Duration::from_secs(2)
+            || !ax::trusted()
+            || crate::focus::secure_input()
+            || crate::desktop_mode::active()
+            || ws::owner_pid(self.id) != Some(self.pid)
+            || !close(
+                cursor,
+                if matches!(
+                    self.phase,
+                    Phase::Pressed | Phase::Aligning | Phase::Released | Phase::Returning
+                ) {
+                    self.point
+                } else {
+                    self.end
+                },
+            )
+            || pressed != usize::from(self.up.is_some())
+        {
+            return Err(stop);
+        }
+        match self.phase {
+            Phase::Pressed => {
+                if visible != self.steps[0] || spaces::window_space(self.id) != Some(visible) {
+                    return Err(stop);
+                }
+                unsafe {
+                    CGEventPost(0, self.drag.0);
+                }
+                self.phase = Phase::Dragged;
+                self.since = Instant::now();
+            }
+            Phase::Dragged => {
+                if visible != self.steps[0] || spaces::window_space(self.id) != Some(visible) {
+                    return Err(stop);
+                }
+                let frame = ws::bounds(self.id).ok_or(stop)?;
+                let expected =
+                    NSPoint::new(self.origin.x + self.end.x - self.point.x, self.origin.y);
+                if close(frame.origin, expected) {
+                    self.hop(false)?;
+                } else if elapsed > Duration::from_millis(300) {
+                    return Err(crate::i18n::tr(TITLE));
+                }
+            }
+            Phase::Crossing | Phase::Returning => {
+                let back = matches!(self.phase, Phase::Returning);
+                let next = if back { self.index - 1 } else { self.index + 1 };
+                if !crossing(
+                    visible,
+                    self.steps[self.index],
+                    self.steps[next],
+                    self.settled.is_some(),
+                )
+                .ok_or(stop)?
+                {
+                    return Ok(false);
+                }
+                if back && spaces::window_space(self.id) != Some(target) {
+                    return Err(stop);
+                }
+                if self.settled.get_or_insert_with(Instant::now).elapsed()
+                    < Duration::from_millis(350)
+                {
+                    return Ok(false);
+                }
+                self.index = next;
+                if back && next == 0 {
+                    return Ok(true);
+                }
+                if !back && visible == target {
+                    let align = mouse(6, self.point).ok_or(stop)?;
+                    unsafe {
+                        CGEventPost(0, align.0);
+                    }
+                    self.phase = Phase::Aligning;
+                    self.since = Instant::now();
+                } else {
+                    self.hop(back)?;
+                }
+            }
+            Phase::Aligning => {
+                if visible != target {
+                    return Err(stop);
+                }
+                if elapsed < Duration::from_millis(80) {
+                    return Ok(false);
+                }
+                self.release();
+                self.phase = Phase::Released;
+                self.since = Instant::now();
+            }
+            Phase::Released => {
+                if visible != target {
+                    return Err(stop);
+                }
+                if spaces::window_space(self.id) != Some(target)
+                    || elapsed < Duration::from_millis(120)
+                {
+                    return Ok(false);
+                }
+                if !self.stay {
+                    return Ok(true);
+                }
+                self.hop(true)?;
+            }
+        }
+        Ok(false)
+    }
+}
+fn wait(t: f64) {
+    unsafe {
+        let until: Obj = msg_send![class!(NSDate),dateWithTimeIntervalSinceNow:t];
+        let run: Obj = msg_send![class!(NSRunLoop), currentRunLoop];
+        let _: () = msg_send![run,runUntilDate:until];
+    }
+}
+pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
+    wait(0.35);
+    let display = spaces::destination(source).ok_or("missing source")?.display;
+    let ids = spaces::desktop_ids_for_display(display);
+    let target = if std::env::args().any(|a| a == "--left-fixture") {
+        spaces::neighbor(source, false).ok_or("no left")?
+    } else {
+        ids.iter()
+            .copied()
+            .filter(|&v| v != source)
+            .max_by_key(|&v| route(&ids, source, v).map_or(0, |r| r.len()))
+            .ok_or("no target")?
+    };
+    eprintln!("Source {source} target {target} ids {ids:?}");
+    let before = ws::bounds(id).ok_or("Sin marco inicial")?;
+    let pointer = tile_manager::pointer().ok_or("Sin puntero")?;
+    let cancel = std::env::args().any(|a| a == "--cancel-fixture");
+    let suite =
+        objc2_foundation::NSString::from_str(&format!("amspace.manual.{}", std::process::id()));
+    let defaults: Retained<AnyObject> = unsafe {
+        let d: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+        msg_send![d,initWithSuiteName:&*suite]
+    };
+    let d = Retained::as_ptr(&defaults) as Obj;
+    tile_manager::save(d, "tile.enabled", 0);
+    let stay = !std::env::args().any(|a| a == "--follow-fixture");
+    tile_manager::save(d, "shortcuts.stay", stay as isize);
+    let result = (|| -> Result<(), String> {
+        let index = ids
+            .iter()
+            .position(|&i| i == target)
+            .ok_or("Destino no disponible")?;
+        let mut pending = Pending::start_expected(
+            &mut Manager::default(),
+            d,
+            Destination::Space(index),
+            Some((pid, id)),
+        )?;
+        if !pending.background_windows.is_empty() {
+            return Err("El diagnóstico no admite escrituras de fondo.".into());
+        }
+        if cancel {
+            wait(0.06);
+            if !crate::tile_mouse::primary_button_down() {
+                return Err("No se observó la pulsación inicial.".into());
+            }
+            drop(pending);
+            return Ok(());
+        }
+        loop {
+            wait(0.05);
+            match pending.poll() {
+                Progress::Waiting => (),
+                Progress::Arrived if pending.arrived() => return Ok(()),
+                other => return Err(format!("pending: {other:?}")),
+            }
+        }
+    })();
+    unsafe {
+        let _: () = msg_send![&*defaults,removePersistentDomainForName:&*suite];
+    }
+    wait(0.3);
+    let after = spaces::window_space(id);
+    let back = spaces::visible_desktops().contains(&(display, source));
+    eprintln!("Slide {result:?} original visible {back}, window {after:?}");
+    if !back {
+        let mut s = crate::space_switch::Switch::start(source)?;
+        while matches!(s.step()?, crate::space_switch::Progress::Waiting) {
+            wait(0.05)
+        }
+    }
+    result?;
+    let expected = if cancel { source } else { target };
+    if after == Some(expected)
+        && back == (stay || cancel)
+        && ws::bounds(id).is_some_and(|r| frame_matches(r, before))
+        && tile_manager::pointer().is_some_and(|p| close(p, pointer))
+        && !crate::tile_mouse::primary_button_down()
+        && spaces::window_space(id) == Some(expected)
+        && spaces::visible_desktops().contains(&(display, source))
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "Estado final inesperado. Space {after:?}, marco {:?}, botón pulsado {}",
+            ws::bounds(id),
+            crate::tile_mouse::primary_button_down()
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn routes_use_native_order_in_both_directions() {
+        let ids = [95, 7, 48, 3];
+        assert_eq!(route(&ids, 7, 3), Some(vec![7, 48, 3]));
+        assert_eq!(route(&ids, 48, 95), Some(vec![48, 7, 95]));
+        for (from, to) in [(7, 7), (1, 3), (7, 1)] {
+            assert_eq!(route(&ids, from, to), None);
+        }
+        assert_eq!(route(&[1, 2, 1], 1, 2), None);
+        assert_eq!(route(&[1, 0, 2], 1, 2), None);
+        assert_eq!(route(&(1..=10).collect::<Vec<_>>(), 1, 10), None);
+    }
+    #[test]
+    fn pending_hop_never_reposts_or_accepts_an_external_switch() {
+        assert_eq!(crossing(3, 3, 7, false), Some(false));
+        assert_eq!(crossing(7, 3, 7, false), Some(true));
+        assert_eq!(crossing(3, 3, 7, true), None);
+        for seen in [true, false] {
+            assert_eq!(crossing(8, 3, 7, seen), None);
+        }
+    }
+    #[test]
+    fn pointer_drift_cancels_beyond_rounding_tolerance() {
+        let start = NSPoint::new(-200., 55.);
+        assert!(close(start, NSPoint::new(-201., 55.5)));
+        assert!(!close(start, NSPoint::new(-197., 55.)));
+        assert!(!close(start, NSPoint::new(-200., 52.)));
+    }
+}

@@ -882,6 +882,39 @@ fn decode_geometry(p: Cf, s: Cf) -> Option<(NSPoint, NSSize)> {
         && size.height > 40.)
         .then_some((point, size))
 }
+pub(crate) fn title_hit(point: NSPoint, pid: i32, id: u32) -> bool {
+    let Some(root) = Owned::new(unsafe { AXUIElementCreateSystemWide() }) else {
+        return false;
+    };
+    let mut hit = ptr::null();
+    unsafe {
+        AXUIElementSetMessagingTimeout(root.0, 0.08);
+    }
+    if unsafe { AXUIElementCopyElementAtPosition(root.0, point.x as f32, point.y as f32, &mut hit) }
+        != 0
+    {
+        return false;
+    }
+    let Some(hit) = Owned::new(hit) else {
+        return false;
+    };
+    let Some(role) = attr(hit.0, "AXRole") else {
+        return false;
+    };
+    let window = attr(hit.0, "AXWindow").unwrap_or_else(|| hit.clone());
+    let mut owner = 0;
+    if unsafe { AXUIElementGetPid(window.0, &mut owner) } != 0
+        || owner != pid
+        || window_id(window.0) != Some(id)
+    {
+        return false;
+    }
+    // Exclude tabs, buttons, text fields and custom content.
+    equals_text(role.0, "AXWindow")
+        || equals_text(role.0, "AXToolbar")
+        || (equals_text(role.0, "AXStaticText")
+            && attr(window.0, "AXTitleUIElement").is_some_and(|t| unsafe { CFEqual(t.0, hit.0) }))
+}
 pub fn window_at(point: NSPoint, front_pid: i32) -> Option<(Owned, i32)> {
     let mut hits =
         crate::window_server::pointer_hits(point, Some(front_pid))?.map(|(pid, id, _)| (pid, id));

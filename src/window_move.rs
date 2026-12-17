@@ -17,6 +17,15 @@ use std::{
     sync::OnceLock,
     time::{Duration, Instant},
 };
+mod manual;
+
+pub(crate) fn interactive_moves() -> bool {
+    manual::required()
+}
+pub(crate) fn manual_moves_available() -> bool {
+    interactive_moves() || space_moves_available()
+}
+
 /// Distinguishes a no-op reselection from a real failure so the caller can
 /// still confirm the desktop with the soft frame.
 pub const SAME_DESTINATION: &str = "La ventana ya está en ese destino.";
@@ -34,6 +43,9 @@ fn operation_class() -> Option<&'static AnyClass> {
     AnyClass::get(c"SLSBridgedMoveWindowsToManagedSpaceOperation")
 }
 pub fn space_moves_available() -> bool {
+    if interactive_moves() {
+        return false;
+    }
     operation_class().is_some_and(|class| unsafe {
         msg_send![class,instancesRespondToSelector:sel!(initWithWindows:spaceID:)]
     }) && crate::sky_bridge::asynchronous_operation().is_some()
@@ -112,6 +124,7 @@ pub struct Pending {
     attempts: u8,
     confirmation: Confirmation,
     monitor: bool,
+    slide: Option<manual::Slide>,
     background: Option<BackgroundPlacement>,
     background_windows: Vec<KeyboardPlacement>,
     configuration: Vec<ScreenGeometry>,
@@ -392,7 +405,8 @@ impl Pending {
         if destination == source {
             return Err(crate::i18n::tr(SAME_DESTINATION));
         }
-        if destination.1 != source.1 && !space_moves_available() {
+        let interactive = destination.1 != source.1 && interactive_moves() && !automatic;
+        if destination.1 != source.1 && !interactive && !space_moves_available() {
             return Err(crate::i18n::tr(
                 "Esta versión de macOS no ofrece el traslado seguro entre escritorios.",
             ));
@@ -424,7 +438,21 @@ impl Pending {
         {
             return Err(SAME_DESTINATION);
         }
-        if destination.1 != source.1 && !request(id, destination.1) {
+        let follow =
+            !automatic && !monitor && tile_manager::pref_or(defaults, "shortcuts.stay", 1) == 0;
+        let slide = if interactive && !monitor {
+            Some(manual::Slide::begin(
+                pid,
+                id,
+                original,
+                source,
+                destination.1,
+                !follow,
+            )?)
+        } else {
+            None
+        };
+        if destination.1 != source.1 && !interactive && !request(id, destination.1) {
             return Err("macOS no ha aceptado la solicitud de traslado.");
         }
         Ok(Self {
@@ -434,9 +462,8 @@ impl Pending {
             original,
             plan,
             automatic,
-            follow: !automatic
-                && !monitor
-                && tile_manager::pref_or(defaults, "shortcuts.stay", 1) == 0,
+            follow: follow && slide.is_none(),
+            slide,
             started: Instant::now(),
             geometry_started: None,
             attempts: 0,
@@ -473,6 +500,21 @@ impl Pending {
             return Progress::Failed(crate::i18n::tr(
                 "La configuración de pantallas cambió; se comprobará la ubicación real sin aplicar coordenadas antiguas.",
             ));
+        }
+        if let Some(slide) = &mut self.slide {
+            if self.started.elapsed() > Duration::from_secs(18) {
+                return Progress::Failed(crate::i18n::tr(
+                    "El traslado ha superado el tiempo de espera.",
+                ));
+            }
+            match slide.step() {
+                Ok(false) => return Progress::Waiting,
+                Err(reason) => return Progress::Failed(reason),
+                Ok(true) => {
+                    self.slide = None;
+                    self.started = Instant::now();
+                }
+            }
         }
         if self.started.elapsed() > Duration::from_secs(2) {
             return Progress::Failed(crate::i18n::tr(
@@ -512,7 +554,13 @@ impl Pending {
                 "La ventana ha cambiado durante el traslado.",
             ));
         }
-        if spaces::window_space(self.id) != Some(self.plan.destination.1) {
+        let current = spaces::window_space(self.id);
+        let visible_move = self.monitor
+            && interactive_moves()
+            && current == Some(self.plan.source.1)
+            && spaces::visible_desktops().contains(&self.plan.source)
+            && spaces::visible_desktops().contains(&self.plan.destination);
+        if current != Some(self.plan.destination.1) && !visible_move {
             self.confirmation.observe(false);
             return Progress::Waiting;
         }
@@ -533,7 +581,9 @@ impl Pending {
                 self.confirmation.observe(false);
                 return Progress::Waiting;
             };
-            if overlap(frame, area) < frame.size.width * frame.size.height * 0.5 {
+            if current != Some(self.plan.destination.1)
+                || overlap(frame, area) < frame.size.width * frame.size.height * 0.5
+            {
                 self.confirmation.observe(false);
                 return if self.started.elapsed() > Duration::from_secs(2) {
                     Progress::Failed(crate::i18n::tr(
@@ -631,9 +681,17 @@ pub fn run_transfer_fixture() {
         let window: Retained<AnyObject> = msg_send![window,initWithContentRect:rect(200.,200.,320.,180.),styleMask:15usize,backing:2usize,defer:false];
         let _: () = msg_send![&window,setReleasedWhenClosed:false];
         let _: () = msg_send![&window,setCollectionBehavior:0usize];
-        let _: () = msg_send![&window,setIgnoresMouseEvents:true];
+        if std::env::args().any(|a| a == "--manual-fixture") {
+            let _: () = msg_send![&window,setLevel:3isize];
+        } else {
+            let _: () = msg_send![&window,setIgnoresMouseEvents:true];
+        }
         let _: () = msg_send![&window,setTitle:&*objc2_foundation::NSString::from_str("AMSpace · prueba temporal")];
         let _: () = msg_send![&window, orderFrontRegardless];
+        if std::env::args().any(|a| a == "--manual-fixture") {
+            let _: () = msg_send![app,activateIgnoringOtherApps:true];
+            let _: () = msg_send![&window,makeKeyAndOrderFront:std::ptr::null::<AnyObject>()];
+        }
         let id: isize = msg_send![&window, windowNumber];
         println!("{id}");
         let _ = std::io::stdout().flush();
@@ -642,7 +700,7 @@ pub fn run_transfer_fixture() {
 }
 pub fn check_native_bridge() -> Result<(), String> {
     use std::io::{BufRead, BufReader};
-    if !space_moves_available() {
+    if !space_moves_available() && !std::env::args().any(|a| a == "--check-manual-transfer") {
         return Err("Native Space transfer is unavailable".into());
     }
     let snapshot = spaces::snapshot();
@@ -667,9 +725,11 @@ pub fn check_native_bridge() -> Result<(), String> {
             let _ = self.0.wait();
         }
     }
+    let manual = std::env::args().any(|a| a == "--check-manual-transfer");
     let mut fixture = Fixture(
         std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .arg("--space-transfer-fixture")
+            .args(manual.then_some("--manual-fixture"))
             .stdout(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?,
@@ -712,6 +772,9 @@ pub fn check_native_bridge() -> Result<(), String> {
         return Err("Test window did not appear at origin".into());
     }
     let element = ax::window_for_id(pid, id).ok_or("No AX test window before transfer")?;
+    if manual {
+        return manual::check(pid, id, source);
+    }
     for target in destinations
         .into_iter()
         .flat_map(|destination| [destination, source])
