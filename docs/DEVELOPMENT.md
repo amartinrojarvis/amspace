@@ -240,6 +240,40 @@ Ejecuta `./scripts/check.sh` para código. La prueba `keyboard_round_trips_cross
 
 Si un caso necesita hardware no disponible, indícalo. Un resultado correcto del modelo no confirma el compositor, los controladores, una renovación de TCC ni una instalación física por Sparkle.
 
+### Envío por teclado desde la app instalada
+
+Esta regresión comprueba el agarre de una barra con texto y el regreso al origen después de dos envíos al mismo destino. Requiere una sesión interactiva, dos escritorios normales en la misma pantalla y el modo de permanecer en el origen. El traslado puede cambiar el mosaico. Usa ventanas desechables y conserva la configuración del usuario.
+
+1. Abre AMSpace desde Aplicaciones. Comprueba con `pgrep -lf 'Contents/MacOS/amspace$'` que solo está esa instancia. En **Ajustes → General → Copiar diagnóstico** anota versión, `Accessibility (app)`, estado de los atajos y contadores de envío. Si falta el permiso, resuélvelo antes de probar. El proceso de terminal puede tener permisos distintos.
+2. Prepara dos ventanas en blanco del mismo proceso. Para reproducir la barra que fallaba en 1.2.5, ejecuta este ejemplo con Brave instalado y espera a que abra la primera ventana antes de lanzar la segunda. Los ajustes del perfil temporal solo sirven para reproducir esa geometría.
+
+```sh
+perfil=$(mktemp -d /tmp/amspace-title.XXXXXX) &&
+  mkdir "$perfil/Default" &&
+  printf '%s\n' '{"brave":{"tabs":{"vertical_tabs_enabled":true,"vertical_tabs_show_title_on_window":true}}}' > "$perfil/Default/Preferences"
+brave="/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+"$brave" --no-first-run --no-default-browser-check --disable-sync \
+  --user-data-dir="${perfil:?}" --new-window about:blank &
+pid_prueba=$!
+echo "PID $pid_prueba · perfil $perfil"
+# Cuando aparezca la primera ventana
+"$brave" --no-first-run --no-default-browser-check --disable-sync \
+  --user-data-dir="${perfil:?}" --new-window about:blank
+```
+
+3. En la misma terminal, consulta las dos ventanas antes de enviar y después de cada regreso. Comprueba que coinciden el PID y los dos ID. Si faltan datos de AX o `space=None`, el resultado queda sin verificar.
+
+```sh
+/Applications/AMSpace.app/Contents/MacOS/amspace --diagnose |
+  awk -v pid="$pid_prueba" '
+    /^Visible desktops:/ {print}
+    /^App / {propia = ($NF == "pid=" pid)}
+    propia && /^  Window / {print}'
+```
+
+4. Con ambas ventanas en el mismo escritorio, enfoca la primera y pulsa el atajo configurado hacia otro escritorio normal (por ejemplo ⌃⌘3). Mantén los modificadores medio segundo. Espera al regreso y comprueba que solo cambió de Space el ID seleccionado. Envía la segunda al mismo destino. Tras el regreso, ambos ID deben seguir juntos en el destino. Contrasta el ID nativo con `destino=(pantalla, space)` del diagnóstico de la app. El número de la tecla es la posición del escritorio.
+5. Comprueba que aumentó `delivered` en dos, que cada envío obtuvo `Arrived`, que las pantallas volvieron a sus escritorios iniciales y que se restauró el cursor sin botones ni modificadores pulsados. Repite con pulsación corta y otra barra, por ejemplo una ventana estándar de AppKit. Registra por separado teclado físico y eventos Quartz. Cierra solo las ventanas de prueba y retira el perfil temporal una vez que su proceso termine.
+
 ## Diagnóstico por síntoma
 
 | Síntoma | Comprobar primero |

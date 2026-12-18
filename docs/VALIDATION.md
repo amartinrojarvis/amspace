@@ -8,6 +8,13 @@
 - La prueba adicional que mantenía los modificadores durante más tiempo y consultaba a la vez los dos ID tras la segunda llegada no llegó a inyectar teclas por actividad del ratón. El control de identidad inicial descartó otras preparaciones antes de enviar el atajo.
 - [Versión estable 1.2.6](https://github.com/amartinrojarvis/amspace/releases/tag/v1.2.6). Se descargaron y compararon los ficheros públicos, se verificaron las firmas y se montó el DMG para comprobar disposición, guía y contenido. El ZIP de `updates/1.2.6/` (`021b586`) y las dos variantes HTTP del catálogo firmado (`a50c966`) coincidieron con los originales. Sparkle detectó la 1.2.6 (154) desde una copia aislada de la 1.2.5. Sin sustitución de la app habitual ni instalación en una cuenta nueva.
 
+### Verificación posterior en Aplicaciones
+
+- Se conservó una copia verificada de la 1.2.5 y se instaló el bundle del ZIP público. Se comprobó la firma y se comparó el ejecutable byte a byte. Tras renovar Accesibilidad, la misma instancia abierta desde Aplicaciones registró cuatro envíos entregados, cero caducados y cero desbordamientos. La vía silenciosa permaneció desactivada.
+- Se completó la [prueba de dos ventanas](DEVELOPMENT.md#envío-por-teclado-desde-la-app-instalada) de Brave con pestañas verticales y título separado. Con ⌃⌘3 y los modificadores mantenidos unos 555 ms, los ID 10076 y 10060 del PID 40444 pasaron del Space 1 al 6. Tras el segundo regreso, WindowServer confirmó los dos propietarios y la consulta de pertenencia devolvió únicamente el Space 6 para cada ID.
+- Con pulsación corta de ⌃⌘3, Chrome (ID 10163) pasó del 1 al 6. Con ⌃⌘2, una ventana AppKit que exige la entrada del cursor en el título (ID 10222) pasó del 1 al 5. Se comprobaron la llegada, el regreso al origen, la posición del cursor y la liberación del botón. Ambos monitores terminaron en los escritorios iniciales. De las 91 entradas de preferencias solo cambió `SULastCheckTime`.
+- Los cuatro atajos se simularon con Quartz en Apple Silicon. Esta sesión no verificó pulsaciones físicas, otros Mac, todas las barras de título ni la instalación mediante Sparkle.
+
 ## AMSpace 1.2.5 (153) · Barras personalizadas y traslado por teclado · 18 de diciembre de 2026
 
 - En macOS 27.3 (26C62), Apple Silicon, la 1.2.4 registró tres atajos entregados para la misma ventana con fallo antes del salto. Se reprodujo con ⌃⌘3 simulado en una instancia aislada de Herdr con perfil temporal. Al desplazar el puntero 7, 12 y 14 puntos, la ventana se movió 0, 5 y 7 respectivamente. La misma ventana (PID 18455, ID 8412) pasó del Space nativo 1 al 6 con la extensión del gesto. Otras dos instancias temporales alcanzaron los Spaces 5 y 6 mediante ⌃⌘2 y ⌃⌘3.
