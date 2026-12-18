@@ -160,6 +160,7 @@ pub fn pref_or(defaults: Obj, key: &str, fallback: isize) -> isize {
     }
 }
 
+pub(crate) const BOUNCE_PREF: &str = "tile.resize.bounce";
 pub(crate) const MAGNET_PREF: &str = "tile.resize.magnet";
 
 fn layout_key(space: Workspace) -> String {
@@ -1080,6 +1081,8 @@ impl<'a> PlacementFrames<'a> {
     }
 }
 struct Transition {
+    recoil: Option<NSRect>,
+    released: bool,
     cause: Cause,
     _geometry_session: Option<std::rc::Rc<ax::GeometrySession>>,
     from: NSRect,
@@ -1151,7 +1154,13 @@ impl Transition {
         // Preparing AX sessions for several apps can take time. Start the batch
         // on its first frame, so late enumeration cannot consume the animation.
         let started = *self.started.get_or_insert(now);
-        let progress = (now.duration_since(started).as_secs_f64() / 0.16).min(1.);
+        let elapsed = now.duration_since(started).as_secs_f64();
+        if let Some(recoil) = self.recoil {
+            let (r, done) =
+                crate::tiling::resize_sample(self.from, self.to, recoil, self.released, elapsed);
+            return (ax::integral_frame(r), done);
+        }
+        let progress = (elapsed / 0.16).min(1.);
         (
             ax::integral_frame(crate::tiling::interpolate(self.from, self.to, progress)),
             progress >= 1.,
@@ -1450,6 +1459,7 @@ pub struct Manager {
     /// `Some(false)` selects the single-write commit; `None`/`Some(true)` keeps
     /// the eased 160 ms batch. `tick_mode_input` refreshes it from preferences.
     animated: Option<bool>,
+    bounce: bool,
     history: organization::History,
     pub last_error: Option<String>,
     /// One-shot notice for the gesture that just ended. The parent consumes it
@@ -4199,6 +4209,11 @@ impl Manager {
         self.transitions.insert(
             id,
             Transition {
+                recoil: self
+                    .bounce
+                    .then(|| crate::tiling::resize_recoil(from, to))
+                    .flatten(),
+                released: false,
                 cause: Cause::current(),
                 _geometry_session: self
                     .windows
@@ -4262,7 +4277,8 @@ impl Manager {
             if t.cause.present() && !near(t.from, *frame) {
                 timing::mark(Effect::Observed);
             }
-            let (frame, complete) = t.sample(now, self.animated != Some(false));
+            let enabled = self.animated != Some(false) && (t.recoil.is_none() || self.bounce);
+            let (frame, complete) = t.sample(now, enabled);
             let accepted = if complete {
                 ax::set_frame_while(w.element.0, frame, allowed)
             } else {
@@ -4451,6 +4467,9 @@ impl Manager {
             .into(),
         );
     }
+    pub(crate) fn set_resize_bounce(&mut self, enabled: bool) {
+        self.bounce = enabled;
+    }
     pub(crate) fn set_magnet_enabled(&mut self, enabled: bool) {
         let disabled = !enabled;
         if self.magnet_disabled != disabled {
@@ -4609,11 +4628,12 @@ impl Manager {
         {
             return None;
         }
+        let start = drag.start;
         self.cancel_desktop_placements(&layout);
         // Use the normal bounded placement/verification path after release;
         // never mark an unverified AX request as an applied native frame.
         self.desktops.insert(space, layout);
-        self.queue_direct(space, id);
+        self.queue_resize(space, id, start);
         None
     }
     pub fn current_workspace(&self) -> Option<Workspace> {
@@ -10145,6 +10165,40 @@ mod tests {
         );
     }
     #[test]
+    fn resize_recoil_is_opt_in_and_cannot_outlive_its_workspace() {
+        let mut m = Manager::default();
+        let from = rect(-900., -400., 880., 1580.);
+        let to = rect(-900., -400., 600., 1580.);
+        m.transition_from(1, from, to);
+        assert!(m.transitions[&1].recoil.is_none());
+        m.set_resize_bounce(true);
+        m.transition_from(1, from, to);
+        m.transition_from(2, from, rect(-700., -400., 880., 1580.));
+        assert!(m.transitions[&2].recoil.is_none());
+        let now = Instant::now();
+        let t = m.transitions.get_mut(&1).unwrap();
+        assert_eq!(t.sample(now, true), (from, false));
+        assert_eq!(
+            t.sample(now + Duration::from_millis(192), true)
+                .0
+                .size
+                .width,
+            605.
+        );
+        m.set_reduce_motion(true);
+        assert_eq!(m.animated, Some(false));
+        assert_eq!(
+            m.transitions
+                .get_mut(&1)
+                .unwrap()
+                .sample(now + Duration::from_millis(200), false),
+            (to, true)
+        );
+        assert!(m.bounce);
+        m.space_changed_at(now);
+        assert!(m.transitions.is_empty());
+    }
+    #[test]
     fn animation_batch_starts_together_after_slow_preparation_and_retries_failed_samples() {
         let mut manager = Manager::default();
         let from = rect(-900., -400., 880., 1580.);
@@ -11617,6 +11671,8 @@ mod tests {
         manager.transitions.insert(
             1,
             Transition {
+                recoil: None,
+                released: false,
                 cause: Cause::EMPTY,
                 _geometry_session: None,
                 from,
@@ -11694,6 +11750,8 @@ mod tests {
         manager.transitions.insert(
             1,
             Transition {
+                recoil: None,
+                released: false,
                 cause: Cause::EMPTY,
                 _geometry_session: None,
                 from,
@@ -11896,6 +11954,28 @@ mod tests {
                     assert_eq!(view.get(&(pid + 1, id)), None);
                 }
                 assert!(view.get(&(1, 999)).is_none());
+            }
+        }
+    }
+    #[test]
+    fn settling_matrix_rejects_replaced_ids_even_with_three_sources() {
+        for before in 0..128u32 {
+            let order: Vec<_> = (0..7).rev().filter(|id| before & (1 << id) != 0).collect();
+            for after in 0..128u32 {
+                let fresh: Vec<_> = (0..7).filter(|id| after & (1 << id) != 0).collect();
+                for settling in [true, false] {
+                    let mut merged = Vec::new();
+                    for count in 0..3 {
+                        merged.extend(fresh.iter().rev().copied().filter(|id| id % 3 >= count));
+                    }
+                    retain_settled_ids(&mut merged, &order, settling);
+                    let reuse = settling
+                        && before != 0
+                        && after != 0
+                        && before != after
+                        && (before & after == before || before & after == after);
+                    assert_eq!(&merged, if reuse { &order } else { &fresh });
+                }
             }
         }
     }

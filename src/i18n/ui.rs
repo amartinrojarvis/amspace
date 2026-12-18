@@ -293,6 +293,7 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Configura los atajos en la sección Atajos." => {
             "Configure shortcuts in the Shortcuts section."
         }
+        "Rebote suave al redimensionar" => "Gentle bounce when resizing",
         "Animar colocaciones" => "Animate placements",
         "Diagnosticar ventana…" => "Inspect window…",
         "Abrir Accesibilidad" => "Open Accessibility settings",

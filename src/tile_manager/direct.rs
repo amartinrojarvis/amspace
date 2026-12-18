@@ -8,12 +8,19 @@ pub(super) struct Batch {
     area: NSRect,
     model: Desktop,
     cause: Cause,
+    resize: Option<(u32, NSRect)>,
     remaining: VecDeque<(u32, i32, NSRect)>,
     wrote: bool,
     unavailable: bool,
 }
 impl Manager {
     pub(super) fn queue_direct(&mut self, key: Workspace, hand: u32) {
+        self.queue_batch(key, hand, None);
+    }
+    pub(super) fn queue_resize(&mut self, key: Workspace, hand: u32, start: NSRect) {
+        self.queue_batch(key, hand, self.bounce.then_some((hand, start)));
+    }
+    fn queue_batch(&mut self, key: Workspace, hand: u32, resize: Option<(u32, NSRect)>) {
         self.direct.retain(|old| old.key != key);
         let Some(&(_, area)) = self.active_areas.iter().find(|(k, _)| *k == key) else {
             return;
@@ -50,6 +57,7 @@ impl Manager {
         }
         if !targets.is_empty() {
             self.direct.push_back(Batch {
+                resize,
                 key,
                 area,
                 model: model.clone(),
@@ -117,14 +125,41 @@ impl Manager {
             .filter(|w| w.pid == pid && w.space == batch.key && !self.floating.contains(&id))?;
         let actual = ws::owned_visible_frame(pid, id)?;
         if near(actual, target) {
-            // Only tracing needs extra IPC to establish an unchanged result.
-            if batch.cause.present() {
+            // Optional pulse only after both native sources confirm the
+            // released edge. Neighbours and hidden tabs stay on the direct path.
+            let recoil = batch
+                .resize
+                .filter(|(hand, _)| *hand == id && self.bounce && self.animated == Some(true))
+                .and_then(|(_, start)| crate::tiling::resize_recoil(start, target));
+            if batch.cause.present() || recoil.is_some() {
                 if spaces::window_space(id) != Some(batch.key.1)
                     || ax::window_id(w.element.0) != Some(id)
                     || !ax::geometry(w.element.0)
                         .is_some_and(|(p, s)| near(NSRect::new(p, s), target))
                 {
                     return None;
+                }
+                if let Some(recoil) = recoil {
+                    if crate::ui::input_boundary_pending()
+                        || crate::tile_mouse::primary_button_down()
+                    {
+                        return None;
+                    }
+                    self.observed_frames.remove(&id);
+                    self.transitions.insert(
+                        id,
+                        Transition {
+                            cause: batch.cause,
+                            _geometry_session: ax::GeometrySession::shared(w.element.0),
+                            from: actual,
+                            to: target,
+                            last: actual,
+                            started: None,
+                            recoil: Some(recoil),
+                            released: true,
+                        },
+                    );
+                    return Some(true);
                 }
                 timing::confirmed(id);
             }

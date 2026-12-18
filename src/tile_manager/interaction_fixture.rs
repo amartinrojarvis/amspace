@@ -21,6 +21,9 @@ pub(super) fn check(
             .filter_map(|k| super::area(k.0).map(|r| (k, r)))
             .collect();
         // A persisted two-slot split lets one real display exercise both axes.
+        let bounce = std::env::args().any(|a| a == "--bounce-fixture");
+        manager.set_resize_bounce(bounce);
+        let mut pulses = 0;
         // Start off every notch so even reaching the midpoint is a native resize.
         let all_dividers = [true, false].into_iter().flat_map(|vertical| {
             [true, false].into_iter().flat_map(move |first| {
@@ -341,7 +344,17 @@ pub(super) fn check(
                 diagnostics::pump(0.001);
             }
             if !manager.transitions.is_empty() {
-                return Err("El gesto final lanzó otra animación.".into());
+                if !bounce
+                    || reduced
+                    || manager.transitions.len() != 1
+                    || !manager
+                        .transitions
+                        .get(&grab)
+                        .is_some_and(|t| t.released && t.recoil.is_some())
+                {
+                    return Err("El gesto final lanzó otra animación.".into());
+                }
+                pulses += 1;
             }
             let targets = actual.window_frames(area, 10.);
             let target = targets
@@ -367,7 +380,11 @@ pub(super) fn check(
                     .collect::<HashMap<_, _>>();
                 let visible = PlacementFrames::Index(visible);
                 manager.verify_placements(&[(key, area)], &visible, false, &mut HashMap::new());
-                if manager.verifications.is_empty()
+                if !manager.transitions.is_empty() {
+                    manager.animate(&[(key, area)], &visible, &mut HashMap::new(), None);
+                }
+                if manager.transitions.is_empty()
+                    && manager.verifications.is_empty()
                     && targets.iter().all(|(id, target)| {
                         visible
                             .get(&(manager.windows[id].pid, *id))
@@ -387,6 +404,13 @@ pub(super) fn check(
                 "PASS: divisor {direction}, muesca {mark}/6, lado inicial={first_side}, imán={magnetic}, apagado durante el gesto={switch_off}, guía={preview}, en vivo={enabled}, reducir movimiento={reduced}; reparto final AX y WindowServer tras el up en {:.2} ms, sin brillo residual.",
                 started.elapsed().as_secs_f64() * 1000.
             );
+        }
+        if bounce {
+            println!("Rebotes al soltar divisores: {pulses}");
+            if pulses == 0 {
+                return Err("No se comprobó el rebote del divisor".into());
+            }
+            manager.set_resize_bounce(false);
         }
         super::drag_diagnostics::check_overflow(manager, prefs, ids, key, area)
     })();

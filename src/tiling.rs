@@ -2039,7 +2039,10 @@ impl Desktop {
 /// Quintic easing has zero velocity AND acceleration at both endpoints.
 pub fn interpolate(from: NSRect, to: NSRect, progress: f64) -> NSRect {
     let t = progress.clamp(0., 1.);
-    let t = t * t * t * (t * (t * 6. - 15.) + 10.);
+    mix_frames(from, to, t * t * t * (t * (t * 6. - 15.) + 10.))
+}
+
+fn mix_frames(from: NSRect, to: NSRect, t: f64) -> NSRect {
     let mix = |a: f64, b: f64| a + (b - a) * t;
     rect(
         mix(from.origin.x, to.origin.x),
@@ -2048,9 +2051,119 @@ pub fn interpolate(from: NSRect, to: NSRect, progress: f64) -> NSRect {
         mix(from.size.height, to.size.height),
     )
 }
+/// A short recoil towards the previous size. Interpolating inside the
+/// original segment keeps fixed edges fixed and never exceeds either frame.
+pub(crate) fn resize_recoil(from: NSRect, to: NSRect) -> Option<NSRect> {
+    let dx = from.origin.x - to.origin.x;
+    let dy = from.origin.y - to.origin.y;
+    let dw = from.size.width - to.size.width;
+    let dh = from.size.height - to.size.height;
+    let size = dw.abs().max(dh.abs());
+    let travel = dx
+        .abs()
+        .max(dy.abs())
+        .max((dx + dw).abs())
+        .max((dy + dh).abs())
+        .max(size);
+    if size < 24. || travel > 3. * size {
+        return None;
+    }
+    Some(mix_frames(to, from, (5. / travel).min(0.045)))
+}
+
+/// The release already arrived under the pointer. Only play the final pulse.
+pub(crate) fn resize_sample(
+    from: NSRect,
+    to: NSRect,
+    recoil: NSRect,
+    released: bool,
+    elapsed: f64,
+) -> (NSRect, bool) {
+    let t = if released { elapsed } else { elapsed - 0.144 };
+    if t < 0. {
+        (interpolate(from, to, elapsed / 0.144), false)
+    } else if t < 0.048 {
+        (interpolate(to, recoil, t / 0.048), false)
+    } else if t < 0.112 {
+        (interpolate(recoil, to, (t - 0.048) / 0.064), false)
+    } else {
+        (to, true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resize_pulse_is_bounded_at_every_edge_and_rate() {
+        let edges = |r: NSRect| {
+            [
+                r.origin.x,
+                r.origin.y,
+                r.origin.x + r.size.width,
+                r.origin.y + r.size.height,
+            ]
+        };
+        let to = rect(-1800., -430., 880., 720.);
+        for dx in [-620., -117., -24., 0., 24., 80., 2048.] {
+            for dy in [-400., 0., 48., 800.] {
+                for anchor_x in [0., 0.5, 1.] {
+                    for anchor_y in [0., 0.5, 1.] {
+                        let from = rect(
+                            to.origin.x - anchor_x * dx,
+                            to.origin.y - anchor_y * dy,
+                            to.size.width + dx,
+                            to.size.height + dy,
+                        );
+                        if from == to {
+                            assert!(resize_recoil(from, to).is_none());
+                            continue;
+                        }
+                        let recoil = resize_recoil(from, to).unwrap();
+                        let travel = edges(recoil)
+                            .into_iter()
+                            .zip(edges(to))
+                            .map(|(a, b)| (a - b).abs())
+                            .fold(0., f64::max);
+                        assert!(travel > 0.5 && travel <= 5.00001);
+                        for released in [false, true] {
+                            let end = if released { 0.112 } else { 0.256 };
+                            assert_eq!(
+                                resize_sample(from, to, recoil, released, 0.),
+                                (if released { to } else { from }, false)
+                            );
+                            assert_eq!(resize_sample(from, to, recoil, released, end), (to, true));
+                            for hz in [30., 60., 90., 120., 144.] {
+                                let mut seen = false;
+                                for step in 0..=40 {
+                                    let t = step as f64 / hz;
+                                    let (r, finished) =
+                                        resize_sample(from, to, recoil, released, t);
+                                    if finished {
+                                        assert_eq!(r, to);
+                                        break;
+                                    }
+                                    for ((v, a), b) in
+                                        edges(r).into_iter().zip(edges(from)).zip(edges(to))
+                                    {
+                                        assert!(v >= a.min(b) - 1e-6 && v <= a.max(b) + 1e-6);
+                                        if released || t >= 0.144 {
+                                            assert!((v - b).abs() <= 5.00001);
+                                            seen |= (v - b).abs() > 0.25;
+                                        }
+                                    }
+                                }
+                                assert!(seen);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(resize_recoil(rect(200., 500., 880., 720.), to).is_none());
+        assert!(resize_recoil(rect(-1800., -430., 879., 708.), to).is_none());
+        assert!(resize_recoil(rect(1000., 500., 940., 750.), to).is_none());
+    }
     #[test]
     fn deep_layout_measures_once_per_leaf_and_reuses_bounds_for_snapping() {
         let area = rect(-8192., -320., 8192., 7200.);

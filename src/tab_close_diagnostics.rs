@@ -958,6 +958,10 @@ fn check_template_undo(
 }
 
 fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Result<(), String> {
+    let bounce = std::env::args().any(|a| a == "--bounce-fixture");
+    manager.set_resize_bounce(bounce);
+    let mut reached = false;
+    let mut peak = 0.0_f64;
     // Three different workloads in one batch: translate, resize, and both.
     let active = manager.active_areas.clone();
     let mut paths = Vec::new();
@@ -982,6 +986,13 @@ fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Resu
         let mut visible = HashMap::new();
         for (id, from, to, intermediate) in &mut paths {
             let frame = ws::bounds(*id).ok_or("WindowServer perdió el fixture")?;
+            if bounce && *id == ids[1] {
+                let delta = frame.size.width - to.size.width;
+                if reached {
+                    peak = peak.max(delta);
+                }
+                reached |= delta.abs() < 0.6;
+            }
             *intermediate |= !near(frame, *from) && !near(frame, *to);
             visible.insert((manager.windows[id].pid, *id), frame);
         }
@@ -1002,6 +1013,12 @@ fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Resu
                     return Err(format!(
                         "Movimiento intermedio o destino sin confirmar: {id}"
                     ));
+                }
+            }
+            if bounce {
+                println!("Rebote observado por WindowServer: {peak:.1} pt");
+                if !(2.0..=5.0).contains(&peak) {
+                    return Err("Rebote fuera de rango".into());
                 }
             }
             costs.sort_unstable();

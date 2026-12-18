@@ -290,6 +290,7 @@ struct App {
     flash_panel: Option<Retained<AnyObject>>,
     flash_switch: Obj,
     animate_switch: Obj,
+    bounce_switch: Obj,
     hover_enabled: bool,
     raise_enabled: bool,
     pending_focus: Option<PendingFocus>,
@@ -598,7 +599,7 @@ const SETTINGS_GENERAL_HEIGHT: f64 = 548.;
 fn settings_tile_height(width: f64) -> f64 {
     let columns = if width >= 560. { 4 } else { 3 };
     let rows = crate::tiling::Layout::ALL.len().div_ceil(columns);
-    smart::HEIGHT + 1202. + rows.saturating_sub(2) as f64 * 108.
+    smart::HEIGHT + 1236. + rows.saturating_sub(2) as f64 * 108.
 }
 
 fn settings_origin(visible: NSRect, frame: NSRect) -> NSPoint {
@@ -771,6 +772,12 @@ impl App {
             // preference read seeds both the border layer and the tabs.
             let mut tile_manager = crate::tile_manager::Manager::with_tab_target(target.clone());
             tile_manager.set_tab_accent(rgb);
+            tile_manager.set_resize_bounce(
+                crate::tile_manager::pref(
+                    Retained::as_ptr(&defaults) as Obj,
+                    crate::tile_manager::BOUNCE_PREF,
+                ) == 1,
+            );
             Self {
                 border_enabled: value(Retained::as_ptr(&defaults) as Obj, "border"),
                 border_paint: None,
@@ -786,6 +793,7 @@ impl App {
                 ) != 0,
                 flash_switch: ptr::null_mut(),
                 animate_switch: ptr::null_mut(),
+                bounce_switch: ptr::null_mut(),
                 flash: Default::default(),
                 flash_panel: None,
                 hover_enabled: value(Retained::as_ptr(&defaults) as Obj, "hover"),
@@ -3157,9 +3165,9 @@ impl App {
                 target,
                 57,
             );
-            let tabs_top = gestures_top - 306.;
+            let tabs_top = gestures_top - 340.;
             for (top, height, title) in [
-                (gestures_top, 292., "Colocación y gestos"),
+                (gestures_top, 326., "Colocación y gestos"),
                 (tabs_top, 156., "Pestañas del mosaico"),
             ] {
                 card(root, rect(0., top - height, width, height));
@@ -3183,7 +3191,8 @@ impl App {
             );
             let simple_row = gestures_top - 72.;
             let animation_row = simple_row - 34.;
-            let preview_row = animation_row - 34.;
+            let bounce_row = animation_row - 34.;
+            let preview_row = bounce_row - 34.;
             let live_row = preview_row - 34.;
             let magnet_row = live_row - 34.;
             let float_drop_row = magnet_row - 34.;
@@ -3207,6 +3216,25 @@ impl App {
                 63,
                 crate::tile_manager::pref_or(defaults, "tile.animate", 1) != 0,
             );
+            let bounce_title = crate::i18n::tr("Rebote suave al redimensionar");
+            label(
+                root,
+                rect(32., bounce_row, width - 104., 22.),
+                bounce_title,
+                13.,
+                0.,
+                false,
+            );
+            self.bounce_switch = toggle(
+                root,
+                width - 58.,
+                bounce_row,
+                bounce_title,
+                target,
+                71,
+                crate::tile_manager::pref(defaults, crate::tile_manager::BOUNCE_PREF) == 1,
+            );
+            let _: () = msg_send![self.bounce_switch,setEnabled:crate::tile_manager::pref_or(defaults, "tile.animate", 1)!=0];
             let float_drop_label = label(
                 root,
                 rect(18., float_drop_row, width - 90., 22.),
@@ -4796,6 +4824,10 @@ impl App {
                     50 => Some(crate::tile_manager::pref(defaults, "tile.grid.enabled")),
                     61 => Some(crate::tile_manager::pref(defaults, "tile.resize.preview")),
                     63 => Some(crate::tile_manager::pref_or(defaults, "tile.animate", 1)),
+                    71 => Some(crate::tile_manager::pref(
+                        defaults,
+                        crate::tile_manager::BOUNCE_PREF,
+                    )),
                     65 => Some(crate::tile_manager::pref_or(defaults, "tile.groups", 1)),
                     68 => Some(crate::tile_manager::pref_or(defaults, "tile.shake", 1)),
                     69 => Some(crate::tile_manager::pref(defaults, "tile.resize.live")),
@@ -4967,6 +4999,16 @@ impl App {
                     self.tile_manager.invalidate();
                     self.refresh_tile_controls();
                 }
+                71 => {
+                    let state: isize = msg_send![sender, state];
+                    crate::tile_manager::save(
+                        Retained::as_ptr(&self.defaults) as Obj,
+                        crate::tile_manager::BOUNCE_PREF,
+                        state,
+                    );
+                    self.tile_manager.set_resize_bounce(state == 1);
+                    self.update_tile_timer();
+                }
                 63 => {
                     let state: isize = msg_send![sender, state];
                     crate::tile_manager::save(
@@ -4974,6 +5016,7 @@ impl App {
                         "tile.animate",
                         state,
                     );
+                    let _: () = msg_send![self.bounce_switch,setEnabled:state!=0];
                     // The next tick re-reads the flag and picks its own cadence.
                     self.tile_manager.invalidate();
                     self.update_tile_timer();

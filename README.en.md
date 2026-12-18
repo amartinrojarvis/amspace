@@ -133,9 +133,9 @@ The settings support keyboard navigation and Accessibility labels. With the app 
 
 In **Settings → Tiling → Default layouts**, choose one of the eight built-in layouts for landscape displays and another for portrait displays. Each display uses the orientation of its usable area, including when transferring a window to another desktop or monitor. Both initially use Spiral. Explicit desktop/display choices, including saved distributions you have applied, take precedence and are not replaced when these defaults change. Desktops without their own layout adopt changes through the existing reconciliation; changing defaults does not move windows while tiling is disabled or paused.
 
-**Animate placements** (`tile.animate`) controls decorative transitions. It does not add a second animation on resize release. macOS **Reduce Motion** does not overwrite your saved preference. **Border on re-selecting the desktop** (`flash`) independently controls the red confirmation when choosing the active desktop again.
+**Animate placements** (`tile.animate`) controls decorative transitions. macOS **Reduce Motion** does not overwrite your saved preference. **Border on re-selecting the desktop** (`flash`) independently controls the red confirmation when choosing the active desktop again.
 
-**Liquid motion**, under the placement controls, adds a brief elastic corner accent after a placement is confirmed. It defaults to off. It never warps document contents or issues extra size writes to other apps. Disabling **Animate placements** or enabling macOS **Reduce Motion** cancels it.
+In **Settings → Tiling**, enable **Gentle bounce when resizing** for a brief recoil of up to five points when tiles change size or you release an edge already in position. It defaults to off. Disabling **Animate placements** or enabling macOS **Reduce Motion** suspends it without changing your preference.
 
 If a window won't tile, select it in its app and open **Settings → Tiling → Inspect window…**. The sheet explains permissions, app exceptions, floating state, size limits or pending discovery. It never applies a remedy by default and rejects it if the active window changes.
 

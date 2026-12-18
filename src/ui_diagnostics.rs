@@ -475,6 +475,36 @@ pub(crate) fn check_localizations() -> Result<(), String> {
                 }
                 if section == SettingsPage::Mosaic {
                     let content: Obj = msg_send![&panel, contentView];
+                    let master: Obj = msg_send![content,viewWithTag:63isize];
+                    let bounce: Obj = msg_send![content,viewWithTag:71isize];
+                    if master.is_null() || bounce.is_null() {
+                        return Err("Missing resize animation controls.".into());
+                    }
+                    let prefs = Retained::as_ptr(&defaults) as Obj;
+                    for (control, value, enabled, saved) in [
+                        (bounce, 1isize, true, 1),
+                        (master, 0, false, 1),
+                        (master, 1, true, 1),
+                        (bounce, 0, true, 0),
+                    ] {
+                        let _: () = msg_send![control,setState:value];
+                        let sent: bool = msg_send![control,sendAction:sel!(change:),to:&*target];
+                        let active: bool = msg_send![bounce, isEnabled];
+                        let checked: isize = msg_send![bounce, state];
+                        if !sent
+                            || active != enabled
+                            || checked != saved
+                            || crate::tile_manager::pref(prefs, crate::tile_manager::BOUNCE_PREF)
+                                != saved
+                        {
+                            return Err(
+                                "Resize bounce lost its preference or enabled state.".into()
+                            );
+                        }
+                    }
+                    println!(
+                        "PASS: optional resize bounce survives disabling and re-enabling placement animations."
+                    );
                     for (tag, layout) in [
                         (77isize, crate::tiling::Layout::CenteredWide),
                         (78isize, crate::tiling::Layout::ThreeBands),
