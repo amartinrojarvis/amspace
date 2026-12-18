@@ -369,7 +369,7 @@ Los atajos de cambio de escritorio controlan siempre la **pantalla principal**, 
 
 **En macOS 27.3 y posteriores**, usa el atajo de envío habitual con una ventana activa y la barra de título visible. En Ajustes del Sistema → Teclado → Funciones rápidas de teclado → Mission Control deben estar activados **Control + ← y Control + →** para moverse a izquierda y derecha. AMSpace no modifica estas teclas. Mantén el ratón quieto. Verás cómo se sujeta la ventana por el título y se recorren los escritorios. La opción **Volver al escritorio de origen después de enviar la ventana** conserva tu preferencia anterior. Desactívala para quedarte en el destino.
 
-Cuando la barra tiene pestañas, AMSpace también busca un hueco libre en el extremo derecho. Si el primer movimiento no desplaza la ventana, prolonga el mismo gesto una vez. Solo cambia de escritorio tras comprobar que la ventana sigue al puntero.
+AMSpace busca primero el fondo libre de la barra de título. Si hay pestañas, también comprueba el hueco del extremo derecho. Si el primer movimiento no desplaza la ventana, prolonga el mismo gesto una vez. Solo cambia de escritorio tras comprobar que la ventana sigue al puntero.
 
 Si la aplicación no expone una zona de título segura, el recorrido pasa por pantalla completa o mueves el ratón, AMSpace detiene la operación. Si ya había empezado, comprueba dónde quedó la ventana. El cambio entre pantallas visibles usa Accesibilidad y comprueba el escritorio de llegada.
 

@@ -507,7 +507,7 @@ impl Pending {
                     "El traslado ha superado el tiempo de espera.",
                 ));
             }
-            match slide.step() {
+            match slide.step(&mut self.background_windows) {
                 Ok(false) => return Progress::Waiting,
                 Err(reason) => return Progress::Failed(reason),
                 Ok(true) => {

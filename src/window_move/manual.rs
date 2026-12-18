@@ -153,6 +153,35 @@ fn title_point(
         })
 }
 
+// A title label can accept a click without moving its window. Prefer
+// empty chrome, then a confirmed strip above a wide label, then the
+// native label for windows exposing no other safe target.
+fn choose_title(
+    frame: NSRect,
+    area: NSRect,
+    mut hit: impl FnMut(NSPoint) -> Option<ax::TitleHit>,
+) -> Option<NSPoint> {
+    let mut label = None;
+    let clear = title_point(frame, area, |p| match hit(p) {
+        Some(ax::TitleHit::Background) => true,
+        Some(ax::TitleHit::Label) => {
+            label.get_or_insert(p);
+            false
+        }
+        None => false,
+    });
+    if clear.is_some() {
+        return clear;
+    }
+    let label = label?;
+    let above = NSPoint::new(label.x, frame.origin.y + 6.);
+    if above.y >= area.origin.y && hit(above) == Some(ax::TitleHit::Background) {
+        Some(above)
+    } else {
+        Some(label)
+    }
+}
+
 // Keep the initial displacement below the mosaic gap, but clearly outside
 // rounding tolerance. An unmoved window may need one further sample.
 fn grip_path(point: NSPoint, left: bool) -> [NSPoint; 4] {
@@ -195,6 +224,15 @@ fn observe_grip(
         return GripAction::Extend(NSPoint::new(cursor.x + threshold.x - start.x, cursor.y));
     }
     GripAction::Wait
+}
+
+fn take_arrival(
+    placements: &mut Vec<KeyboardPlacement>,
+    pid: i32,
+    id: u32,
+) -> Option<KeyboardPlacement> {
+    let index = placements.iter().position(|p| p.pid == pid && p.id == id)?;
+    Some(placements.remove(index))
 }
 
 #[derive(Debug)]
@@ -283,7 +321,7 @@ impl Slide {
         ))?;
         let area = tile_manager::area(source.0).ok_or(stop)?;
         let original = tile_manager::pointer().ok_or(stop)?;
-        let point = title_point(frame, area, |p| ax::title_hit(p, pid, id)).ok_or(title)?;
+        let point = choose_title(frame, area, |p| ax::title_hit(p, pid, id)).ok_or(title)?;
         let grip = grip_path(point, frame.origin.x > area.origin.x + 20.);
         let hover = mouse(5, point).ok_or(stop)?;
         Self::validate_press(pid, id, frame, source, point, original)?;
@@ -338,7 +376,7 @@ impl Slide {
         {
             return Err(stop);
         }
-        if !ax::title_hit(point, pid, id) {
+        if ax::title_hit(point, pid, id).is_none() {
             return Err(crate::i18n::tr(TITLE));
         }
         if crate::focus::secure_input()
@@ -377,7 +415,10 @@ impl Slide {
         self.settled = None;
         Ok(())
     }
-    pub(super) fn step(&mut self) -> Result<bool, &'static str> {
+    pub(super) fn step(
+        &mut self,
+        placements: &mut Vec<KeyboardPlacement>,
+    ) -> Result<bool, &'static str> {
         let stop = crate::i18n::tr(STOP);
         let elapsed = self.since.elapsed();
         let target = *self.steps.last().unwrap();
@@ -545,6 +586,28 @@ impl Slide {
                 }
                 if !self.stay {
                     return Ok(true);
+                }
+                // Resize only this tile before returning. A hidden AX
+                // write can pull the window back to the active Space.
+                if let Some(tile) = take_arrival(placements, self.pid, self.id) {
+                    let valid = || {
+                        !crate::focus::secure_input()
+                            && !crate::desktop_mode::active()
+                            && !crate::ui::geometry_barrier_pending()
+                            && !crate::tile_mouse::primary_button_down()
+                            && ws::owner_pid(self.id) == Some(self.pid)
+                            && ax::window_id(tile.element.0) == Some(self.id)
+                            && spaces::window_space(self.id) == Some(target)
+                            && spaces::visible_desktops().contains(&(self.display, target))
+                    };
+                    if !valid() || !ax::tileable(tile.element.0) {
+                        return Err(stop);
+                    }
+                    if !ws::bounds(self.id).is_some_and(|r| frame_matches(r, tile.target)) {
+                        ax::set_frame_while(tile.element.0, tile.target, valid);
+                    }
+                    self.since = Instant::now();
+                    return Ok(false);
                 }
                 self.hop(true)?;
             }
@@ -716,6 +779,53 @@ mod tests {
         assert!(title_point(rect(10., 41., 100., 210.), area, |_| panic!()).is_none());
         assert!(title_point(rect(10., 29., 600., 300.), area, |_| panic!()).is_none());
         assert!(title_point(rect(10., 31., 600., 300.), area, |_| true).is_some());
+    }
+
+    #[test]
+    fn free_title_area_takes_priority_over_text_without_guessing_on_controls() {
+        use ax::TitleHit::{Background, Label};
+        let area = rect(10., 41., 2540., 1334.);
+        let frame = rect(1285., 41., 1265., 1334.);
+        assert_eq!(
+            choose_title(frame, area, |p| Some(if p.x < 2000. {
+                Label
+            } else {
+                Background
+            })),
+            Some(NSPoint::new(2171., 51.))
+        );
+        assert_eq!(
+            choose_title(frame, area, |p| Some(if p.y == 51. {
+                Label
+            } else {
+                Background
+            })),
+            Some(NSPoint::new(1918., 47.))
+        );
+        assert_eq!(
+            choose_title(frame, area, |p| (p.y == 51.).then_some(Label)),
+            Some(NSPoint::new(1918., 51.))
+        );
+        assert_eq!(choose_title(frame, area, |_| None), None);
+    }
+
+    #[test]
+    fn visible_arrival_consumes_only_the_transferred_tile_once() {
+        let placement = |pid, id| KeyboardPlacement {
+            pid,
+            id,
+            element: ax::application(std::process::id() as i32).unwrap(),
+            target: rect(10., 41., 1265., 662.),
+        };
+        let mut frames = vec![placement(12, 5), placement(34, 5), placement(34, 6)];
+        assert!(take_arrival(&mut frames, 12, 6).is_none());
+        let target = take_arrival(&mut frames, 34, 5).unwrap();
+        assert_eq!((target.pid, target.id), (34, 5));
+        assert!(take_arrival(&mut frames, 34, 5).is_none());
+        assert_eq!(
+            frames.iter().map(|p| (p.pid, p.id)).collect::<Vec<_>>(),
+            vec![(12, 5), (34, 6)]
+        );
     }
 
     #[test]

@@ -910,32 +910,80 @@ fn trailing_spacer(point: NSPoint, window: Geometry, bar: Geometry, gap: Geometr
         && point.y < g.y + gs.height
 }
 
-fn title_spacer(hit: Cf, window: Cf, point: NSPoint) -> Option<bool> {
+// A window-sized container is not by itself a draggable surface.
+// Accept only the strip above its sole inset content view, corroborated
+// by the window's native title. Never treat the text itself as empty.
+fn title_background(point: NSPoint, window: Geometry, title: Geometry, content: Geometry) -> bool {
+    let (w, ws) = window;
+    let (t, ts) = title;
+    let (c, cs) = content;
+    let inset = c.y - w.y;
+    (20.0..=60.0).contains(&inset)
+        && c.x == w.x
+        && cs.width == ws.width
+        && cs.height + inset == ws.height
+        && t.y >= w.y
+        && t.y + ts.height <= c.y
+        && t.x >= w.x
+        && t.x + ts.width <= w.x + ws.width
+        && point.y >= w.y + 6.
+        && point.y <= c.y - 3.
+        && point.x >= w.x + 85.
+        && point.x < w.x + ws.width - 26.
+        && (point.x < t.x - 2.
+            || point.x > t.x + ts.width + 2.
+            || point.y <= t.y - 2.
+            || point.y >= t.y + ts.height + 2.)
+}
+
+fn title_group(hit: Cf, window: Cf, point: NSPoint) -> Option<bool> {
     let rect = |el| decode_rect(attr(el, "AXPosition")?.0, attr(el, "AXSize")?.0);
-    let parent = attr(hit, "AXParent")?;
-    if unsafe { CFGetTypeID(parent.0) != AXUIElementGetTypeID() }
-        || !equals_text(attr(parent.0, "AXRole")?.0, "AXGroup")
-        || !trailing_spacer(
-            point,
-            reported_position_size(window)?,
-            rect(parent.0)?,
-            rect(hit)?,
-        )
-        || checked_array(attr(hit, "AXChildren")?.0)?.len() != 0
+    let is_element = |el: Cf| unsafe { !el.is_null() && CFGetTypeID(el) == AXUIElementGetTypeID() };
+    let frame = reported_position_size(window)?;
+    let group = rect(hit)?;
+    let mut names = ptr::null();
+    if unsafe { AXUIElementCopyActionNames(hit, &mut names) } != 0
+        || checked_array(Owned::new(names)?.0)?.len() != 0
     {
         return None;
     }
-    let mut names = ptr::null();
-    if unsafe { AXUIElementCopyActionNames(hit, &mut names) } != 0 {
+    let mut children = checked_array(attr(hit, "AXChildren")?.0)?;
+    if group == frame && children.len() == 1 {
+        let content = children.next()?;
+        let title = attr(window, "AXTitleUIElement")?;
+        if !is_element(content)
+            || !is_element(title.0)
+            || !equals_text(attr(content, "AXRole")?.0, "AXGroup")
+            || !equals_text(attr(title.0, "AXRole")?.0, "AXStaticText")
+            || !unsafe { CFEqual(attr(title.0, "AXParent")?.0, window) }
+        {
+            return None;
+        }
+        return Some(title_background(
+            point,
+            frame,
+            rect(title.0)?,
+            rect(content)?,
+        ));
+    }
+    if children.len() != 0 {
         return None;
     }
-    Some(checked_array(Owned::new(names)?.0)?.len() == 0)
+    let parent = attr(hit, "AXParent")?;
+    if !is_element(parent.0) || !equals_text(attr(parent.0, "AXRole")?.0, "AXGroup") {
+        return None;
+    }
+    Some(trailing_spacer(point, frame, rect(parent.0)?, group))
 }
 
-pub(crate) fn title_hit(point: NSPoint, pid: i32, id: u32) -> bool {
-    let Some(root) = Owned::new(unsafe { AXUIElementCreateSystemWide() }) else {
-        return false;
-    };
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum TitleHit {
+    Background,
+    Label,
+}
+
+pub(crate) fn title_hit(point: NSPoint, pid: i32, id: u32) -> Option<TitleHit> {
+    let root = Owned::new(unsafe { AXUIElementCreateSystemWide() })?;
     let mut hit = ptr::null();
     unsafe {
         AXUIElementSetMessagingTimeout(root.0, 0.08);
@@ -943,28 +991,32 @@ pub(crate) fn title_hit(point: NSPoint, pid: i32, id: u32) -> bool {
     if unsafe { AXUIElementCopyElementAtPosition(root.0, point.x as f32, point.y as f32, &mut hit) }
         != 0
     {
-        return false;
+        return None;
     }
-    let Some(hit) = Owned::new(hit) else {
-        return false;
-    };
-    let Some(role) = attr(hit.0, "AXRole") else {
-        return false;
-    };
+    let hit = Owned::new(hit)?;
+    let role = attr(hit.0, "AXRole")?;
     let window = attr(hit.0, "AXWindow").unwrap_or_else(|| hit.clone());
     let mut owner = 0;
-    if unsafe { AXUIElementGetPid(window.0, &mut owner) } != 0
-        || owner != pid
+    if unsafe {
+        CFGetTypeID(window.0) != AXUIElementGetTypeID()
+            || AXUIElementGetPid(window.0, &mut owner) != 0
+    } || owner != pid
         || window_id(window.0) != Some(id)
     {
-        return false;
+        return None;
     }
-    // Exclude tabs, buttons, text fields and custom content.
-    equals_text(role.0, "AXWindow")
+    if equals_text(role.0, "AXWindow")
         || equals_text(role.0, "AXToolbar")
-        || (equals_text(role.0, "AXGroup") && title_spacer(hit.0, window.0, point) == Some(true))
-        || (equals_text(role.0, "AXStaticText")
-            && attr(window.0, "AXTitleUIElement").is_some_and(|t| unsafe { CFEqual(t.0, hit.0) }))
+        || (equals_text(role.0, "AXGroup") && title_group(hit.0, window.0, point)?)
+    {
+        Some(TitleHit::Background)
+    } else if equals_text(role.0, "AXStaticText")
+        && unsafe { CFEqual(attr(window.0, "AXTitleUIElement")?.0, hit.0) }
+    {
+        Some(TitleHit::Label)
+    } else {
+        None
+    }
 }
 pub fn window_at(point: NSPoint, front_pid: i32) -> Option<(Owned, i32)> {
     let mut hits =
@@ -1525,6 +1577,24 @@ fn apply_frame(mut size: impl FnMut() -> bool, mut position: impl FnMut() -> boo
 #[cfg(test)]
 mod placement_tests {
     use super::*;
+    #[test]
+    fn title_background_requires_a_distinct_inset_content_view_and_avoids_the_label() {
+        let rect = |x, y, w, h| (NSPoint::new(x, y), NSSize::new(w, h));
+        let win = rect(1285., 41., 1265., 1334.);
+        let title = rect(1371., 49., 105., 16.);
+        let content = rect(1285., 71., 1265., 1304.);
+        let hit = |x, y, c| title_background(NSPoint::new(x, y), win, title, c);
+        assert!(hit(1918., 51., content));
+        assert!(hit(1395., 47., content));
+        assert!(!hit(1395., 51., content));
+        assert!(!hit(1395., 45., content));
+        assert!(!hit(1918., 71., content));
+        assert!(!hit(1918., 51., win));
+        assert!(!hit(1918., 51., rect(1285., 71., 1265., 50.)));
+        assert!(!hit(1918., 51., rect(1285., 63., 1265., 1312.)));
+        assert!(!hit(1918., 51., rect(1285., 71., 1200., 1304.)));
+    }
+
     #[test]
     fn only_a_trailing_title_spacer_can_extend_the_grip_area() {
         let rect = |x, y, w, h| (NSPoint::new(x, y), NSSize::new(w, h));
