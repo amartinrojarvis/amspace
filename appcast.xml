@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.2.7</title><pubDate>Fri, 18 Dec 2026 07:38:24 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.2.7 — Transición opcional al enviar ventanas
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.2.8</title><pubDate>Fri, 18 Dec 2026 08:03:55 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.2.8 — Envía ventanas sin mover el puntero
 
-• En macOS 27.3 o posterior, Ajustes → Atajos permite ocultar el recorrido entre escritorios. Mantén activada la vuelta al origen para seguir en tu escritorio.
-• Si autorizas Grabación de pantalla, AMSpace usa una imagen temporal sin la ventana que envías. La descarta al terminar. No graba vídeo ni audio.
-• El traslado sigue usando el ratón. Espera al final del fundido antes de continuar. Sin permiso o si no se puede preparar la imagen, seguirás viendo los pasos.
+• En macOS 27.3 o posterior, usa tus atajos habituales. AMSpace ya no pulsa ni arrastra la barra de título.
+• Si mantienes la vuelta al origen y AMSpace confirma que la aplicación tiene una sola ventana sin asignar, puede enviarla sin cambiar de escritorio ni capturar la pantalla.
+• Si hay más ventanas o alguna duda, el Dock lleva solo la elegida. Puedes mover el puntero. Espera al final de la transición para hacer clic o escribir. En Ajustes → Atajos puedes ocultar el recorrido con el permiso de Grabación de pantalla.
 
 English
 
-• On macOS 27.3 or later, Settings → Shortcuts lets you hide desktop transitions when sending a window. Leave return to origin enabled to stay on your desktop.
-• With Screen Recording permission, AMSpace uses a temporary image excluding the window you send. It discards the image afterwards. No video or audio is recorded.
-• The move still uses the pointer. Wait for the fade to end before continuing. Without permission or if the image is unavailable, the desktop changes remain visible.
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.2.7/AMSpace-universal.zip" length="4243494" type="application/octet-stream" sparkle:version="155" sparkle:shortVersionString="1.2.7" sparkle:edSignature="ETi77KWp2viA6g79FaLxiKnerq0bVt3Vv15GdifgCENc5VUka2807QWT9Io6liwSiwTDnVGmLszz4qIo6ddWBg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: pNRWzp//XuiIE8qFGDTq66imh1vOjbUJoHdEkFdl5s1dOORxuOox4lLkV9w3sRUls2fWQOBKWMoe8VZfPURFDg==
-length: 2102
+• On macOS 27.3 or later, keep using your existing shortcuts. AMSpace no longer clicks or drags the title bar.
+• With return to origin enabled, an app with a single unassigned window can move without switching desktops or capturing the screen.
+• For multiple windows or uncertain cases, the Dock carries only the chosen window. You can move the pointer. Wait until the transition ends before clicking or typing. In Settings → Shortcuts, you can hide desktop changes with Screen Recording permission.
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.2.8/AMSpace-universal.zip" length="4256831" type="application/octet-stream" sparkle:version="156" sparkle:shortVersionString="1.2.8" sparkle:edSignature="BLS/kh9eZm/FgLOD+uKHNzmcE9//ZYHKiBDVArmAWQM5C2e++KD7zQLEwzIVPJLTibdF0Gl7ryOQzuiNX4QUAg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: +gLRNIbSqp3p+GahSVHkmRxjB0ja6NBBcXwbi2Ty6nSEEbnLnUB9r5+bcAFAW44bqdoTDHbaAsWOdFOiRb/GDQ==
+length: 2166
 -->
