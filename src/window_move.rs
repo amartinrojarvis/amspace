@@ -664,6 +664,15 @@ pub fn check_transfer_preflight() -> Result<(), String> {
     }
     Ok(())
 }
+// A custom title can enable dragging only while the pointer is over it.
+extern "C-unwind" fn fixture_hover(window: Obj, _: objc2::runtime::Sel, event: Obj) {
+    unsafe {
+        let p: objc2_foundation::NSPoint = msg_send![event, locationInWindow];
+        let frame: NSRect = msg_send![window, frame];
+        let _: () = msg_send![window, setMovable:p.y >= frame.size.height - 20.];
+    }
+}
+
 /// A disposable foreign AppKit window, never a user's document.
 pub fn run_transfer_fixture() {
     use std::io::Write;
@@ -677,18 +686,51 @@ pub fn run_transfer_fixture() {
         let app: Obj = msg_send![class!(NSApplication), sharedApplication];
         let _: bool = msg_send![app,setActivationPolicy:1isize];
         let _: () = msg_send![app, finishLaunching];
-        let window: Allocated<AnyObject> = msg_send![class!(NSWindow), alloc];
+        let manual = std::env::args().any(|a| a == "--manual-fixture");
+        let custom = manual && std::env::args().any(|a| a == "--custom-title-fixture");
+        let window_class = if custom {
+            let mut builder =
+                objc2::runtime::ClassBuilder::new(c"AMSpaceFixtureWindow", class!(NSWindow))
+                    .unwrap();
+            builder.add_method(
+                sel!(mouseMoved:),
+                fixture_hover as extern "C-unwind" fn(Obj, objc2::runtime::Sel, Obj),
+            );
+            builder.register()
+        } else {
+            class!(NSWindow)
+        };
+        let window: Allocated<AnyObject> = msg_send![window_class, alloc];
         let window: Retained<AnyObject> = msg_send![window,initWithContentRect:rect(200.,200.,320.,180.),styleMask:15usize,backing:2usize,defer:false];
         let _: () = msg_send![&window,setReleasedWhenClosed:false];
         let _: () = msg_send![&window,setCollectionBehavior:0usize];
-        if std::env::args().any(|a| a == "--manual-fixture") {
-            let _: () = msg_send![&window,setLevel:3isize];
+        if manual {
+            if custom {
+                let _: () = msg_send![&window,setMovable:false];
+                let _: () = msg_send![&window,setAcceptsMouseMovedEvents:true];
+            }
+            if custom || std::env::args().any(|a| a == "--corner-fixture") {
+                let screens: Obj = msg_send![class!(NSScreen), screens];
+                let main: Obj = msg_send![screens, firstObject];
+                let area: NSRect = msg_send![main, visibleFrame];
+                let width = ((area.size.width - 30.) / 2.).floor();
+                let height = ((area.size.height - 30.) / 2.).floor();
+                let corner = rect(
+                    area.origin.x + area.size.width - width - 10.,
+                    area.origin.y + area.size.height - height - 10.,
+                    width,
+                    height,
+                );
+                let _: () = msg_send![&window,setFrame:corner, display:false];
+            } else {
+                let _: () = msg_send![&window,setLevel:3isize];
+            }
         } else {
             let _: () = msg_send![&window,setIgnoresMouseEvents:true];
         }
         let _: () = msg_send![&window,setTitle:&*objc2_foundation::NSString::from_str("AMSpace · prueba temporal")];
         let _: () = msg_send![&window, orderFrontRegardless];
-        if std::env::args().any(|a| a == "--manual-fixture") {
+        if manual {
             let _: () = msg_send![app,activateIgnoringOtherApps:true];
             let _: () = msg_send![&window,makeKeyAndOrderFront:std::ptr::null::<AnyObject>()];
         }
@@ -703,14 +745,24 @@ pub fn check_native_bridge() -> Result<(), String> {
     if !space_moves_available() && !std::env::args().any(|a| a == "--check-manual-transfer") {
         return Err("Native Space transfer is unavailable".into());
     }
-    let snapshot = spaces::snapshot();
-    let source = snapshot
-        .active
-        .and_then(|i| snapshot.desktops.get(i))
-        .copied()
-        .ok_or("No active normal desktop")?;
-    let destinations: Vec<_> = snapshot
-        .desktops
+    let manual = std::env::args().any(|a| a == "--check-manual-transfer");
+    // The test window is created on the primary display, even if the
+    // pointer (and thus the menu bar snapshot) is on another display.
+    let (source, desktops) = if manual {
+        let main = spaces::shortcut_desktop(0)
+            .and_then(spaces::destination)
+            .ok_or("No primary desktop")?;
+        (main.current, spaces::desktop_ids_for_display(main.display))
+    } else {
+        let snapshot = spaces::snapshot();
+        let source = snapshot
+            .active
+            .and_then(|i| snapshot.desktops.get(i))
+            .copied()
+            .ok_or("No active normal desktop")?;
+        (source, snapshot.desktops)
+    };
+    let destinations: Vec<_> = desktops
         .iter()
         .copied()
         .filter(|id| *id != source)
@@ -725,11 +777,13 @@ pub fn check_native_bridge() -> Result<(), String> {
             let _ = self.0.wait();
         }
     }
-    let manual = std::env::args().any(|a| a == "--check-manual-transfer");
     let mut fixture = Fixture(
         std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .arg("--space-transfer-fixture")
             .args(manual.then_some("--manual-fixture"))
+            .args(std::env::args().filter(|a| {
+                manual && matches!(a.as_str(), "--corner-fixture" | "--custom-title-fixture")
+            }))
             .stdout(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?,

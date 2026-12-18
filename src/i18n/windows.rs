@@ -15,8 +15,11 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Traslado interrumpido. Comprueba el escritorio de la ventana." => {
             "Move interrupted. Check which desktop contains the window."
         }
-        "No se pudo sujetar la barra de título de esta ventana." => {
-            "Could not grab this window's title bar."
+        "No se encontró una zona libre en la barra de título." => {
+            "No free area was found on the title bar."
+        }
+        "La ventana no siguió el arrastre. No se cambió de escritorio." => {
+            "The window did not follow the drag. The desktop was not switched."
         }
         "El trayecto incluye una pantalla completa o ha cambiado el orden de los escritorios." => {
             "The route crosses a full-screen app or the desktop order has changed."

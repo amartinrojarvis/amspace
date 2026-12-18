@@ -1,3 +1,10 @@
+## AMSpace 1.2.4 (152) · Envío por atajo en macOS 27.3 · 18 de diciembre de 2026
+
+- La instancia instalada de 1.2.3 registró cinco entregas de cinco atajos. Los tres intentos completos conservados en el historial llegaron al arrastre de la misma ventana del mosaico, sin confirmar el desplazamiento previo a la primera flecha. El historial no identifica por qué esa aplicación rechazó el gesto.
+- Con la lógica de 1.2.3 y el nuevo diagnóstico `--check-manual-transfer --custom-title-fixture`, una barra que habilita el arrastre al recibir el movimiento del puntero reprodujo el aviso sin abandonar el origen. En la variante de esquina con barra normal se observó otro error de 11 puntos al soltar.
+- En Apple Silicon con dos pantallas y el puntero inicialmente en la secundaria, el ejecutable de desarrollo superó `--custom-title-fixture` y `--corner-fixture` del primer al tercer escritorio de la principal, con regreso al origen, marco, cursor, botón y pertenencia verificados. También pasó `--cancel-fixture` tras la pulsación.
+- Formato, Clippy, plist y 394 pruebas superadas, 12 ignoradas. Compilación universal arm64 y x86_64 con firma ad hoc verificada. El paquete superó los 20 ciclos de prioridad y el diagnóstico de Carbon con eventos locales. Sin prueba física de teclado, hardware Intel ni documentos del usuario.
+
 ## AMSpace 1.2.3 (151) · Traslados en macOS 27.3 · 17 de diciembre de 2026
 
 - En 27.3 (26C62), WindowManager registró tres rechazos de `SLSBridgedMoveWindowsToManagedSpaceOperation` para el PID de AMSpace 1.2.2. Se reprodujo el rechazo sobre una ventana desechable de otro proceso en `--check-background-activity`. Tampoco cambió la pertenencia con la petición directa de SkyLight ni con un gesto de navegación sobre la ventana agarrada.

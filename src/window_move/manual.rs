@@ -7,6 +7,7 @@ unsafe extern "C" {
     fn CGEventCreateKeyboardEvent(src: ax::Cf, key: u16, down: bool) -> ax::Cf;
     fn CGEventCreateMouseEvent(source: ax::Cf, kind: u32, p: NSPoint, button: u32) -> ax::Cf;
     fn CGEventSetLocation(event: ax::Cf, p: NSPoint);
+    fn CGEventSetIntegerValueField(event: ax::Cf, field: u32, value: i64);
     fn CGEventSetFlags(event: ax::Cf, flags: u64);
     fn CGEventPost(tap: u32, event: ax::Cf);
     fn CGWarpMouseCursorPosition(p: NSPoint) -> i32;
@@ -14,7 +15,8 @@ unsafe extern "C" {
 }
 const ARROWS: &str = "Activa Control + ← y Control + → en los atajos de Mission Control.";
 const STOP: &str = "Traslado interrumpido. Comprueba el escritorio de la ventana.";
-const TITLE: &str = "No se pudo sujetar la barra de título de esta ventana.";
+const TITLE: &str = "No se encontró una zona libre en la barra de título.";
+const STUCK: &str = "La ventana no siguió el arrastre. No se cambió de escritorio.";
 const FLAGS: u64 = 0x840000; // Control + numeric pad (arrows)
 pub(super) fn required() -> bool {
     let v = NSProcessInfo::processInfo().operatingSystemVersion();
@@ -51,6 +53,14 @@ fn mouse(kind: u32, p: NSPoint) -> Option<ax::Owned> {
         CGEventSetFlags(e.0, 0);
         Some(e)
     }
+}
+fn drag_event(from: NSPoint, to: NSPoint) -> Option<ax::Owned> {
+    let event = mouse(6, to)?;
+    // Custom title bars may use NSEvent.deltaX to distinguish motion from a click.
+    unsafe {
+        CGEventSetIntegerValueField(event.0, 4, (to.x - from.x).round() as i64);
+    }
+    Some(event)
 }
 fn arrow(right: bool) -> Result<(), &'static str> {
     if !arrows() {
@@ -113,10 +123,45 @@ fn crossing(visible: u64, from: u64, to: u64, seen: bool) -> Option<bool> {
         _ => None,
     }
 }
+// Keep the probes in the title strip and clear of traffic lights and edges.
+// A narrow native title can lie entirely to the left of the central controls.
+fn title_point(
+    frame: NSRect,
+    area: NSRect,
+    mut hit: impl FnMut(NSPoint) -> bool,
+) -> Option<NSPoint> {
+    let width = frame.size.width;
+    [0.5, 0.7, 0.35, 0.85, 0.55]
+        .into_iter()
+        .map(|f| width * f)
+        .chain([110., width - 45.])
+        .map(|x| NSPoint::new((frame.origin.x + x).round(), frame.origin.y + 10.))
+        .find(|p| {
+            p.x >= frame.origin.x + 85.
+                && p.x < frame.origin.x + width - 26.
+                && p.x > area.origin.x + 25.
+                && p.x < area.origin.x + area.size.width - 25.
+                && p.y >= area.origin.y
+                && p.y < area.origin.y + area.size.height - 20.
+                && hit(*p)
+        })
+}
+
+// Two short samples allow a custom bar to start tracking. Keep the final
+// movement below the mosaic gap but clearly outside rounding tolerance.
+fn grip_path(point: NSPoint, left: bool) -> [NSPoint; 4] {
+    let direction = if left { -1. } else { 1. };
+    [0., 1., 2., 7.].map(|dx| NSPoint::new(point.x + direction * dx, point.y))
+}
+fn moved_frame(mut frame: NSRect, from: NSPoint, to: NSPoint) -> NSRect {
+    frame.origin.x += to.x - from.x;
+    frame
+}
+
 #[derive(Debug)]
 enum Phase {
-    Pressed,
-    Dragged,
+    Hovering,
+    Gripping(usize),
     Crossing,
     Aligning,
     Released,
@@ -130,11 +175,9 @@ pub(super) struct Slide {
     right: bool,
     stay: bool,
     original: NSPoint,
-    point: NSPoint,
-    end: NSPoint,
-    origin: NSPoint,
+    grip: [NSPoint; 4],
+    frame: NSRect,
     up: Option<ax::Owned>,
-    drag: ax::Owned,
     phase: Phase,
     index: usize,
     since: Instant,
@@ -157,8 +200,15 @@ impl Slide {
             }
         }
     }
+    fn expected_cursor(&self) -> NSPoint {
+        match self.phase {
+            Phase::Gripping(i) => self.grip[i],
+            Phase::Crossing => self.grip[3],
+            Phase::Hovering | Phase::Aligning | Phase::Released | Phase::Returning => self.grip[0],
+        }
+    }
     fn restore_cursor(&self) {
-        if tile_manager::pointer().is_some_and(|p| close(p, self.end) || close(p, self.point)) {
+        if tile_manager::pointer().is_some_and(|p| close(p, self.expected_cursor())) {
             unsafe {
                 CGWarpMouseCursorPosition(self.original);
             }
@@ -182,28 +232,39 @@ impl Slide {
         ))?;
         let area = tile_manager::area(source.0).ok_or(stop)?;
         let original = tile_manager::pointer().ok_or(stop)?;
-        let point = [0.5, 0.7, 0.35, 0.85, 0.55]
-            .into_iter()
-            .map(|f| NSPoint::new(frame.origin.x + frame.size.width * f, frame.origin.y + 10.))
-            .find(|p| {
-                p.x >= frame.origin.x + 85.
-                    && p.x < frame.origin.x + frame.size.width - 26.
-                    && p.x > area.origin.x + 25.
-                    && p.x < area.origin.x + area.size.width - 25.
-                    && p.y > area.origin.y
-                    && p.y < area.origin.y + area.size.height - 20.
-                    && ax::title_hit(*p, pid, id)
-            })
-            .ok_or(title)?;
-        let dx = if frame.origin.x > area.origin.x + 20. {
-            -12.
-        } else {
-            12.
-        };
-        let end = NSPoint::new(point.x + dx, point.y);
-        let down = mouse(1, point).ok_or(stop)?;
-        let drag = mouse(6, end).ok_or(stop)?;
-        let up = mouse(2, end).ok_or(stop)?;
+        let point = title_point(frame, area, |p| ax::title_hit(p, pid, id)).ok_or(title)?;
+        let grip = grip_path(point, frame.origin.x > area.origin.x + 20.);
+        let hover = mouse(5, point).ok_or(stop)?;
+        Self::validate_press(pid, id, frame, source, point, original)?;
+        unsafe {
+            CGEventPost(0, hover.0);
+        }
+        Ok(Self {
+            pid,
+            id,
+            display: source.0,
+            steps,
+            right,
+            stay,
+            original,
+            grip,
+            frame,
+            up: None,
+            phase: Phase::Hovering,
+            index: 0,
+            since: Instant::now(),
+            settled: None,
+        })
+    }
+    fn validate_press(
+        pid: i32,
+        id: u32,
+        frame: NSRect,
+        source: Workspace,
+        point: NSPoint,
+        original: NSPoint,
+    ) -> Result<(), &'static str> {
+        let stop = crate::i18n::tr(STOP);
         let front: i32 = unsafe {
             let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
             let app: Obj = msg_send![workspace, frontmostApplication];
@@ -223,9 +284,11 @@ impl Slide {
             || spaces::window_space(id) != Some(source.1)
             || !spaces::visible_desktops().contains(&source)
             || ws::bounds(id) != Some(frame)
-            || !ax::title_hit(point, pid, id)
         {
-            return Err(title);
+            return Err(stop);
+        }
+        if !ax::title_hit(point, pid, id) {
+            return Err(crate::i18n::tr(TITLE));
         }
         if crate::focus::secure_input()
             || crate::desktop_mode::active()
@@ -243,27 +306,7 @@ impl Slide {
                 "Deja el ratón quieto y vuelve a pulsar el atajo.",
             ));
         }
-        unsafe {
-            CGEventPost(0, down.0);
-        }
-        Ok(Self {
-            pid,
-            id,
-            display: source.0,
-            steps,
-            right,
-            stay,
-            original,
-            point,
-            end,
-            origin: frame.origin,
-            up: Some(up),
-            drag,
-            phase: Phase::Pressed,
-            index: 0,
-            since: Instant::now(),
-            settled: None,
-        })
+        Ok(())
     }
     fn hop(&mut self, back: bool) -> Result<(), &'static str> {
         let next = if back { self.index - 1 } else { self.index + 1 };
@@ -293,7 +336,7 @@ impl Slide {
             .current;
         if matches!(
             self.phase,
-            Phase::Pressed | Phase::Released | Phase::Aligning
+            Phase::Hovering | Phase::Gripping(_) | Phase::Released | Phase::Aligning
         ) && elapsed < Duration::from_millis(35)
         {
             return Ok(false);
@@ -307,48 +350,61 @@ impl Slide {
                 spaces::window_space(self.id)
             );
         }
+        let expected = self.expected_cursor();
         if elapsed > Duration::from_secs(2)
             || !ax::trusted()
             || crate::focus::secure_input()
             || crate::desktop_mode::active()
             || ws::owner_pid(self.id) != Some(self.pid)
-            || !close(
-                cursor,
-                if matches!(
-                    self.phase,
-                    Phase::Pressed | Phase::Aligning | Phase::Released | Phase::Returning
-                ) {
-                    self.point
-                } else {
-                    self.end
-                },
-            )
+            || !close(cursor, expected)
             || pressed != usize::from(self.up.is_some())
         {
             return Err(stop);
         }
         match self.phase {
-            Phase::Pressed => {
-                if visible != self.steps[0] || spaces::window_space(self.id) != Some(visible) {
-                    return Err(stop);
-                }
+            Phase::Hovering => {
+                // Some custom bars enable dragging on pointer entry. Hover can
+                // also reveal controls, so repeat the hit test before pressing.
+                let down = mouse(1, expected).ok_or(stop)?;
+                let up = mouse(2, expected).ok_or(stop)?;
+                Self::validate_press(
+                    self.pid,
+                    self.id,
+                    self.frame,
+                    (self.display, self.steps[0]),
+                    expected,
+                    expected,
+                )?;
+                self.up = Some(up);
                 unsafe {
-                    CGEventPost(0, self.drag.0);
+                    CGEventPost(0, down.0);
                 }
-                self.phase = Phase::Dragged;
+                self.phase = Phase::Gripping(0);
                 self.since = Instant::now();
             }
-            Phase::Dragged => {
+            Phase::Gripping(i) => {
                 if visible != self.steps[0] || spaces::window_space(self.id) != Some(visible) {
                     return Err(stop);
                 }
-                let frame = ws::bounds(self.id).ok_or(stop)?;
-                let expected =
-                    NSPoint::new(self.origin.x + self.end.x - self.point.x, self.origin.y);
-                if close(frame.origin, expected) {
+                let actual = ws::bounds(self.id).ok_or(stop)?;
+                let target = moved_frame(self.frame, self.grip[0], expected);
+                if let Some(&next) = self.grip.get(i + 1) {
+                    if !frame_matches(actual, self.frame) || crate::ui::geometry_barrier_pending() {
+                        return Err(stop);
+                    }
+                    let drag = drag_event(expected, next).ok_or(stop)?;
+                    unsafe {
+                        CGEventPost(0, drag.0);
+                    }
+                    self.phase = Phase::Gripping(i + 1);
+                    self.since = Instant::now();
+                } else if frame_matches(actual, target) {
                     self.hop(false)?;
                 } else if elapsed > Duration::from_millis(300) {
-                    return Err(crate::i18n::tr(TITLE));
+                    if std::env::var_os("AMSPACE_TRACE_TRANSFERS").is_some() {
+                        eprintln!("drag expected={target:?} actual={actual:?}");
+                    }
+                    return Err(crate::i18n::tr(STUCK));
                 }
             }
             Phase::Crossing | Phase::Returning => {
@@ -377,7 +433,7 @@ impl Slide {
                     return Ok(true);
                 }
                 if !back && visible == target {
-                    let align = mouse(6, self.point).ok_or(stop)?;
+                    let align = drag_event(expected, self.grip[0]).ok_or(stop)?;
                     unsafe {
                         CGEventPost(0, align.0);
                     }
@@ -466,6 +522,12 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
         }
         if cancel {
             wait(0.06);
+            if crate::tile_mouse::primary_button_down()
+                || !matches!(pending.poll(), Progress::Waiting)
+            {
+                return Err("No se pudo validar la barra antes de pulsar.".into());
+            }
+            wait(0.06);
             if !crate::tile_mouse::primary_button_down() {
                 return Err("No se observó la pulsación inicial.".into());
             }
@@ -517,6 +579,49 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn title_point_finds_narrow_native_regions_without_hitting_controls() {
+        let area = rect(10., 41., 2540., 1334.);
+        let frame = rect(1285., 41., 1265., 662.);
+        assert_eq!(
+            title_point(frame, area, |_| true),
+            Some(NSPoint::new(1918., 51.))
+        );
+        assert_eq!(
+            title_point(frame, area, |p| p.x < 1440.),
+            Some(NSPoint::new(1395., 51.))
+        );
+        assert!(title_point(frame, area, |_| false).is_none());
+        assert!(title_point(rect(10., 41., 100., 210.), area, |_| panic!()).is_none());
+        assert!(title_point(rect(10., 29., 600., 300.), area, |_| panic!()).is_none());
+        assert!(title_point(rect(10., 31., 600., 300.), area, |_| true).is_some());
+    }
+
+    #[test]
+    fn grip_requires_real_translation_in_the_requested_direction_and_same_size() {
+        let frame = rect(1285., 41., 1265., 662.);
+        let start = NSPoint::new(1918., 51.);
+        for left in [false, true] {
+            let path = grip_path(start, left);
+            let sign = if left { -1. } else { 1. };
+            assert_eq!(
+                path.map(|p| p.x - start.x),
+                [0., sign, 2. * sign, 7. * sign]
+            );
+            let target = moved_frame(frame, start, path[3]);
+            for &p in &path[..3] {
+                let partial = moved_frame(frame, start, p);
+                assert!(frame_matches(partial, frame));
+                assert!(!frame_matches(partial, target));
+            }
+            assert_eq!(moved_frame(target, path[3], start), frame);
+            let mut resized = target;
+            resized.size.width += 5.;
+            assert!(!frame_matches(resized, target));
+            assert!(!frame_matches(moved_frame(frame, path[3], start), target));
+        }
+    }
+
     #[test]
     fn routes_use_native_order_in_both_directions() {
         let ids = [95, 7, 48, 3];
