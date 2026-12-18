@@ -9,6 +9,8 @@ unsafe extern "C" {
     fn CGEventSetLocation(event: ax::Cf, p: NSPoint);
     fn CGEventSetIntegerValueField(event: ax::Cf, field: u32, value: i64);
     fn CGEventSetFlags(event: ax::Cf, flags: u64);
+    fn CGEventSourceFlagsState(state: i32) -> u64;
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     fn CGEventPost(tap: u32, event: ax::Cf);
     fn CGWarpMouseCursorPosition(p: NSPoint) -> i32;
     fn CGPreflightPostEventAccess() -> bool;
@@ -72,11 +74,15 @@ fn arrow(right: bool) -> Result<(), &'static str> {
             ax::Owned::new(CGEventCreateKeyboardEvent(std::ptr::null(), key, down))
                 .ok_or(crate::i18n::tr(STOP))
         };
-        let pair = [make(true)?, make(false)?];
-        for event in pair {
-            CGEventSetFlags(event.0, FLAGS);
-            CGEventPost(0, event.0);
-        }
+        // Leaving Control on the synthetic key-up latches it in the session
+        // after the last return hop. Preserve the flags preceding this pair.
+        let prior = CGEventSourceFlagsState(0);
+        let down = make(true)?;
+        let up = make(false)?;
+        CGEventSetFlags(down.0, FLAGS);
+        CGEventSetFlags(up.0, prior);
+        CGEventPost(0, down.0);
+        CGEventPost(0, up.0);
     }
     Ok(())
 }
@@ -495,6 +501,14 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
     eprintln!("Source {source} target {target} ids {ids:?}");
     let before = ws::bounds(id).ok_or("Sin marco inicial")?;
     let pointer = tile_manager::pointer().ok_or("Sin puntero")?;
+    let control = || unsafe {
+        CGEventSourceFlagsState(0) & 0x40000 != 0
+            || CGEventSourceKeyState(0, 59)
+            || CGEventSourceKeyState(0, 62)
+    };
+    if control() {
+        return Err("Suelta Control antes de iniciar el diagnóstico.".into());
+    }
     let cancel = std::env::args().any(|a| a == "--cancel-fixture");
     let suite =
         objc2_foundation::NSString::from_str(&format!("amspace.manual.{}", std::process::id()));
@@ -555,6 +569,9 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
         while matches!(s.step()?, crate::space_switch::Progress::Waiting) {
             wait(0.05)
         }
+    }
+    if control() {
+        return Err("Control quedó pulsado al terminar el traslado.".into());
     }
     result?;
     let expected = if cancel { source } else { target };
