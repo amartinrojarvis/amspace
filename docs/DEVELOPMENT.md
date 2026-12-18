@@ -8,7 +8,7 @@ La aplicación pasó de indicador de Spaces, borde y foco a un gestor opcional d
 
 ## Entorno reproducible
 
-Se necesita macOS, herramientas de línea de comandos de Xcode, Rust/Cargo, Python 3 y utilidades nativas de empaquetado. El mínimo de ejecución del bundle es macOS 13; consulta `Cargo.toml` para edición y toolchain declarado. CI usa Rust estable en `macos-15`. No hay build de aplicación para Linux/Windows.
+Se necesita macOS, herramientas de línea de comandos de Xcode con SDK de macOS 14.2 o posterior, Rust/Cargo, Python 3 y utilidades nativas de empaquetado. El mínimo de ejecución del bundle es macOS 13; consulta `Cargo.toml` para edición y toolchain declarado. CI usa Rust estable en `macos-15`. No hay build de aplicación para Linux/Windows.
 
 ```sh
 cargo build --locked
@@ -273,6 +273,21 @@ echo "PID $pid_prueba · perfil $perfil"
 
 4. Con ambas ventanas en el mismo escritorio, enfoca la primera y pulsa el atajo configurado hacia otro escritorio normal (por ejemplo ⌃⌘3). Mantén los modificadores medio segundo. Espera al regreso y comprueba que solo cambió de Space el ID seleccionado. Envía la segunda al mismo destino. Tras el regreso, ambos ID deben seguir juntos en el destino. Contrasta el ID nativo con `destino=(pantalla, space)` del diagnóstico de la app. El número de la tecla es la posición del escritorio.
 5. Comprueba que aumentó `delivered` en dos, que cada envío obtuvo `Arrived`, que las pantallas volvieron a sus escritorios iniciales y que se restauró el cursor sin botones ni modificadores pulsados. Repite con pulsación corta y otra barra, por ejemplo una ventana estándar de AppKit. Registra por separado teclado físico y eventos Quartz. Cierra solo las ventanas de prueba y retira el perfil temporal una vez que su proceso termine.
+
+### Comprobar la transición opcional
+
+Con la instancia habitual cerrada, el ratón y el teclado libres, dos escritorios normales en la principal y permisos de Accesibilidad y Grabación de pantalla para el proceso de prueba, ejecuta desde la raíz del proyecto en macOS 27.3 o posterior.
+
+```sh
+bin=dist/AMSpace.app/Contents/MacOS/amspace
+"$bin" --check-manual-transfer --smooth-fixture --custom-title-fixture
+"$bin" --check-manual-transfer --smooth-fixture --cancel-fixture
+"$bin" --check-manual-transfer --smooth-fixture --stationary-fixture
+"$bin" --check-manual-transfer --smooth-fixture --stationary-fixture --cancel-fixture
+"$bin" --check-manual-transfer --smooth-fixture --follow-fixture
+```
+
+El diagnóstico usa un dominio aislado y los mismos gestos interactivos que `--check-manual-transfer`. Exige una captura válida y que el panel propio quede en su capa independiente. La opción de seguimiento regresa al terminar la prueba. Comprueba también el atajo con la aplicación instalada y las dos ventanas desechables. En **Copiar diagnóstico**, revisa el permiso de esa instancia y `transición=true` junto a la confirmación. Si deniegas el permiso, el diagnóstico estricto debe fallar y el atajo normal debe seguir funcionando con el recorrido visible. No restablezcas permisos para probarlo.
 
 ## Diagnóstico por síntoma
 

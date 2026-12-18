@@ -101,7 +101,7 @@ unsafe fn check_settings_layout(
                         let content_height = match section {
                             SettingsPage::MenuBar => app.space_rows.len() as f64 * 52.,
                             SettingsPage::Mosaic => settings_tile_height(extent.size.width),
-                            SettingsPage::Shortcuts => SETTINGS_SHORTCUTS_HEIGHT,
+                            SettingsPage::Shortcuts => settings_shortcuts_height(),
                             SettingsPage::General => SETTINGS_GENERAL_HEIGHT,
                             SettingsPage::Windows => SETTINGS_WINDOWS_HEIGHT,
                         };

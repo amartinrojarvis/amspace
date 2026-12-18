@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod manual;
+pub(crate) mod veil;
 
 pub(crate) fn interactive_moves() -> bool {
     manual::required()
@@ -125,6 +126,7 @@ pub struct Pending {
     confirmation: Confirmation,
     monitor: bool,
     slide: Option<manual::Slide>,
+    cover: Option<veil::Veil>,
     background: Option<BackgroundPlacement>,
     background_windows: Vec<KeyboardPlacement>,
     configuration: Vec<ScreenGeometry>,
@@ -448,6 +450,7 @@ impl Pending {
                 source,
                 destination.1,
                 !follow,
+                tile_manager::pref(defaults, veil::KEY) == 1,
             )?)
         } else {
             None
@@ -464,6 +467,7 @@ impl Pending {
             automatic,
             follow: follow && slide.is_none(),
             slide,
+            cover: None,
             started: Instant::now(),
             geometry_started: None,
             attempts: 0,
@@ -482,6 +486,17 @@ impl Pending {
             self.plan.source.0,
             self.plan.destination.0,
         )
+    }
+    pub(crate) fn tick_interval(&self) -> f64 {
+        // Only wake more frequently while this one-shot visual effect runs.
+        if self.slide.as_ref().is_some_and(|s| s.veil.is_some()) {
+            0.020
+        } else {
+            0.050
+        }
+    }
+    pub(crate) fn covered(&self) -> bool {
+        self.cover.is_some()
     }
     pub fn arrived(&self) -> bool {
         self.configuration_matches()
@@ -511,10 +526,18 @@ impl Pending {
                 Ok(false) => return Progress::Waiting,
                 Err(reason) => return Progress::Failed(reason),
                 Ok(true) => {
+                    self.cover = slide.veil.take();
                     self.slide = None;
                     self.started = Instant::now();
                 }
             }
+        }
+        if self
+            .cover
+            .as_mut()
+            .is_some_and(|v| v.interrupted() || v.expired())
+        {
+            self.cover = None;
         }
         if self.started.elapsed() > Duration::from_secs(2) {
             return Progress::Failed(crate::i18n::tr(
@@ -522,6 +545,7 @@ impl Pending {
             ));
         }
         if crate::focus::secure_input() || crate::desktop_mode::active() {
+            self.cover = None;
             self.confirmation.observe(false);
             return Progress::Waiting;
         }
@@ -603,6 +627,9 @@ impl Pending {
             .step(self.plan.destination, &self.background_windows)
         {
             return Progress::Waiting;
+        }
+        if let Some(cover) = &mut self.cover {
+            cover.confirmed = true;
         }
         Progress::Arrived
     }

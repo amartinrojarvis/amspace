@@ -70,7 +70,7 @@ Open the **DMG**, drag AMSpace to **Applications** and read **Léeme primero.rtf
 4. Return to AMSpace's settings and enable Border, Focus or Tiling whenever you wish. If macOS asks to restart the app, quit and open it again.
 5. Enable **Open at login** if you wish. macOS may ask to confirm the login item.
 
-**The desktop indicator works without Accessibility; switching desktops with a click requires that permission.** Screen Recording and Input Monitoring are not needed. Accessibility is used to query windows, receive focus changes, activate windows and send the native switch to the requested desktop.
+**The desktop indicator works without Accessibility; switching desktops with a click requires that permission.** Only “Hide desktop transitions when moving windows” requests Screen Recording. Input Monitoring is not required. Accessibility is used to query windows, receive focus changes, activate windows and send the native switch to the requested desktop.
 
 If Border, Focus or Tiling was already enabled, granting Accessibility reactivates those features without moving, opening or closing another window. Disabled or paused features remain off.
 
@@ -336,6 +336,8 @@ The left/right screens are chosen by their physical position, without returning 
 Desktop navigation shortcuts always control the **primary screen**, regardless of the focused window or pointer position. The indicator and its clicks still follow the pointer's screen. Window-move shortcuts continue to use the active window's screen as their source.
 
 **Prioritize AMSpace shortcuts**, initially off, filters only the configured combinations before they reach the applications. The state indicates whether it is active, suspended or whether normal reservations were used as fallback. It does not guarantee absolute priority over macOS, secure input nor other interceptors. No texts nor keyboard history are recorded. Duplicate combinations within AMSpace are rejected keeping the previous settings; the normal reservations show how many combinations are unavailable.
+
+On macOS 27.3 or later, **Settings → Shortcuts → Hide desktop transitions when moving windows** optionally uses Screen Recording. AMSpace takes one in-memory image of the source screen excluding the chosen window, fades it over the move and discards it afterwards. It does not save or upload the image. Without permission or if the capture cannot be prepared in time, the move stays visible. Keep the pointer still until the transition ends. Interrupting the drag may leave an intermediate desktop visible.
 
 **When sending to another desktop, stay on the origin** is initially enabled. Uncheck it to follow the window, after macOS confirms its move. The operation checks identity, window type, location and destination availability. Windows pinned to several desktops, dialogs, full-screen and secure input are rejected. The moves have a bounded deadline, without repeated re-sends between Spaces. The arrival is confirmed before confirming the mosaic model; a failure leaves the model without that proposal and the normal reconciliation checks the real state.
 

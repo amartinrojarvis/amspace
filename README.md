@@ -71,7 +71,7 @@ Abre el **DMG**, arrastra AMSpace a **Aplicaciones** y lee **Léeme primero.rtf*
 4. Vuelve a los ajustes de AMSpace y activa Borde, Foco o Mosaico cuando lo desees. Si macOS solicita reiniciar la app, sal y ábrela de nuevo.
 5. Activa **Abrir al iniciar sesión** si lo deseas. macOS puede solicitar confirmar el ítem de inicio.
 
-**El indicador de escritorios funciona sin Accesibilidad; cambiar de escritorio con un clic requiere ese permiso.** No se necesita Grabación de pantalla ni Monitorización de entrada. Accesibilidad se usa para consultar ventanas, recibir cambios de foco, activar ventanas y enviar el cambio nativo al escritorio solicitado.
+**El indicador de escritorios funciona sin Accesibilidad; cambiar de escritorio con un clic requiere ese permiso.** Solo la opción «Ocultar el recorrido entre escritorios» pide Grabación de pantalla. No se requiere Monitorización de entrada. Accesibilidad se usa para consultar ventanas, recibir cambios de foco, activar ventanas y enviar el cambio nativo al escritorio solicitado.
 
 Si Borde, Foco o Mosaico ya estaban habilitados, conceder Accesibilidad reactiva esas funciones sin tener que mover, abrir o cerrar otra ventana. No se activan funciones que hayas dejado deshabilitadas o pausadas.
 
@@ -367,7 +367,13 @@ Los atajos de cambio de escritorio controlan siempre la **pantalla principal**, 
 
 **Dar prioridad a los atajos de AMSpace**, desactivado inicialmente, filtra únicamente las combinaciones configuradas antes de que lleguen a las aplicaciones. El estado indica si está activo, suspendido o si se han usado reservas normales como alternativa. No garantiza prioridad absoluta frente a macOS, entrada segura ni otros interceptores. No se registran textos ni historial del teclado. Las combinaciones duplicadas dentro de AMSpace se rechazan conservando los ajustes previos; las reservas normales muestran cuántas combinaciones no están disponibles.
 
-**En macOS 27.3 y posteriores**, usa el atajo de envío habitual con una ventana activa y la barra de título visible. En Ajustes del Sistema → Teclado → Funciones rápidas de teclado → Mission Control deben estar activados **Control + ← y Control + →** para moverse a izquierda y derecha. AMSpace no modifica estas teclas. Mantén el ratón quieto. Verás cómo se sujeta la ventana por el título y se recorren los escritorios. La opción **Volver al escritorio de origen después de enviar la ventana** conserva tu preferencia anterior. Desactívala para quedarte en el destino.
+**Transición opcional en macOS 27.3 y posteriores.** En **Ajustes → Atajos** activa **Ocultar el recorrido entre escritorios** y autoriza Grabación de pantalla. Mantén marcada la vuelta al origen para seguir allí. Con **Permiso…** puedes revisar la autorización. Si macOS pide reiniciar AMSpace, vuelve a abrirla desde Aplicaciones.
+
+En cada envío manual entre escritorios de una pantalla, AMSpace pide una imagen de esa pantalla sin la ventana seleccionada. La muestra temporalmente con un fundido mientras macOS mueve la ventana y la descarta al terminar. La imagen queda en memoria, sin guardarse en disco ni enviarse a servicios externos. La transición respeta Reducir movimiento. Si falta el permiso o no se puede preparar la imagen a tiempo, el traslado sigue visible.
+
+El gesto sigue necesitando el ratón y el foco durante el recorrido. Espera al final del fundido para continuar. Si se interrumpe el gesto, puede quedar visible un escritorio intermedio.
+
+**En macOS 27.3 y posteriores**, usa el atajo de envío habitual con una ventana activa y la barra de título visible. En Ajustes del Sistema → Teclado → Funciones rápidas de teclado → Mission Control deben estar activados **Control + ← y Control + →** para moverse a izquierda y derecha. AMSpace no modifica estas teclas. Mantén el ratón quieto. De forma predeterminada se ve el traslado por la barra de título. La opción **Volver al escritorio de origen después de enviar la ventana** conserva tu preferencia anterior. Desactívala para quedarte en el destino.
 
 AMSpace busca primero el fondo libre de la barra de título. Si hay pestañas, también comprueba el hueco del extremo derecho. Si el primer movimiento no desplaza la ventana, prolonga el mismo gesto una vez. Solo cambia de escritorio tras comprobar que la ventana sigue al puntero.
 

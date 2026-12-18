@@ -237,6 +237,7 @@ fn take_arrival(
 
 #[derive(Debug)]
 enum Phase {
+    Preparing,
     Hovering,
     Gripping(usize),
     Extended(NSPoint),
@@ -253,6 +254,7 @@ pub(super) struct Slide {
     right: bool,
     stay: bool,
     original: NSPoint,
+    restored: bool,
     grip: [NSPoint; 4],
     frame: NSRect,
     up: Option<ax::Owned>,
@@ -260,6 +262,7 @@ pub(super) struct Slide {
     index: usize,
     since: Instant,
     settled: Option<Instant>,
+    pub(super) veil: Option<veil::Veil>,
 }
 impl Drop for Slide {
     fn drop(&mut self) {
@@ -274,7 +277,9 @@ impl Drop for Slide {
             }
         }
         self.release();
-        self.restore_cursor();
+        if !self.restored && !matches!(self.phase, Phase::Preparing) {
+            self.restore_cursor();
+        }
     }
 }
 impl Slide {
@@ -289,7 +294,11 @@ impl Slide {
         }
     }
     fn expected_cursor(&self) -> NSPoint {
+        if self.restored {
+            return self.original;
+        }
         match self.phase {
+            Phase::Preparing => self.original,
             Phase::Gripping(i) => self.grip[i],
             Phase::Extended(p) => p,
             Phase::Crossing => self.grip[3],
@@ -310,6 +319,7 @@ impl Slide {
         source: Workspace,
         to: u64,
         stay: bool,
+        smooth: bool,
     ) -> Result<Self, &'static str> {
         let stop = crate::i18n::tr(STOP);
         let title = crate::i18n::tr(TITLE);
@@ -323,12 +333,14 @@ impl Slide {
         let original = tile_manager::pointer().ok_or(stop)?;
         let point = choose_title(frame, area, |p| ax::title_hit(p, pid, id)).ok_or(title)?;
         let grip = grip_path(point, frame.origin.x > area.origin.x + 20.);
-        let hover = mouse(5, point).ok_or(stop)?;
         Self::validate_press(pid, id, frame, source, point, original)?;
-        unsafe {
-            CGEventPost(0, hover.0);
-        }
-        Ok(Self {
+        let veil = if smooth {
+            veil::Veil::begin(source.0, pid, id)
+        } else {
+            None
+        };
+        let mut slide = Self {
+            veil,
             pid,
             id,
             display: source.0,
@@ -336,14 +348,36 @@ impl Slide {
             right,
             stay,
             original,
+            restored: false,
             grip,
             frame,
             up: None,
-            phase: Phase::Hovering,
+            phase: Phase::Preparing,
             index: 0,
             since: Instant::now(),
             settled: None,
-        })
+        };
+        if slide.veil.is_none() {
+            slide.hover()?;
+        }
+        Ok(slide)
+    }
+    fn hover(&mut self) -> Result<(), &'static str> {
+        let hover = mouse(5, self.grip[0]).ok_or(crate::i18n::tr(STOP))?;
+        if let Some(veil) = &self.veil {
+            veil.hide_cursor();
+        }
+        unsafe {
+            CGEventPost(0, hover.0);
+        }
+        self.phase = Phase::Hovering;
+        self.since = Instant::now();
+        // Keep the panel fully transparent and mouse-ignoring while the
+        // app updates its hover controls. Fade only after the second AX test.
+        if self.veil.as_ref().is_some_and(|v| !v.show()) {
+            self.veil = None;
+        }
+        Ok(())
     }
     fn validate_press(
         pid: i32,
@@ -405,7 +439,30 @@ impl Slide {
         {
             return Err(crate::i18n::tr(STOP));
         }
-        arrow(right)?;
+        // After release a navigation swipe can target the display without
+        // another Control key pair. Never send a second request for a hop.
+        if back && self.veil.is_some() {
+            // The navigation gesture addresses the display explicitly. Once
+            // the drag is over there is no reason to keep the cursor on the
+            // title or to warp it a second time on return.
+            if !self.restored {
+                if !tile_manager::pointer().is_some_and(|p| close(p, self.grip[0])) {
+                    return Err(crate::i18n::tr(STOP));
+                }
+                self.restored = unsafe { CGWarpMouseCursorPosition(self.original) } == 0;
+                if self.restored
+                    && let Some(v) = &self.veil
+                {
+                    v.show_cursor();
+                }
+            }
+            crate::space_switch::swipe(right, self.display).ok_or(crate::i18n::tr(STOP))?;
+        } else {
+            arrow(right)?;
+            if let Some(veil) = &mut self.veil {
+                veil.posted_arrow();
+            }
+        }
         self.phase = if back {
             Phase::Returning
         } else {
@@ -421,6 +478,12 @@ impl Slide {
     ) -> Result<bool, &'static str> {
         let stop = crate::i18n::tr(STOP);
         let elapsed = self.since.elapsed();
+        if self.veil.as_mut().is_some_and(veil::Veil::interrupted) {
+            return Err(stop);
+        }
+        if self.veil.as_ref().is_some_and(veil::Veil::expired) {
+            self.veil = None;
+        }
         let target = *self.steps.last().unwrap();
         let visible = spaces::destination(target)
             .filter(|d| d.display == self.display)
@@ -458,6 +521,26 @@ impl Slide {
             return Err(stop);
         }
         match self.phase {
+            Phase::Preparing => {
+                let capture = self.veil.as_ref().ok_or(stop)?.capture(elapsed);
+                if capture == veil::Capture::Waiting {
+                    return Ok(false);
+                }
+                if capture == veil::Capture::Unavailable {
+                    self.veil = None;
+                }
+                // The user may have changed focus, window, layout or desktop
+                // while ScreenCaptureKit was preparing the image.
+                Self::validate_press(
+                    self.pid,
+                    self.id,
+                    self.frame,
+                    (self.display, self.steps[0]),
+                    self.grip[0],
+                    self.original,
+                )?;
+                self.hover()?;
+            }
             Phase::Hovering => {
                 // Some custom bars enable dragging on pointer entry. Hover can
                 // also reveal controls, so repeat the hit test before pressing.
@@ -474,6 +557,9 @@ impl Slide {
                 self.up = Some(up);
                 unsafe {
                     CGEventPost(0, down.0);
+                }
+                if self.veil.as_ref().is_some_and(|v| !v.pin()) {
+                    self.veil = None;
                 }
                 self.phase = Phase::Gripping(0);
                 self.since = Instant::now();
@@ -545,7 +631,7 @@ impl Slide {
                     return Err(stop);
                 }
                 if self.settled.get_or_insert_with(Instant::now).elapsed()
-                    < Duration::from_millis(350)
+                    < Duration::from_millis(if self.veil.is_some() { 120 } else { 350 })
                 {
                     return Ok(false);
                 }
@@ -656,6 +742,8 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
     };
     let d = Retained::as_ptr(&defaults) as Obj;
     tile_manager::save(d, "tile.enabled", 0);
+    let smooth = std::env::args().any(|a| a == "--smooth-fixture");
+    tile_manager::save(d, veil::KEY, smooth as isize);
     let stay = !std::env::args().any(|a| a == "--follow-fixture");
     tile_manager::save(d, "shortcuts.stay", stay as isize);
     let result = (|| -> Result<(), String> {
@@ -671,6 +759,33 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
         )?;
         if !pending.background_windows.is_empty() {
             return Err("El diagnóstico no admite escrituras de fondo.".into());
+        }
+        if smooth {
+            let start = Instant::now();
+            while pending
+                .slide
+                .as_ref()
+                .is_some_and(|s| matches!(s.phase, Phase::Preparing))
+            {
+                wait(0.05);
+                if !matches!(pending.poll(), Progress::Waiting) {
+                    return Err("Se interrumpió la preparación.".into());
+                }
+            }
+            if !pending.slide.as_ref().is_some_and(|s| s.veil.is_some()) {
+                return Err("Falta captura. Comprueba Grabación de pantalla.".into());
+            }
+            eprintln!("Capture ready {:?}", start.elapsed());
+            wait(0.06);
+            if !matches!(pending.poll(), Progress::Waiting)
+                || !pending
+                    .slide
+                    .as_ref()
+                    .is_some_and(|s| s.veil.is_some() && matches!(s.phase, Phase::Gripping(0)))
+            {
+                return Err("No se mostró la transición.".into());
+            }
+            eprintln!("Cover displayed");
         }
         if stationary {
             let mut extended = false;
@@ -699,8 +814,9 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
         }
         if cancel {
             wait(0.06);
-            if crate::tile_mouse::primary_button_down()
-                || !matches!(pending.poll(), Progress::Waiting)
+            if !smooth
+                && (crate::tile_mouse::primary_button_down()
+                    || !matches!(pending.poll(), Progress::Waiting))
             {
                 return Err("No se pudo validar la barra antes de pulsar.".into());
             }
@@ -712,10 +828,15 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
             return Ok(());
         }
         loop {
-            wait(0.05);
+            wait(pending.tick_interval());
             match pending.poll() {
                 Progress::Waiting => (),
-                Progress::Arrived if pending.arrived() => return Ok(()),
+                Progress::Arrived if pending.arrived() => {
+                    if smooth && !pending.covered() {
+                        return Err("La transición no cubrió todo el recorrido.".into());
+                    }
+                    return Ok(());
+                }
                 other => return Err(format!("pending: {other:?}")),
             }
         }

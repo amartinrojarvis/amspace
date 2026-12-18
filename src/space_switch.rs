@@ -112,7 +112,7 @@ fn augment(event: ax::Cf, phase: u32, progress: f64, velocity: f64) -> Option<ax
         ax::Owned::new(CGEventCreateFromData(ptr::null(), data.0))
     }
 }
-fn swipe(right: bool, display: u32) -> Option<()> {
+pub(crate) fn swipe(right: bool, display: u32) -> Option<()> {
     let modern = modern_protocol();
     trace(&format!("modern={modern} post_access={}", unsafe {
         CGPreflightPostEventAccess()

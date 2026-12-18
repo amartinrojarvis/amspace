@@ -1,5 +1,11 @@
 pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Ocultar el recorrido entre escritorios" => "Hide desktop transitions when moving windows",
+        "Permiso…" => "Permission…",
+        "Grabación de pantalla autorizada." => "Screen Recording is allowed.",
+        "Usa una imagen temporal en memoria. Sin permiso de Grabación de pantalla verás el recorrido. Deja el ratón libre hasta que termine." => {
+            "Uses a temporary image in memory. Without Screen Recording permission the desktop changes remain visible. Keep the mouse still until the move finishes."
+        }
         "El foco cambió antes de enviar la ventana." => {
             "Focus changed before the window could be moved."
         }

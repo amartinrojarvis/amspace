@@ -569,7 +569,13 @@ extern "C-unwind" fn navigation_selected(_: Obj, _: Sel, notification: Obj) {
     }
 }
 const SETTINGS_CHROME_HEIGHT: f64 = 180.;
-const SETTINGS_SHORTCUTS_HEIGHT: f64 = 740.;
+fn settings_shortcuts_height() -> f64 {
+    if crate::window_move::interactive_moves() {
+        826.
+    } else {
+        740.
+    }
+}
 const SETTINGS_WINDOWS_HEIGHT: f64 = 548. + 366.;
 const SETTINGS_GENERAL_HEIGHT: f64 = 548.;
 
@@ -2384,7 +2390,9 @@ impl App {
         schedule_app_callback(
             Retained::as_ptr(&self.target) as Obj,
             sel!(transferTick:),
-            0.05,
+            self.transfer
+                .as_ref()
+                .map_or(0.05, crate::window_move::Pending::tick_interval),
         );
     }
     fn step_transfer(&mut self) {
@@ -2435,7 +2443,7 @@ impl App {
                 let follow = pending.follow && arrived;
                 let destination = pending.plan.destination.1;
                 let capacity_fallback = pending.plan.floats_for_capacity();
-                self.record_transfer(&format!("Confirmación {result:?}; llegada={arrived}; ventana={} native={:?} AX={:?}",pending.id,spaces::window_space(pending.id),ax::geometry(pending.element.0)),false);
+                self.record_transfer(&format!("Confirmación {result:?}; llegada={arrived}; ventana={} native={:?} AX={:?} transición={}",pending.id,spaces::window_space(pending.id),ax::geometry(pending.element.0),pending.covered()),false);
                 if arrived {
                     self.tile_manager.commit_keyboard_transfer(
                         pending.plan,
@@ -2592,20 +2600,21 @@ impl App {
             let _: () = msg_send![root, addSubview:&*scroll];
             let document = alloc_view(
                 class!(NSView),
-                rect(0., 0., bounds.size.width - 16., SETTINGS_SHORTCUTS_HEIGHT),
+                rect(0., 0., bounds.size.width - 16., settings_shortcuts_height()),
             );
             let root = Retained::as_ptr(&document) as Obj;
             let width = bounds.size.width - 16.;
             let defaults = Retained::as_ptr(&self.defaults) as Obj;
-            card(root, rect(0., 539., width, 201.));
-            preferences::divider(root, 18., 649., width - 36.);
+            let extra = settings_shortcuts_height() - 740.;
+            card(root, rect(0., 539., width, 201. + extra));
+            preferences::divider(root, 18., 649. + extra, width - 36.);
             card(root, rect(0., 3., width, 522.));
             for y in [365., 287., 170., 94.] {
                 preferences::divider(root, 18., y, width - 36.);
             }
             label(
                 root,
-                rect(18., 700., width - 90., 24.),
+                rect(18., 700. + extra, width - 90., 24.),
                 crate::i18n::tr("Navegación y traslado de ventanas"),
                 14.,
                 0.3,
@@ -2614,7 +2623,7 @@ impl App {
             toggle(
                 root,
                 width - 58.,
-                700.,
+                700. + extra,
                 crate::i18n::tr("Activar atajos de navegación y traslado"),
                 target,
                 90,
@@ -2622,7 +2631,7 @@ impl App {
             );
             label(
                 root,
-                rect(18., 662., width - 36., 28.),
+                rect(18., 662. + extra, width - 36., 28.),
                 crate::i18n::tr("Los atajos cambian los escritorios de la pantalla principal."),
                 11.,
                 0.,
@@ -2630,7 +2639,7 @@ impl App {
             );
             let priority = button(
                 root,
-                rect(18., 614., width - 36., 26.),
+                rect(18., 614. + extra, width - 36., 26.),
                 crate::i18n::tr("Dar prioridad a los atajos de AMSpace"),
                 target,
                 91,
@@ -2639,7 +2648,7 @@ impl App {
             let _: () = msg_send![priority,setState:crate::tile_manager::pref(defaults,"shortcuts.priority").clamp(0,1)];
             label(
                 root,
-                rect(18., 586., width - 36., 22.),
+                rect(18., 586. + extra, width - 36., 22.),
                 crate::i18n::tr(
                     "macOS, otras herramientas de teclado y la entrada segura pueden limitarla.",
                 ),
@@ -2647,16 +2656,49 @@ impl App {
                 0.,
                 true,
             );
-            self.shortcut_status =
-                label(root, rect(18., 535., width - 155., 44.), "", 10., 0., true);
+            self.shortcut_status = label(
+                root,
+                rect(18., 535. + extra, width - 155., 44.),
+                "",
+                10.,
+                0.,
+                true,
+            );
             let _: () = msg_send![self.shortcut_status,setMaximumNumberOfLines:2isize];
             button(
                 root,
-                rect(width - 130., 550., 112., 26.),
+                rect(width - 130., 550. + extra, 112., 26.),
                 crate::i18n::tr("Sugerencias…"),
                 target,
                 54,
             );
+            if extra > 0. {
+                preferences::divider(root, 18., 615., width - 36.);
+                let smooth = button(
+                    root,
+                    rect(18., 580., width - 172., 28.),
+                    crate::i18n::tr("Ocultar el recorrido entre escritorios"),
+                    target,
+                    125,
+                );
+                let _: () = msg_send![smooth,setButtonType:3usize];
+                let _: () = msg_send![smooth,setState:crate::tile_manager::pref(defaults,crate::window_move::veil::KEY).clamp(0,1)];
+                button(
+                    root,
+                    rect(width - 135., 581., 118., 26.),
+                    crate::i18n::tr("Permiso…"),
+                    target,
+                    126,
+                );
+                wrapping_label(
+                    root,
+                    rect(18., 542., width - 36., 37.),
+                    crate::i18n::tr(
+                        "Usa una imagen temporal en memoria. Sin permiso de Grabación de pantalla verás el recorrido. Deja el ratón libre hasta que termine.",
+                    ),
+                    11.,
+                );
+            }
             let modifiers: Vec<_> = crate::tile_hotkey::MODIFIERS
                 .iter()
                 .map(|(name, _)| crate::i18n::tr(name))
@@ -4589,6 +4631,14 @@ impl App {
                 spaces::visible_desktops(),
                 screen_configuration()
             );
+            let smooth = crate::tile_manager::pref(
+                Retained::as_ptr(&self.defaults) as Obj,
+                crate::window_move::veil::KEY,
+            ) == 1;
+            report.push_str(&format!(
+                "Smooth transfer requested={smooth} capture={}\n",
+                smooth && crate::window_move::veil::allowed()
+            ));
             report.push_str(&format!(
                 "Navigation enabled={} Mosaic enabled={} source={} mouse={} clock_armed={}\n",
                 crate::tile_manager::pref(
@@ -4873,6 +4923,28 @@ impl App {
                     let _: () = msg_send![sender,setState:crate::tile_manager::pref(Retained::as_ptr(&self.defaults) as Obj,"tile.undo.enabled").clamp(0,1)];
                 }
                 124 => self.undo_organization(),
+                125 | 126 => {
+                    let enable = if tag == 125 {
+                        let state: isize = msg_send![sender, state];
+                        crate::tile_manager::save(
+                            Retained::as_ptr(&self.defaults) as Obj,
+                            crate::window_move::veil::KEY,
+                            state,
+                        );
+                        state == 1
+                    } else {
+                        true
+                    };
+                    if enable {
+                        if !crate::window_move::veil::request() {
+                            open_url(
+                                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                            );
+                        } else {
+                            self.feedback(crate::i18n::tr("Grabación de pantalla autorizada."));
+                        }
+                    }
+                }
                 122 => self.diagnose_window(),
                 65 => {
                     let state: isize = msg_send![sender, state];

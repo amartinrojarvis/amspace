@@ -4,6 +4,10 @@
 
 Requisitos: macOS 13 o posterior. El bundle universal contiene Apple Silicon e Intel; compilar Intel no acredita una prueba física en ese hardware. AMSpace es código abierto con [licencia MIT](../LICENSE).
 
+## Transición opcional
+
+En macOS 27.3 o posterior puedes activar **Ajustes → Atajos → Ocultar el recorrido entre escritorios**. Autoriza AMSpace en **Privacidad y seguridad → Grabación de pantalla y audio del sistema** si quieres ocultar el recorrido. La app solo solicita una imagen temporal de la pantalla de origen por envío manual, sin audio, archivos ni transmisión. Puedes desmarcar la opción y retirar el permiso. Sin él, los traslados siguen siendo visibles.
+
 ## Idioma
 
 AMSpace funciona en español e inglés. Sigue el primer idioma compatible de macOS y usa inglés si no hay ninguno. En **Ajustes → General → Idioma** puedes escoger Sistema, Español o English; vuelve a abrir la app para aplicarlo. No cambia el idioma del sistema ni tus distribuciones.
@@ -39,7 +43,7 @@ Solo si la descarga procede de la publicación oficial y confías en ella:
 3. Las funciones que ya estaban habilitadas se reactivan al conceder el permiso, sin mover, abrir o cerrar otra ventana. **Revisar permiso** permite comprobarlo manualmente. Si el sistema solicita reiniciar la app, sal y abre otra vez la copia instalada.
 4. Activa Borde, Foco o Mosaico solo cuando lo desees: están desactivados inicialmente. Los nuevos atajos de pestañas se activan expresamente en Ajustes → Atajos.
 
-El indicador de escritorios funciona sin Accesibilidad; gestionar ventanas y cambiar de escritorio con clic requiere el permiso. **No se solicita Grabación de pantalla ni Monitorización de entrada.** AMSpace no puede concederse Accesibilidad a sí misma.
+El indicador de escritorios funciona sin Accesibilidad; gestionar ventanas y cambiar de escritorio con clic requiere el permiso. **Solo la opción «Ocultar el recorrido entre escritorios» pide Grabación de pantalla. No se requiere Monitorización de entrada.** AMSpace no puede concederse Accesibilidad a sí misma.
 
 Tras una actualización ad hoc, macOS puede conservar la autorización para la firma anterior. Si la copia instalada sigue indicando permiso pendiente, sal de AMSpace, retira su entrada antigua de Accesibilidad y añade de nuevo la copia de Aplicaciones. No restablezcas los permisos de otras apps.
 
