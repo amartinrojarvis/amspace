@@ -365,6 +365,7 @@ pub(super) fn check(
                     .iter()
                     .filter_map(|(id, _)| Some(((manager.windows[id].pid, *id), ws::bounds(*id)?)))
                     .collect::<HashMap<_, _>>();
+                let visible = PlacementFrames::Index(visible);
                 manager.verify_placements(&[(key, area)], &visible, false, &mut HashMap::new());
                 if manager.verifications.is_empty()
                     && targets.iter().all(|(id, target)| {

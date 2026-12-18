@@ -927,6 +927,7 @@ fn check_template_undo(
                     .iter()
                     .filter_map(|id| Some(((manager.windows[id].pid, *id), ws::bounds(*id)?)))
                     .collect();
+                let visible = PlacementFrames::Index(visible);
                 manager.verify_placements(&[(key, area)], &visible, false, &mut HashMap::new());
                 if manager.verifications.is_empty() {
                     break;
@@ -985,6 +986,7 @@ fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Resu
             visible.insert((manager.windows[id].pid, *id), frame);
         }
         let mut spaces = HashMap::new();
+        let visible = PlacementFrames::Index(visible);
         manager.verify_placements(&active, &visible, false, &mut spaces);
         if !manager.transitions.is_empty() {
             manager.animate(&active, &visible, &mut spaces, None);
@@ -1503,6 +1505,7 @@ pub fn check(mode: &str) -> Result<(), String> {
         }
         send("slow-once", &mut input, &mut output)?;
         let started = Instant::now();
+        let visible = PlacementFrames::Index(visible);
         manager.verify_placements(&[(space, area)], &visible, false, &mut HashMap::new());
         let elapsed = started.elapsed();
         if !manager.verifications.is_empty()

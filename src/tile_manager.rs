@@ -1054,6 +1054,31 @@ impl Verification {
         self.step(actual, now)
     }
 }
+// This view borrows exactly one compositor snapshot. Avoid building a hash
+// table every frame when only a handful of placements need a lookup.
+enum PlacementFrames<'a> {
+    Rows(&'a [(i32, u32, NSRect)]),
+    Index(HashMap<(i32, u32), NSRect>),
+}
+impl<'a> PlacementFrames<'a> {
+    fn new(rows: &'a [(i32, u32, NSRect)], lookups: usize) -> Self {
+        if lookups <= 8 || rows.len() <= 8 {
+            Self::Rows(rows)
+        } else {
+            Self::Index(rows.iter().map(|&(pid, id, r)| ((pid, id), r)).collect())
+        }
+    }
+    fn get(&self, key: &(i32, u32)) -> Option<&NSRect> {
+        match self {
+            Self::Rows(rows) => rows
+                .iter()
+                .rev()
+                .find(|&&(pid, id, _)| (pid, id) == *key)
+                .map(|row| &row.2),
+            Self::Index(index) => index.get(key),
+        }
+    }
+}
 struct Transition {
     cause: Cause,
     _geometry_session: Option<std::rc::Rc<ax::GeometrySession>>,
@@ -4189,7 +4214,7 @@ impl Manager {
     fn animate(
         &mut self,
         active: &[(Workspace, NSRect)],
-        visible: &HashMap<(i32, u32), NSRect>,
+        visible: &PlacementFrames<'_>,
         space_of: &mut HashMap<u32, Option<u64>>,
         presentation_checked: Option<Instant>,
     ) {
@@ -4223,18 +4248,18 @@ impl Manager {
                 self.applied.remove(id);
                 return false;
             }
+            let Some(frame) = visible.get(&(w.pid, *id)) else {
+                self.applied.remove(id);
+                return false;
+            };
             if !active.iter().any(|(space, _)| *space == w.space)
-                || !visible.contains_key(&(w.pid, *id))
                 || window_space_cached(*id, space_of) != Some(w.space.1)
             {
+                self.applied.remove(id);
                 return false;
             }
             let _cause = timing::enter(t.cause);
-            if t.cause.present()
-                && visible
-                    .get(&(w.pid, *id))
-                    .is_some_and(|frame| !near(t.from, *frame))
-            {
+            if t.cause.present() && !near(t.from, *frame) {
                 timing::mark(Effect::Observed);
             }
             let (frame, complete) = t.sample(now, self.animated != Some(false));
@@ -4256,7 +4281,7 @@ impl Manager {
     fn verify_placements(
         &mut self,
         active: &[(Workspace, NSRect)],
-        visible: &HashMap<(i32, u32), NSRect>,
+        visible: &PlacementFrames<'_>,
         settling: bool,
         space_of: &mut HashMap<u32, Option<u64>>,
     ) {
@@ -5910,10 +5935,10 @@ impl Manager {
         let mut space_of: HashMap<u32, Option<u64>> = HashMap::new();
         // Short, bounded reconciliation burst while macOS publishes the arriving windows.
         if place_windows && (!self.transitions.is_empty() || !self.verifications.is_empty()) {
-            let visible = candidates
-                .iter()
-                .map(|&(pid, id, frame)| ((pid, id), frame))
-                .collect();
+            let visible = PlacementFrames::new(
+                &candidates,
+                self.transitions.len() + self.verifications.len(),
+            );
             self.verify_placements(&active, &visible, settling, &mut space_of);
             self.animate(&active, &visible, &mut space_of, Some(presentation_checked));
         }
@@ -5964,8 +5989,12 @@ impl Manager {
             self.events.reflow.clear();
         }
         self.events.owners.clear();
-        self.last_visible_windows =
-            Some(candidates.iter().map(|(pid, id, _)| (*pid, *id)).collect());
+        let visible = self.last_visible_windows.get_or_insert_with(HashSet::new);
+        visible.clear();
+        if visible.capacity() > candidates.len().saturating_mul(4).max(128) {
+            visible.shrink_to(candidates.len());
+        }
+        visible.extend(candidates.iter().map(|(pid, id, _)| (*pid, *id)));
         self.last_scan = Some(Instant::now());
         let front_pid = std::cell::LazyCell::new(|| unsafe {
             let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
@@ -6358,7 +6387,6 @@ impl Manager {
                 self.dirty = true;
             }
             let ids = members.entry(space).or_default();
-            ids.sort_unstable();
             // While macOS publishes the arriving windows, one id can still be
             // absent from the compositor list on the first scan. Reuse the
             // retained order so its leaf is neither collapsed nor re-expanded:
@@ -6992,14 +7020,29 @@ fn needs_placement(
 /// Both are the same membership as the retained order, so that order wins and
 /// each leaf is written once. An unrelated list is a real change and is kept.
 fn retain_settled_ids(ids: &mut Vec<u32>, order: &[u32], settling: bool) {
+    // A window can be retained by grace, monitor handoff and settling
+    // in the same scan. Compare unique IDs before deciding the tree changed.
+    ids.sort_unstable();
+    ids.dedup();
     // An empty retained order is the first visit, not a lagging list.
     if !settling || ids.is_empty() || order.is_empty() || ids.len() == order.len() {
         return;
     }
     // Different lengths with either inclusion hold only for the two lag
     // shapes above, so those reuse the retained order.
-    if ids.iter().all(|id| order.contains(id)) || order.iter().all(|id| ids.contains(id)) {
-        *ids = order.to_vec();
+    let subset = if ids.len() < order.len() {
+        // Desktop order is unique but reflects user layout, not numeric order.
+        order
+            .iter()
+            .filter(|id| ids.binary_search(id).is_ok())
+            .count()
+            == ids.len()
+    } else {
+        order.iter().all(|id| ids.binary_search(id).is_ok())
+    };
+    if subset {
+        ids.clear();
+        ids.extend_from_slice(order);
     }
 }
 
@@ -11801,6 +11844,76 @@ mod tests {
         for (id, frame) in &original {
             assert_eq!(manager.desktops[&key].frames(area, 10.), original);
             assert!(!manager.needs_placement(*id, *frame, Some(*frame), manager.settling_space()));
+        }
+    }
+    #[test]
+    #[ignore = "local timing of compositor lookup only"]
+    fn measure_placement_lookup() {
+        use std::hint::black_box;
+        for (n, k) in [(8, 3), (32, 4), (64, 8), (128, 32)] {
+            let rows: Vec<_> = (0..n)
+                .map(|i| (i % 3, i as u32, rect(i as f64, 10., 200., 200.)))
+                .collect();
+            let measure = |indexed: bool| {
+                let mut times = [0; 7];
+                for t in &mut times {
+                    let start = Instant::now();
+                    for _ in 0..10000 {
+                        let data = black_box(&rows);
+                        let view = if indexed {
+                            PlacementFrames::Index(
+                                data.iter().map(|&(p, i, r)| ((p, i), r)).collect(),
+                            )
+                        } else {
+                            PlacementFrames::new(data, k)
+                        };
+                        for id in 0..k {
+                            black_box(view.get(&((id % 3) as i32, id as u32)));
+                        }
+                    }
+                    *t = start.elapsed().as_nanos() / 10000;
+                }
+                times.sort_unstable();
+                times[3]
+            };
+            println!(
+                "rows={n} probes={k} old_ns={} new_ns={}",
+                measure(true),
+                measure(false)
+            );
+        }
+    }
+    #[test]
+    fn placement_views_match_owned_frames_across_pid_reuse_and_disappearance() {
+        for n in [0, 1, 7, 8, 9, 16, 64, 256] {
+            let rows: Vec<_> = (0..n)
+                .map(|i| (i % 3, i as u32, rect(i as f64, 10., 200., 200.)))
+                .collect();
+            for probes in [1, 8, 9, 256] {
+                let view = PlacementFrames::new(&rows, probes);
+                for &(pid, id, r) in &rows {
+                    assert_eq!(view.get(&(pid, id)), Some(&r));
+                    assert_eq!(view.get(&(pid + 1, id)), None);
+                }
+                assert!(view.get(&(1, 999)).is_none());
+            }
+        }
+    }
+    #[test]
+    fn settling_merges_grace_and_handoff_before_comparing_membership() {
+        for layout in Layout::ALL {
+            let area = rect(-1920., -200., 1920., 1080.);
+            let mut d = Desktop::configured(layout, None);
+            d.reconcile(&[10, 20, 30], area, 10.);
+            let frames = d.frames(area, 10.);
+            let mut ids = vec![10, 20, 20];
+            retain_settled_ids(&mut ids, &d.order, true);
+            assert_eq!(ids, d.order);
+            d.reconcile(&ids, area, 10.);
+            assert_eq!(frames, d.frames(area, 10.));
+            let mut closed = vec![10, 20, 20];
+            retain_settled_ids(&mut closed, &d.order, false);
+            assert_eq!(closed, [10, 20]);
         }
     }
     #[test]
