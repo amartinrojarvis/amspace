@@ -1,11 +1,11 @@
-AMSpace 1.2.9 — Permisos visibles y envíos más rápidos
+AMSpace 1.2.10 — Rebote suave y mosaicos más estables
 
-• En macOS 27.3 o posterior, Ajustes muestra Grabación de pantalla junto a Accesibilidad. El estado distingue entre tener permiso y tener activada la transición.
-• En Atajos, activa «Ocultar el recorrido entre escritorios» para disimular los cambios. La imagen temporal se descarta al terminar. No se guarda vídeo ni audio.
-• Fundidos más cortos y menos esperas antes de enviar la ventana y al volver. Puedes mover el puntero. Si hay una transición, espera a que termine antes de hacer clic o escribir.
+• En Ajustes → Mosaico, activa «Rebote suave al redimensionar» para que la ventana se asiente con un pequeño rebote de hasta cinco puntos. Viene desactivado y respeta «Reducir movimiento» de macOS.
+• Al cambiar de escritorio, AMSpace descarta las entradas duplicadas de una misma ventana antes de recalcular el mosaico. Así evita redistribuciones innecesarias.
+• Las animaciones de pocas ventanas requieren menos cálculos por fotograma.
 
 English
 
-• On macOS 27.3 or later, Settings shows Screen Recording alongside Accessibility. You can see whether the permission is granted and whether the effect is enabled.
-• In Shortcuts, enable “Hide desktop transitions when moving windows” to conceal desktop switches. The temporary image is discarded after the move. No video or audio is saved.
-• Shorter fades and fewer delays when sending a window and returning. You can move the pointer. If a transition appears, wait until it ends before clicking or typing.
+• In Settings → Tiling, turn on “Gentle bounce when resizing” for a subtle rebound of up to five points. It defaults to off and respects Reduce Motion in macOS.
+• When switching desktops, AMSpace removes duplicate window entries before recalculating the layout to avoid unnecessary rearrangements.
+• Animating a small number of windows takes less work per frame.
