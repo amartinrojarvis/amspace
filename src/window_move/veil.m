@@ -55,6 +55,7 @@ static bool loadPanelAPI(void) {
 @property int layerID;
 @property BOOL failed;
 @property BOOL hiddenCursor;
+@property BOOL didCover;
 @end
 
 @implementation AMTransferVeil
@@ -190,7 +191,7 @@ static void fade(NSPanel *panel, CGFloat alpha, void (^done)(void)) {
         runAnimationGroup:^(NSAnimationContext *context) {
             context.duration = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion
                                    ? 0
-                                   : (alpha > 0 ? 0.155 : 0.225);
+                                   : (alpha > 0 ? 0.080 : 0.120);
             context.timingFunction =
                 [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             panel.animator.alphaValue = alpha;
@@ -264,8 +265,15 @@ bool am_veil_pin(void *handle) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         [weak remove];
     });
-    fade(panel, 1, nil);
+    fade(panel, 1, ^{
+        weak.didCover = YES;
+    });
     return true;
+}
+
+bool am_veil_opaque(void *handle) {
+    AMTransferVeil *veil = (__bridge AMTransferVeil *)handle;
+    return veil.didCover && veil.panel.visible && veil.panel.alphaValue >= 0.999;
 }
 
 void am_veil_finish(void *handle, bool success) {

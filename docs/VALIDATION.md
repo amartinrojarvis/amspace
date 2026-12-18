@@ -1,3 +1,8 @@
+## AMSpace 1.2.9 (157) · Permisos y respuesta del envío · 18 de diciembre de 2026
+
+- En la 1.2.8 instalada se reprodujo el recorrido visible con la opción de ocultación desactivada. Tras activarla, la app informó de que faltaba el permiso de Grabación de pantalla. Una vez autorizado por el usuario y reiniciada la app, el diagnóstico confirmó ambos permisos y la opción activada. Con dos ventanas desechables de Brave, el envío del ID 12439 del Space 1 al 6 mantuvo 12423 en el origen. El regreso se observó a los 1110 ms desde el inicio de la combinación, con 179 fotogramas de referencia y sin desplazamiento del puntero.
+- Se han separado el permiso de Grabación de pantalla y la preferencia del efecto en el diagnóstico y en el pie de Ajustes. Se comprueban cuatro estados en las pruebas del modelo. Formato, Clippy, plist y 411 pruebas activas correctos, 12 omitidas.
+
 ## AMSpace 1.2.8 (156) · Envíos sin tomar el puntero · 18 de diciembre de 2026
 
 - macOS 27.3 (26C62), Apple Silicon, dos pantallas con Spaces visibles 1 y 48. En el monitor con escritorios 1, 5 y 6 se probaron ventanas de otro proceso. La asignación temporal del PID llevó la única ventana 11500 al 6 sin cambiar foco ni escritorio. En la prueba de control con dos ventanas, movió **ambas** (11502 y 11503). Por ese motivo solo se usa tras comprobar que no hay otras ventanas de la aplicación.

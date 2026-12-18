@@ -367,7 +367,7 @@ Los atajos de cambio de escritorio controlan siempre la **pantalla principal**, 
 
 **Dar prioridad a los atajos de AMSpace**, desactivado inicialmente, filtra únicamente las combinaciones configuradas antes de que lleguen a las aplicaciones. El estado indica si está activo, suspendido o si se han usado reservas normales como alternativa. No garantiza prioridad absoluta frente a macOS, entrada segura ni otros interceptores. No se registran textos ni historial del teclado. Las combinaciones duplicadas dentro de AMSpace se rechazan conservando los ajustes previos; las reservas normales muestran cuántas combinaciones no están disponibles.
 
-**Transición opcional en macOS 27.3 y posteriores.** En **Ajustes → Atajos** activa **Ocultar el recorrido entre escritorios** y autoriza Grabación de pantalla. Mantén marcada la vuelta al origen para seguir allí. Con **Permiso…** puedes revisar la autorización. Si macOS pide reiniciar AMSpace, vuelve a abrirla desde Aplicaciones.
+**Transición opcional en macOS 27.3 y posteriores.** Al pie de Ajustes, junto a Accesibilidad, puedes ver si AMSpace tiene permiso de Grabación de pantalla y solicitarlo. Es opcional. Para usarlo, activa **Ajustes → Atajos → Ocultar el recorrido entre escritorios**. Mantén marcada la vuelta al origen para seguir allí. Con **Permiso…** puedes revisar la autorización. Si macOS pide reiniciar AMSpace, vuelve a abrirla desde Aplicaciones.
 
 **Envío sin ratón en macOS 27.3 y posteriores.** Pulsa tu atajo con una ventana normal activa. Puedes mover el puntero durante el envío. AMSpace no pulsa botones, no mueve el cursor ni necesita una zona libre de la barra de título. Mantén activada **Volver al escritorio de origen después de enviar la ventana** para quedarte donde estabas.
 

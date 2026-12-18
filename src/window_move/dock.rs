@@ -252,8 +252,12 @@ impl Carry {
                 if visible != self.source.1 {
                     return Err(stop);
                 }
-                if elapsed >= Duration::from_millis(170) {
+                // Wait for AppKit's completion instead of adding a fixed
+                // pause, including when Reduce Motion disables animation.
+                if self.veil.as_ref().is_some_and(veil::Veil::opaque) {
                     self.hop(0, false)?;
+                } else if elapsed >= Duration::from_millis(350) {
+                    return Err(stop);
                 }
             }
             Phase::Moving { from, to } | Phase::Returning { from, to } => {
@@ -271,13 +275,19 @@ impl Carry {
                 if spaces::window_space(self.id) != Some(if back { target } else { visible }) {
                     return Ok(false);
                 }
+                // On the last hop the parent already verifies two consecutive
+                // samples. Only intermediate hops need a separate dwell.
+                if back && to == 0 {
+                    if self.seen.replace(Instant::now()).is_none() {
+                        return Ok(false);
+                    }
+                    return self.valid_route().then_some(true).ok_or(stop);
+                }
                 if self.seen.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(60)
                 {
                     return Ok(false);
                 }
-                if back && to == 0 {
-                    return Ok(true);
-                }
+
                 self.hop(to, back)?;
             }
             Phase::Landed => {
@@ -287,9 +297,7 @@ impl Carry {
                 if spaces::window_space(self.id) != Some(target) {
                     return Ok(false);
                 }
-                if elapsed < Duration::from_millis(50) {
-                    return Ok(false);
-                }
+
                 if self.back.is_none() {
                     return Ok(true);
                 }

@@ -321,6 +321,7 @@ struct App {
     status_appearance: Option<space_style::Appearance>,
     screen_configuration: Vec<ScreenGeometry>,
     permission: Obj,
+    capture_status: Obj,
     permission_trusted: bool,
     permission_deadline: Option<Instant>,
     width_label: Obj,
@@ -569,6 +570,21 @@ extern "C-unwind" fn navigation_selected(_: Obj, _: Sel, notification: Obj) {
     }
 }
 const SETTINGS_CHROME_HEIGHT: f64 = 180.;
+fn permission_extra_height() -> f64 {
+    if crate::window_move::interactive_moves() {
+        30.
+    } else {
+        0.
+    }
+}
+fn capture_status_text(granted: bool, enabled: bool) -> &'static str {
+    match (granted, enabled) {
+        (true, true) => "● Grabación de pantalla autorizada",
+        (true, false) => "● Grabación permitida · efecto desactivado",
+        (false, true) => "○ Falta permiso para ocultar el recorrido",
+        (false, false) => "○ Grabación de pantalla opcional",
+    }
+}
 fn settings_shortcuts_height() -> f64 {
     if crate::window_move::interactive_moves() {
         826.
@@ -877,6 +893,7 @@ impl App {
                 sleeping: false,
                 last_title: String::new(),
                 permission: ptr::null_mut(),
+                capture_status: ptr::null_mut(),
                 permission_trusted: ax::trusted(),
                 permission_deadline: None,
                 width_label: ptr::null_mut(),
@@ -1958,6 +1975,7 @@ impl App {
             self.refresh_login();
             self.refresh_activity_rules();
             self.refresh_space_display(true);
+            self.show_capture_status();
             self.start_settings_refresh();
             let panel = self.settings.as_ref().unwrap();
             let frame: NSRect = msg_send![panel, frame];
@@ -2020,7 +2038,8 @@ impl App {
             let width = size.width;
             let height = size.height;
             let content_width = width - 260.;
-            let tab_height = height - SETTINGS_CHROME_HEIGHT;
+            let extra = permission_extra_height();
+            let tab_height = height - SETTINGS_CHROME_HEIGHT - extra;
             // The fields in App borrow views from the panel. Keep the old
             // hierarchy alive until the last field has been rebound.
             let _old_content: Option<Retained<AnyObject>> =
@@ -2059,7 +2078,7 @@ impl App {
             self.settings_chrome(root, target, size);
             let tabs = alloc_view(
                 class!(NSTabView),
-                rect(232., 76., content_width, tab_height),
+                rect(232., 76. + extra, content_width, tab_height),
             );
             let _: () = msg_send![&tabs, setTabViewType:6usize];
             for (section, _, _) in SETTINGS_SECTIONS {
@@ -2080,7 +2099,7 @@ impl App {
             self.tabs = Retained::as_ptr(&tabs) as Obj;
             self.permission = label(
                 root,
-                rect(232., 37., content_width - 170., 21.),
+                rect(232., 37. + extra, content_width - 204., 21.),
                 "",
                 11.,
                 0.,
@@ -2088,11 +2107,29 @@ impl App {
             );
             button(
                 root,
-                rect(width - 178., 32., 142., 30.),
+                rect(width - 224., 32. + extra, 190., 30.),
                 crate::i18n::tr("Accesibilidad…"),
                 target,
                 6,
             );
+            self.capture_status = ptr::null_mut();
+            if extra > 0. {
+                self.capture_status = label(
+                    root,
+                    rect(232., 37., content_width - 204., 21.),
+                    "",
+                    11.,
+                    0.,
+                    true,
+                );
+                button(
+                    root,
+                    rect(width - 224., 32., 190., 30.),
+                    crate::i18n::tr("Grabación de pantalla…"),
+                    target,
+                    126,
+                );
+            }
             self.feedback = label(
                 root,
                 rect(232., 3., content_width - 8., 30.),
@@ -2111,6 +2148,7 @@ impl App {
                 self.settings_page(selected as usize);
             }
             self.show_permission_status(self.permission_trusted);
+            self.show_capture_status();
             self.refresh_pause_button();
         }
     }
@@ -4408,6 +4446,28 @@ impl App {
         }
         changed
     }
+    fn show_capture_status(&self) {
+        if self.capture_status.is_null() {
+            return;
+        }
+        let granted = crate::window_move::veil::allowed();
+        let enabled = crate::tile_manager::pref(
+            Retained::as_ptr(&self.defaults) as Obj,
+            crate::window_move::veil::KEY,
+        ) == 1;
+        unsafe {
+            let tint: Obj = if enabled && !granted {
+                msg_send![class!(NSColor), systemOrangeColor]
+            } else {
+                msg_send![class!(NSColor), secondaryLabelColor]
+            };
+            let _: () = msg_send![self.capture_status,setTextColor:tint];
+            text(
+                self.capture_status,
+                crate::i18n::tr(capture_status_text(granted, enabled)),
+            );
+        }
+    }
     unsafe fn show_permission_status(&self, trusted: bool) {
         unsafe {
             if !self.permission.is_null() {
@@ -4422,7 +4482,7 @@ impl App {
                     if trusted {
                         crate::i18n::tr("● Accesibilidad concedida")
                     } else {
-                        crate::i18n::tr("○ Borde, foco y tiling requieren Accesibilidad")
+                        crate::i18n::tr("○ Accesibilidad pendiente")
                     },
                 );
             }
@@ -4637,7 +4697,7 @@ impl App {
             ) == 1;
             report.push_str(&format!(
                 "Smooth transfer requested={smooth} capture={}\n",
-                smooth && crate::window_move::veil::allowed()
+                crate::window_move::interactive_moves() && crate::window_move::veil::allowed()
             ));
             report.push_str(&format!(
                 "Navigation enabled={} Mosaic enabled={} source={} mouse={} clock_armed={}\n",
@@ -4936,6 +4996,7 @@ impl App {
                     } else {
                         true
                     };
+                    self.show_capture_status();
                     if enable {
                         if !crate::window_move::veil::request() {
                             open_url(
@@ -5377,6 +5438,7 @@ extern "C-unwind" fn settings_refresh(_: Obj, _: Sel, _: Obj) {
         let page: Obj = msg_send![a.tabs, selectedTabViewItem];
         let index: isize = msg_send![a.tabs, indexOfTabViewItem:page];
         a.refresh_permission();
+        a.show_capture_status();
         match SETTINGS_SECTIONS
             .get(index as usize)
             .map(|section| section.0)
@@ -6743,6 +6805,19 @@ fn transfer_flashes(message: &str) -> bool {
 mod delivery_tests {
     use super::*;
     use crate::tile_hotkey::Action;
+    #[test]
+    fn screen_permission_is_distinct_from_the_transition_preference() {
+        let mut states = std::collections::HashSet::new();
+        for granted in [false, true] {
+            for enabled in [false, true] {
+                let text = capture_status_text(granted, enabled);
+                assert!(states.insert(text));
+                assert_eq!(text.starts_with('●'), granted);
+            }
+        }
+        assert!(capture_status_text(false, true).contains("Falta permiso"));
+        assert!(capture_status_text(false, false).contains("opcional"));
+    }
     #[test]
     fn only_the_no_op_transfer_outcome_confirms_with_the_soft_frame() {
         assert!(transfer_flashes(crate::i18n::tr(

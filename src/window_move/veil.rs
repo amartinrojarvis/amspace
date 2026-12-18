@@ -16,6 +16,7 @@ unsafe extern "C" {
     fn am_veil_hide_cursor(handle: *mut c_void);
     fn am_veil_pin(handle: *mut c_void) -> bool;
     fn am_veil_show(handle: *mut c_void) -> bool;
+    fn am_veil_opaque(handle: *mut c_void) -> bool;
     fn am_veil_finish(handle: *mut c_void, success: bool);
 }
 
@@ -121,6 +122,9 @@ impl Veil {
     }
     pub(super) fn pin(&self) -> bool {
         unsafe { am_veil_pin(self.handle.as_ptr()) }
+    }
+    pub(super) fn opaque(&self) -> bool {
+        unsafe { am_veil_opaque(self.handle.as_ptr()) }
     }
     pub(super) fn show(&self) -> bool {
         unsafe { am_veil_show(self.handle.as_ptr()) }

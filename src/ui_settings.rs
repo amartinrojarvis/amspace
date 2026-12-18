@@ -187,7 +187,12 @@ impl App {
             let _: () = msg_send![&menu, setTarget:target];
             let _: () = msg_send![&menu, setAction:sel!(jumpToSetting:)];
             let _: () = msg_send![root, addSubview:&*menu];
-            divider(root, 232., 69., width - 270.);
+            divider(
+                root,
+                232.,
+                69. + super::permission_extra_height(),
+                width - 270.,
+            );
         }
     }
 

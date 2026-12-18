@@ -279,6 +279,8 @@ Para comprobar la vía directa, deja una única ventana en el perfil desechable 
 
 ### Comprobar la transición opcional
 
+En macOS 27.3 o posterior, contrasta el estado de Grabación de pantalla al pie de Ajustes con los campos independientes `requested` y `capture` de Copiar diagnóstico. El permiso se consulta sin solicitarlo al abrir Ajustes y se actualiza con el temporizador de la ventana visible. Comprueba los textos con el efecto desactivado y activado. No restablezcas permisos para probar una combinación ausente.
+
 Con la instancia habitual cerrada, el ratón y el teclado libres, dos escritorios normales en la principal y permisos de Accesibilidad y Grabación de pantalla para el proceso de prueba, ejecuta desde la raíz del proyecto en macOS 27.3 o posterior.
 
 ```sh

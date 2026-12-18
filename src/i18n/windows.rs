@@ -1,5 +1,11 @@
 pub(super) fn english(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Grabación de pantalla…" => "Screen Recording…",
+        "○ Accesibilidad pendiente" => "○ Accessibility required",
+        "● Grabación de pantalla autorizada" => "● Screen Recording allowed",
+        "● Grabación permitida · efecto desactivado" => "● Recording allowed · effect off",
+        "○ Falta permiso para ocultar el recorrido" => "○ Permission needed to hide transitions",
+        "○ Grabación de pantalla opcional" => "○ Screen Recording optional",
         "Ocultar el recorrido entre escritorios" => "Hide desktop transitions when moving windows",
         "Permiso…" => "Permission…",
         "Grabación de pantalla autorizada." => "Screen Recording is allowed.",

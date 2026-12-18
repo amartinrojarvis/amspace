@@ -165,6 +165,7 @@ pub struct Pending {
     journey: Option<Journey>,
     instant: bool,
     cover: Option<veil::Veil>,
+    revealed: bool,
     background: Option<BackgroundPlacement>,
     background_windows: Vec<KeyboardPlacement>,
     configuration: Vec<ScreenGeometry>,
@@ -468,7 +469,16 @@ impl Pending {
             original,
             fixed,
         )?;
-        let mut background_windows = manager.keyboard_transfer_windows(&plan);
+
+        // Keep AX inventory before the final guard on automatic transfers.
+        // On keyboard sends defer it until capture has started, and skip it
+        // entirely for a single window that reconciles on entry.
+        let defer_tiles = interactive && !monitor && mode != Mode::DragFixture;
+        let mut background_windows = if defer_tiles {
+            Vec::new()
+        } else {
+            manager.keyboard_transfer_windows(&plan)
+        };
         if automatic
             && (spaces::window_space(id) != Some(source.1)
                 || ws::owned_visible_frame(pid, id).is_none()
@@ -510,9 +520,6 @@ impl Pending {
                 && single::try_send(pid, id, source, destination.1)?
             {
                 instant = true;
-                // Hidden geometry writes can pull the window back. Reconcile
-                // the layout when the user next visits the destination.
-                background_windows.clear();
             } else {
                 journey = Some(Journey::Dock(dock::Carry::begin(
                     pid,
@@ -524,6 +531,9 @@ impl Pending {
                     smooth,
                 )?));
             }
+        }
+        if defer_tiles && !instant {
+            background_windows = manager.keyboard_transfer_windows(&plan);
         }
         if destination.1 != source.1 && !interactive && !request(id, destination.1) {
             return Err("macOS no ha aceptado la solicitud de traslado.");
@@ -539,6 +549,7 @@ impl Pending {
             journey,
             instant,
             cover: None,
+            revealed: false,
             started: Instant::now(),
             geometry_started: None,
             attempts: 0,
@@ -562,6 +573,8 @@ impl Pending {
         // A temporary faster tick during a keyboard transfer only.
         match &self.journey {
             Some(Journey::Diagnostic(slide)) if slide.veil.is_none() => 0.050,
+            Some(Journey::Dock(_)) => 0.012,
+            None if self.cover.is_some() => 0.012,
             None if !self.instant => 0.050,
             _ => 0.020,
         }
@@ -573,7 +586,7 @@ impl Pending {
         }
     }
     pub(crate) fn covered(&self) -> bool {
-        self.cover.is_some()
+        self.revealed || self.cover.is_some()
     }
     pub fn arrived(&self) -> bool {
         self.configuration_matches()
@@ -704,6 +717,12 @@ impl Pending {
         if !self.confirmation.observe(true) {
             return Progress::Waiting;
         }
+        // Release the visual cover as soon as arrival is confirmed. Do not
+        // wait on slow AX calls for unrelated hidden tiles.
+        if let Some(mut cover) = self.cover.take() {
+            cover.confirmed = true;
+            self.revealed = true;
+        }
         if !self
             .background
             .get_or_insert_with(BackgroundPlacement::default)
@@ -711,9 +730,7 @@ impl Pending {
         {
             return Progress::Waiting;
         }
-        if let Some(cover) = &mut self.cover {
-            cover.confirmed = true;
-        }
+
         Progress::Arrived
     }
 }
