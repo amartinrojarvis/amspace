@@ -46,6 +46,7 @@ unsafe extern "C" {
     fn AXUIElementGetPid(element: Cf, pid: *mut i32) -> i32;
     fn AXUIElementSetMessagingTimeout(element: Cf, seconds: f32) -> i32;
     fn AXUIElementSetAttributeValue(element: Cf, name: Cf, value: Cf) -> i32;
+    fn AXUIElementCopyActionNames(element: Cf, result: *mut Cf) -> i32;
     fn AXUIElementPerformAction(element: Cf, action: Cf) -> i32;
     fn AXUIElementGetTypeID() -> usize;
     fn AXValueGetTypeID() -> usize;
@@ -862,7 +863,11 @@ pub(crate) fn reported_position_size(window: Cf) -> Option<(NSPoint, NSSize)> {
     position_size_checked(window, &mut false)
 }
 
-fn decode_geometry(p: Cf, s: Cf) -> Option<(NSPoint, NSSize)> {
+fn decode_geometry(p: Cf, s: Cf) -> Option<Geometry> {
+    decode_rect(p, s).filter(|(_, size)| size.width > 40. && size.height > 40.)
+}
+
+fn decode_rect(p: Cf, s: Cf) -> Option<Geometry> {
     let mut point = NSPoint::new(0., 0.);
     let mut size = NSSize::new(0., 0.);
     let valid = unsafe {
@@ -878,10 +883,55 @@ fn decode_geometry(p: Cf, s: Cf) -> Option<(NSPoint, NSSize)> {
         && point.y.is_finite()
         && size.width.is_finite()
         && size.height.is_finite()
-        && size.width > 40.
-        && size.height > 40.)
+        && size.width > 0.
+        && size.height > 0.)
         .then_some((point, size))
 }
+// Some custom title bars expose both tabs and the trailing spacer as
+// actionless AXGroups. Only the spacer ends at the window edge inside a
+// wider title strip. In particular a tab overlay spans its entire parent.
+fn trailing_spacer(point: NSPoint, window: Geometry, bar: Geometry, gap: Geometry) -> bool {
+    let (w, ws) = window;
+    let (b, bs) = bar;
+    let (g, gs) = gap;
+    let right = w.x + ws.width;
+    b.y == w.y
+        && g.y == w.y
+        && (20.0..=60.0).contains(&bs.height)
+        && gs.height == bs.height
+        && b.x >= w.x
+        && b.x <= w.x + 120.
+        && g.x >= b.x + 24.
+        && b.x + bs.width == right
+        && g.x + gs.width == right
+        && point.x >= g.x + 5.
+        && point.x < right - 26.
+        && point.y >= g.y
+        && point.y < g.y + gs.height
+}
+
+fn title_spacer(hit: Cf, window: Cf, point: NSPoint) -> Option<bool> {
+    let rect = |el| decode_rect(attr(el, "AXPosition")?.0, attr(el, "AXSize")?.0);
+    let parent = attr(hit, "AXParent")?;
+    if unsafe { CFGetTypeID(parent.0) != AXUIElementGetTypeID() }
+        || !equals_text(attr(parent.0, "AXRole")?.0, "AXGroup")
+        || !trailing_spacer(
+            point,
+            reported_position_size(window)?,
+            rect(parent.0)?,
+            rect(hit)?,
+        )
+        || checked_array(attr(hit, "AXChildren")?.0)?.len() != 0
+    {
+        return None;
+    }
+    let mut names = ptr::null();
+    if unsafe { AXUIElementCopyActionNames(hit, &mut names) } != 0 {
+        return None;
+    }
+    Some(checked_array(Owned::new(names)?.0)?.len() == 0)
+}
+
 pub(crate) fn title_hit(point: NSPoint, pid: i32, id: u32) -> bool {
     let Some(root) = Owned::new(unsafe { AXUIElementCreateSystemWide() }) else {
         return false;
@@ -912,6 +962,7 @@ pub(crate) fn title_hit(point: NSPoint, pid: i32, id: u32) -> bool {
     // Exclude tabs, buttons, text fields and custom content.
     equals_text(role.0, "AXWindow")
         || equals_text(role.0, "AXToolbar")
+        || (equals_text(role.0, "AXGroup") && title_spacer(hit.0, window.0, point) == Some(true))
         || (equals_text(role.0, "AXStaticText")
             && attr(window.0, "AXTitleUIElement").is_some_and(|t| unsafe { CFEqual(t.0, hit.0) }))
 }
@@ -1474,6 +1525,27 @@ fn apply_frame(mut size: impl FnMut() -> bool, mut position: impl FnMut() -> boo
 #[cfg(test)]
 mod placement_tests {
     use super::*;
+    #[test]
+    fn only_a_trailing_title_spacer_can_extend_the_grip_area() {
+        let rect = |x, y, w, h| (NSPoint::new(x, y), NSSize::new(w, h));
+        let win = rect(-1060., 41., 1060., 613.);
+        for height in [40., 41.] {
+            let bar = rect(-974., 41., 974., height);
+            let gap = rect(-42., 41., 42., height);
+            let tab = rect(-946., 41., 870., height);
+            let test = |x, parent, child| trailing_spacer(NSPoint::new(x, 51.), win, parent, child);
+            assert!(test(-32., bar, gap));
+            assert!(test(-400., bar, rect(-656., 41., 656., height)));
+            assert!(!test(-32., win, win));
+            assert!(!test(-32., bar, bar));
+            assert!(!test(-400., tab, tab));
+            assert!(!test(-400., bar, tab));
+            assert!(!test(-42., bar, gap));
+            assert!(!test(-25., bar, gap));
+            assert!(!test(-32., bar, rect(-42., 50., 42., height)));
+        }
+    }
+
     #[test]
     fn scan_timeouts_are_local_and_invalid_elements_do_not_imply_a_hung_owner() {
         assert_eq!(ReadBudget::for_attempt(0).seconds(), 0.012);

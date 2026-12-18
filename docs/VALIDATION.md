@@ -1,3 +1,10 @@
+## AMSpace 1.2.5 (153) · Barras personalizadas y traslado por teclado · 18 de diciembre de 2026
+
+- En macOS 27.3 (26C62), Apple Silicon, la 1.2.4 registró tres atajos entregados para la misma ventana con fallo antes del salto. Se reprodujo con ⌃⌘3 simulado en una instancia aislada de Herdr con perfil temporal. Al desplazar el puntero 7, 12 y 14 puntos, la ventana se movió 0, 5 y 7 respectivamente. La misma ventana (PID 18455, ID 8412) pasó del Space nativo 1 al 6 con la extensión del gesto. Otras dos instancias temporales alcanzaron los Spaces 5 y 6 mediante ⌃⌘2 y ⌃⌘3.
+- En Chrome con diez pestañas temporales, el grupo AX que cubría las pestañas y el hueco de 42 puntos a la derecha carecían de acciones. Se distinguieron mediante la geometría del contenedor. Con la corrección, Chrome (ID 8729) y Brave (ID 8787) llegaron al Space 6 desde el 1 mediante ⌃⌘3 simulado. En ambos casos se observó la extensión, la misma identidad nativa, el marco de destino por AX, la vuelta al origen y el cursor restaurado sin botones ni modificadores pulsados.
+- En la primera prueba de cancelación inmediata con ventana inmóvil el botón se soltó pero el cursor quedó en el último punto. Quartz aún estaba entregando el movimiento. Tras acotar esa espera pasaron tres cancelaciones consecutivas alternando posición normal y esquina del mosaico. Se comprobó también que una ventana inmóvil agota el gesto sin cambiar de escritorio.
+- Las pruebas emplearon ventanas desechables, perfiles aislados y eventos Quartz en la sesión gráfica. No demuestran compatibilidad con todas las barras ni con Intel físico. El envío exige un título identificable, foco, permiso de Accesibilidad y atajos de Mission Control activos.
+
 ## AMSpace 1.2.4 (152) · Envío por atajo en macOS 27.3 · 18 de diciembre de 2026
 
 - La instancia instalada de 1.2.3 registró cinco entregas de cinco atajos. Los tres intentos completos conservados en el historial llegaron al arrastre de la misma ventana del mosaico, sin confirmar el desplazamiento previo a la primera flecha. El historial no identifica por qué esa aplicación rechazó el gesto.

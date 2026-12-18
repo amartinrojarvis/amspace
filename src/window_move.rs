@@ -705,7 +705,9 @@ pub fn run_transfer_fixture() {
         let _: () = msg_send![&window,setReleasedWhenClosed:false];
         let _: () = msg_send![&window,setCollectionBehavior:0usize];
         if manual {
-            if custom {
+            if std::env::args().any(|a| a == "--stationary-fixture") {
+                let _: () = msg_send![&window,setMovable:false];
+            } else if custom {
                 let _: () = msg_send![&window,setMovable:false];
                 let _: () = msg_send![&window,setAcceptsMouseMovedEvents:true];
             }
@@ -782,7 +784,11 @@ pub fn check_native_bridge() -> Result<(), String> {
             .arg("--space-transfer-fixture")
             .args(manual.then_some("--manual-fixture"))
             .args(std::env::args().filter(|a| {
-                manual && matches!(a.as_str(), "--corner-fixture" | "--custom-title-fixture")
+                manual
+                    && matches!(
+                        a.as_str(),
+                        "--corner-fixture" | "--custom-title-fixture" | "--stationary-fixture"
+                    )
             }))
             .stdout(std::process::Stdio::piped())
             .spawn()

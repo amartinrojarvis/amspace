@@ -140,7 +140,7 @@ fn title_point(
     [0.5, 0.7, 0.35, 0.85, 0.55]
         .into_iter()
         .map(|f| width * f)
-        .chain([110., width - 45.])
+        .chain([110., width - 45., width - 32.])
         .map(|x| NSPoint::new((frame.origin.x + x).round(), frame.origin.y + 10.))
         .find(|p| {
             p.x >= frame.origin.x + 85.
@@ -153,8 +153,8 @@ fn title_point(
         })
 }
 
-// Two short samples allow a custom bar to start tracking. Keep the final
-// movement below the mosaic gap but clearly outside rounding tolerance.
+// Keep the initial displacement below the mosaic gap, but clearly outside
+// rounding tolerance. An unmoved window may need one further sample.
 fn grip_path(point: NSPoint, left: bool) -> [NSPoint; 4] {
     let direction = if left { -1. } else { 1. };
     [0., 1., 2., 7.].map(|dx| NSPoint::new(point.x + direction * dx, point.y))
@@ -164,10 +164,44 @@ fn moved_frame(mut frame: NSRect, from: NSPoint, to: NSPoint) -> NSRect {
     frame
 }
 
+#[derive(Debug, PartialEq)]
+enum GripAction {
+    Wait,
+    Extend(NSPoint),
+    Held(NSPoint),
+    Reject,
+}
+
+// Some custom bars start a native drag at the threshold instead of at
+// mouse-down. Keep holding the same button and measure from that point.
+fn observe_grip(
+    frame: NSRect,
+    actual: NSRect,
+    start: NSPoint,
+    threshold: NSPoint,
+    cursor: NSPoint,
+    elapsed: Duration,
+) -> GripAction {
+    if frame_matches(actual, moved_frame(frame, start, cursor)) {
+        return GripAction::Held(start);
+    }
+    if cursor != threshold && frame_matches(actual, moved_frame(frame, threshold, cursor)) {
+        return GripAction::Held(threshold);
+    }
+    if elapsed > Duration::from_millis(300) {
+        return GripAction::Reject;
+    }
+    if cursor == threshold && actual == frame && elapsed >= Duration::from_millis(100) {
+        return GripAction::Extend(NSPoint::new(cursor.x + threshold.x - start.x, cursor.y));
+    }
+    GripAction::Wait
+}
+
 #[derive(Debug)]
 enum Phase {
     Hovering,
     Gripping(usize),
+    Extended(NSPoint),
     Crossing,
     Aligning,
     Released,
@@ -191,6 +225,16 @@ pub(super) struct Slide {
 }
 impl Drop for Slide {
     fn drop(&mut self) {
+        // Quartz posts asynchronously. If cancelled in the very tick that
+        // extended the drag, don't release at the previous sample. Never
+        // wait on another position or restore a pointer the user took over.
+        if matches!(self.phase, Phase::Extended(_)) {
+            while self.since.elapsed() < Duration::from_millis(8)
+                && tile_manager::pointer().is_some_and(|p| close(p, self.grip[3]))
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
         self.release();
         self.restore_cursor();
     }
@@ -209,6 +253,7 @@ impl Slide {
     fn expected_cursor(&self) -> NSPoint {
         match self.phase {
             Phase::Gripping(i) => self.grip[i],
+            Phase::Extended(p) => p,
             Phase::Crossing => self.grip[3],
             Phase::Hovering | Phase::Aligning | Phase::Released | Phase::Returning => self.grip[0],
         }
@@ -342,7 +387,11 @@ impl Slide {
             .current;
         if matches!(
             self.phase,
-            Phase::Hovering | Phase::Gripping(_) | Phase::Released | Phase::Aligning
+            Phase::Hovering
+                | Phase::Gripping(_)
+                | Phase::Extended(_)
+                | Phase::Released
+                | Phase::Aligning
         ) && elapsed < Duration::from_millis(35)
         {
             return Ok(false);
@@ -388,30 +437,55 @@ impl Slide {
                 self.phase = Phase::Gripping(0);
                 self.since = Instant::now();
             }
-            Phase::Gripping(i) => {
-                if visible != self.steps[0] || spaces::window_space(self.id) != Some(visible) {
+            Phase::Gripping(_) | Phase::Extended(_) => {
+                if visible != self.steps[0]
+                    || spaces::window_space(self.id) != Some(visible)
+                    || crate::ui::geometry_barrier_pending()
+                {
                     return Err(stop);
                 }
                 let actual = ws::bounds(self.id).ok_or(stop)?;
-                let target = moved_frame(self.frame, self.grip[0], expected);
-                if let Some(&next) = self.grip.get(i + 1) {
-                    if !frame_matches(actual, self.frame) || crate::ui::geometry_barrier_pending() {
-                        return Err(stop);
+                let (next, phase) = match self.phase {
+                    Phase::Gripping(i) if i + 1 < self.grip.len() => {
+                        if !frame_matches(actual, self.frame) {
+                            return Err(stop);
+                        }
+                        (self.grip[i + 1], Phase::Gripping(i + 1))
                     }
-                    let drag = drag_event(expected, next).ok_or(stop)?;
-                    unsafe {
-                        CGEventPost(0, drag.0);
-                    }
-                    self.phase = Phase::Gripping(i + 1);
-                    self.since = Instant::now();
-                } else if frame_matches(actual, target) {
-                    self.hop(false)?;
-                } else if elapsed > Duration::from_millis(300) {
-                    if std::env::var_os("AMSPACE_TRACE_TRANSFERS").is_some() {
-                        eprintln!("drag expected={target:?} actual={actual:?}");
-                    }
-                    return Err(crate::i18n::tr(STUCK));
+                    _ => match observe_grip(
+                        self.frame,
+                        actual,
+                        self.grip[0],
+                        self.grip[3],
+                        expected,
+                        elapsed,
+                    ) {
+                        GripAction::Wait => return Ok(false),
+                        GripAction::Reject => {
+                            if std::env::var_os("AMSPACE_TRACE_TRANSFERS").is_some() {
+                                eprintln!(
+                                    "drag origin={:?} cursor={expected:?} actual={actual:?}",
+                                    self.frame
+                                );
+                            }
+                            return Err(crate::i18n::tr(STUCK));
+                        }
+                        GripAction::Extend(next) => (next, Phase::Extended(next)),
+                        GripAction::Held(anchor) => {
+                            // Align with the actual grab point after crossing.
+                            self.grip[0] = anchor;
+                            self.grip[3] = expected;
+                            self.hop(false)?;
+                            return Ok(false);
+                        }
+                    },
+                };
+                let drag = drag_event(expected, next).ok_or(stop)?;
+                unsafe {
+                    CGEventPost(0, drag.0);
                 }
+                self.phase = phase;
+                self.since = Instant::now();
             }
             Phase::Crossing | Phase::Returning => {
                 let back = matches!(self.phase, Phase::Returning);
@@ -509,6 +583,7 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
     if control() {
         return Err("Suelta Control antes de iniciar el diagnóstico.".into());
     }
+    let stationary = std::env::args().any(|a| a == "--stationary-fixture");
     let cancel = std::env::args().any(|a| a == "--cancel-fixture");
     let suite =
         objc2_foundation::NSString::from_str(&format!("amspace.manual.{}", std::process::id()));
@@ -533,6 +608,31 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
         )?;
         if !pending.background_windows.is_empty() {
             return Err("El diagnóstico no admite escrituras de fondo.".into());
+        }
+        if stationary {
+            let mut extended = false;
+            loop {
+                wait(0.05);
+                match pending.poll() {
+                    Progress::Waiting => {
+                        let slide = pending.slide.as_ref().ok_or("Falta el arrastre manual.")?;
+                        match slide.phase {
+                            Phase::Hovering | Phase::Gripping(_) => (),
+                            Phase::Extended(_) => {
+                                extended = true;
+                                if cancel {
+                                    return Ok(());
+                                }
+                            }
+                            _ => return Err("Se ordenó un salto con la ventana inmóvil.".into()),
+                        }
+                    }
+                    Progress::Failed(reason) if extended && reason == crate::i18n::tr(STUCK) => {
+                        return Ok(());
+                    }
+                    other => return Err(format!("Ventana inmóvil: {other:?}")),
+                }
+            }
         }
         if cancel {
             wait(0.06);
@@ -574,9 +674,9 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
         return Err("Control quedó pulsado al terminar el traslado.".into());
     }
     result?;
-    let expected = if cancel { source } else { target };
+    let expected = if cancel || stationary { source } else { target };
     if after == Some(expected)
-        && back == (stay || cancel)
+        && back == (stay || cancel || stationary)
         && ws::bounds(id).is_some_and(|r| frame_matches(r, before))
         && tile_manager::pointer().is_some_and(|p| close(p, pointer))
         && !crate::tile_mouse::primary_button_down()
@@ -608,6 +708,10 @@ mod tests {
             title_point(frame, area, |p| p.x < 1440.),
             Some(NSPoint::new(1395., 51.))
         );
+        assert_eq!(
+            title_point(frame, area, |p| p.x >= 2513.),
+            Some(NSPoint::new(2518., 51.))
+        );
         assert!(title_point(frame, area, |_| false).is_none());
         assert!(title_point(rect(10., 41., 100., 210.), area, |_| panic!()).is_none());
         assert!(title_point(rect(10., 29., 600., 300.), area, |_| panic!()).is_none());
@@ -636,6 +740,73 @@ mod tests {
             resized.size.width += 5.;
             assert!(!frame_matches(resized, target));
             assert!(!frame_matches(moved_frame(frame, path[3], start), target));
+        }
+    }
+
+    #[test]
+    fn delayed_title_drag_uses_the_threshold_as_its_anchor_in_both_directions() {
+        let frame = rect(1285., 713., 1265., 662.);
+        let start = NSPoint::new(1918., 723.);
+        for left in [true, false] {
+            let threshold = grip_path(start, left)[3];
+            let observe = |actual, cursor, ms| {
+                observe_grip(
+                    frame,
+                    actual,
+                    start,
+                    threshold,
+                    cursor,
+                    Duration::from_millis(ms),
+                )
+            };
+            let moved = moved_frame(frame, start, threshold);
+            assert_eq!(observe(moved, threshold, 55), GripAction::Held(start));
+            assert_eq!(observe(frame, threshold, 55), GripAction::Wait);
+            let GripAction::Extend(next) = observe(frame, threshold, 110) else {
+                panic!("a stationary window should get one additional drag sample");
+            };
+            assert_eq!(next.x - threshold.x, threshold.x - start.x);
+            assert_eq!(next.y, start.y);
+            // A custom title can start moving after the first seven points.
+            assert_eq!(observe(moved, next, 55), GripAction::Held(threshold));
+            assert_eq!(moved_frame(moved, next, threshold), frame);
+            // An ordinary window with delayed compositor feedback can also
+            // report the full displacement. Its original anchor still applies.
+            let full = moved_frame(frame, start, next);
+            assert_eq!(observe(full, next, 55), GripAction::Held(start));
+            assert_eq!(moved_frame(full, next, start), frame);
+        }
+    }
+
+    #[test]
+    fn stationary_or_unexpected_motion_never_authorizes_a_hop_or_repeated_extension() {
+        let frame = rect(10., 41., 1265., 662.);
+        let start = NSPoint::new(643., 51.);
+        let first = grip_path(start, false)[3];
+        let last = NSPoint::new(657., 51.);
+        let observe = |actual, cursor, ms| {
+            observe_grip(
+                frame,
+                actual,
+                start,
+                first,
+                cursor,
+                Duration::from_millis(ms),
+            )
+        };
+        assert_eq!(observe(frame, first, 301), GripAction::Reject);
+        assert_eq!(observe(frame, last, 110), GripAction::Wait);
+        assert_eq!(observe(frame, last, 301), GripAction::Reject);
+        for changed in [
+            rect(9., 41., 1265., 662.),
+            rect(10., 41., 1264., 662.),
+            rect(17., 48., 1265., 662.),
+            rect(17., 41., 1258., 662.),
+        ] {
+            for cursor in [first, last] {
+                assert_eq!(observe(changed, cursor, 110), GripAction::Wait);
+                assert_eq!(observe(changed, cursor, 301), GripAction::Reject);
+            }
         }
     }
 
