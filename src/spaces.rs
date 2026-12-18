@@ -152,6 +152,8 @@ mod tests {
                 ]"#,
             );
             let resolve = |identifier| number(identifier).map(|id| id as u32);
+            assert_eq!(global_index(displays.0, 20), Some(2));
+            assert_eq!(global_index(displays.0, 77), None);
             let primary = || desktops_from_snapshot(displays.0, 5, resolve);
             assert_eq!(primary().next(), Some(10));
             assert_eq!(primary().nth(1), Some(20));
@@ -417,7 +419,7 @@ fn single_window_space(values: Cf) -> Option<u64> {
 /// Read all memberships for previews, including windows pinned to several Spaces.
 pub fn window_spaces(id: u32) -> Option<Vec<u64>> {
     let values = copy_window_spaces(id)?;
-    array(values.0)
+    crate::accessibility::checked_array(values.0)?
         .map(|value| number(value).map(|id| id as u64))
         .collect()
 }
@@ -608,6 +610,32 @@ fn settings_rows(displays: Cf) -> Vec<SettingsDesktop> {
         }
     }
     rows
+}
+
+/// Mission Control's numbered system shortcuts count normal desktops across
+/// displays. Do not renumber around malformed, duplicate or unrecognized rows.
+pub(crate) fn mission_control_index(id: u64) -> Option<usize> {
+    let api = api()?;
+    let displays = Owned::new(unsafe { (api.displays)((api.connection)()) })?;
+    global_index(displays.0, id)
+}
+fn global_index(displays: Cf, target: u64) -> Option<usize> {
+    let mut ids = Vec::new();
+    for display in crate::accessibility::checked_array(displays)? {
+        for space in crate::accessibility::checked_array(get(display, ns_string!("Spaces")))? {
+            match number(get(space, ns_string!("type")))? {
+                4 => continue,
+                0 => {}
+                _ => return None,
+            }
+            let id = positive_space(get(space, ns_string!("ManagedSpaceID")))?;
+            if ids.contains(&id) {
+                return None;
+            }
+            ids.push(id);
+        }
+    }
+    ids.iter().position(|&id| id == target)
 }
 
 /// Desktop numbering follows Mission Control on the requested physical screen.

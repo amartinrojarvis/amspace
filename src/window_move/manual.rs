@@ -1,10 +1,9 @@
-//! Foreground-only title drag with the user's enabled Mission Control arrows.
+//! Legacy title-drag diagnostic and shared route / placement checks.
 //! No event is posted for automatic rules, scenes or hidden windows.
 use super::*;
 use objc2_foundation::{NSPoint, NSProcessInfo};
 
 unsafe extern "C" {
-    fn CGEventCreateKeyboardEvent(src: ax::Cf, key: u16, down: bool) -> ax::Cf;
     fn CGEventCreateMouseEvent(source: ax::Cf, kind: u32, p: NSPoint, button: u32) -> ax::Cf;
     fn CGEventSetLocation(event: ax::Cf, p: NSPoint);
     fn CGEventSetIntegerValueField(event: ax::Cf, field: u32, value: i64);
@@ -15,39 +14,17 @@ unsafe extern "C" {
     fn CGWarpMouseCursorPosition(p: NSPoint) -> i32;
     fn CGPreflightPostEventAccess() -> bool;
 }
-const ARROWS: &str = "Activa Control + ← y Control + → en los atajos de Mission Control.";
-const STOP: &str = "Traslado interrumpido. Comprueba el escritorio de la ventana.";
+pub(super) const ARROWS: &str =
+    "Activa Control + ← y Control + → en los atajos de Mission Control.";
+pub(super) const STOP: &str = "Traslado interrumpido. Comprueba el escritorio de la ventana.";
 const TITLE: &str = "No se encontró una zona libre en la barra de título.";
 const STUCK: &str = "La ventana no siguió el arrastre. No se cambió de escritorio.";
-const FLAGS: u64 = 0x840000; // Control + numeric pad (arrows)
 pub(super) fn required() -> bool {
     let v = NSProcessInfo::processInfo().operatingSystemVersion();
     (v.majorVersion, v.minorVersion) >= (27, 3)
 }
 fn arrows() -> bool {
-    type Read = unsafe extern "C" fn(i32, *mut u16, *mut u16, *mut u32) -> i32;
-    type On = unsafe extern "C" fn(i32) -> bool;
-    static API: OnceLock<Option<(Read, On)>> = OnceLock::new();
-    let Some((read, on)) = API.get_or_init(|| unsafe {
-        let a = libc::dlsym(libc::RTLD_DEFAULT, c"CGSGetSymbolicHotKeyValue".as_ptr());
-        let b = libc::dlsym(libc::RTLD_DEFAULT, c"CGSIsSymbolicHotKeyEnabled".as_ptr());
-        if a.is_null() || b.is_null() {
-            return None;
-        }
-        Some((
-            std::mem::transmute::<*mut libc::c_void, Read>(a),
-            std::mem::transmute::<*mut libc::c_void, On>(b),
-        ))
-    }) else {
-        return false;
-    };
-    [(79, 123), (81, 124)].into_iter().all(|(id, code)| unsafe {
-        let (mut ch, mut key, mut flags) = (0, 0, 0);
-        on(id)
-            && read(id, &mut ch, &mut key, &mut flags) == 0
-            && key == code
-            && u64::from(flags) == FLAGS
-    })
+    keys::arrow(false).is_some() && keys::arrow(true).is_some()
 }
 fn mouse(kind: u32, p: NSPoint) -> Option<ax::Owned> {
     unsafe {
@@ -68,25 +45,11 @@ fn arrow(right: bool) -> Result<(), &'static str> {
     if !arrows() {
         return Err(crate::i18n::tr(ARROWS));
     }
-    let key = if right { 124 } else { 123 };
-    unsafe {
-        let make = |down| {
-            ax::Owned::new(CGEventCreateKeyboardEvent(std::ptr::null(), key, down))
-                .ok_or(crate::i18n::tr(STOP))
-        };
-        // Leaving Control on the synthetic key-up latches it in the session
-        // after the last return hop. Preserve the flags preceding this pair.
-        let prior = CGEventSourceFlagsState(0);
-        let down = make(true)?;
-        let up = make(false)?;
-        CGEventSetFlags(down.0, FLAGS);
-        CGEventSetFlags(up.0, prior);
-        CGEventPost(0, down.0);
-        CGEventPost(0, up.0);
-    }
-    Ok(())
+    keys::arrow(right)
+        .is_some_and(keys::Key::post)
+        .then_some(())
+        .ok_or(crate::i18n::tr(STOP))
 }
-
 fn close(a: NSPoint, b: NSPoint) -> bool {
     (a.x - b.x).abs().max((a.y - b.y).abs()) <= 2.
 }
@@ -112,7 +75,7 @@ fn route(ids: &[u64], from: u64, to: u64) -> Option<Vec<u64>> {
     }
     Some(r)
 }
-fn path(display: u32, from: u64, to: u64) -> Option<(Vec<u64>, bool)> {
+pub(super) fn path(display: u32, from: u64, to: u64) -> Option<(Vec<u64>, bool)> {
     let ids = spaces::desktop_ids_for_display(display);
     let steps = route(&ids, from, to)?;
     let right = ids.iter().position(|&i| i == to)? > ids.iter().position(|&i| i == from)?;
@@ -122,7 +85,7 @@ fn path(display: u32, from: u64, to: u64) -> Option<(Vec<u64>, bool)> {
         .then_some((steps, right))
 }
 
-fn crossing(visible: u64, from: u64, to: u64, seen: bool) -> Option<bool> {
+pub(super) fn crossing(visible: u64, from: u64, to: u64, seen: bool) -> Option<bool> {
     match visible {
         v if v == to => Some(true),
         v if v == from && !seen => Some(false),
@@ -233,6 +196,37 @@ fn take_arrival(
 ) -> Option<KeyboardPlacement> {
     let index = placements.iter().position(|p| p.pid == pid && p.id == id)?;
     Some(placements.remove(index))
+}
+
+pub(super) fn place_arrival(
+    placements: &mut Vec<KeyboardPlacement>,
+    pid: i32,
+    id: u32,
+    (display, target): Workspace,
+) -> Result<bool, &'static str> {
+    let stop = crate::i18n::tr(STOP);
+    // Resize only this tile before returning. A hidden AX
+    // write can pull the window back to the active Space.
+    if let Some(tile) = take_arrival(placements, pid, id) {
+        let valid = || {
+            !crate::focus::secure_input()
+                && !crate::desktop_mode::active()
+                && !crate::ui::geometry_barrier_pending()
+                && !crate::tile_mouse::primary_button_down()
+                && ws::owner_pid(id) == Some(pid)
+                && ax::window_id(tile.element.0) == Some(id)
+                && spaces::window_space(id) == Some(target)
+                && spaces::visible_desktops().contains(&(display, target))
+        };
+        if !valid() || !ax::tileable(tile.element.0) {
+            return Err(stop);
+        }
+        if !ws::bounds(id).is_some_and(|r| frame_matches(r, tile.target)) {
+            ax::set_frame_while(tile.element.0, tile.target, valid);
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[derive(Debug)]
@@ -673,25 +667,7 @@ impl Slide {
                 if !self.stay {
                     return Ok(true);
                 }
-                // Resize only this tile before returning. A hidden AX
-                // write can pull the window back to the active Space.
-                if let Some(tile) = take_arrival(placements, self.pid, self.id) {
-                    let valid = || {
-                        !crate::focus::secure_input()
-                            && !crate::desktop_mode::active()
-                            && !crate::ui::geometry_barrier_pending()
-                            && !crate::tile_mouse::primary_button_down()
-                            && ws::owner_pid(self.id) == Some(self.pid)
-                            && ax::window_id(tile.element.0) == Some(self.id)
-                            && spaces::window_space(self.id) == Some(target)
-                            && spaces::visible_desktops().contains(&(self.display, target))
-                    };
-                    if !valid() || !ax::tileable(tile.element.0) {
-                        return Err(stop);
-                    }
-                    if !ws::bounds(self.id).is_some_and(|r| frame_matches(r, tile.target)) {
-                        ax::set_frame_while(tile.element.0, tile.target, valid);
-                    }
+                if place_arrival(placements, self.pid, self.id, (self.display, target))? {
                     self.since = Instant::now();
                     return Ok(false);
                 }
@@ -751,20 +727,28 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
             .iter()
             .position(|&i| i == target)
             .ok_or("Destino no disponible")?;
-        let mut pending = Pending::start_expected(
+        let dock = std::env::args().any(|a| a == "--dock-fixture");
+        let mut pending = Pending::start_with(
             &mut Manager::default(),
             d,
             Destination::Space(index),
             Some((pid, id)),
+            if dock {
+                Mode::DockFixture
+            } else {
+                Mode::DragFixture
+            },
         )?;
         if !pending.background_windows.is_empty() {
             return Err("El diagnóstico no admite escrituras de fondo.".into());
         }
-        if smooth {
+        if dock && (!matches!(pending.journey, Some(Journey::Dock(_))) || stationary || cancel) {
+            return Err("Usa --dock-fixture sin --stationary-fixture ni --cancel-fixture.".into());
+        }
+        if !dock && smooth {
             let start = Instant::now();
             while pending
-                .slide
-                .as_ref()
+                .diagnostic()
                 .is_some_and(|s| matches!(s.phase, Phase::Preparing))
             {
                 wait(0.05);
@@ -772,15 +756,14 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
                     return Err("Se interrumpió la preparación.".into());
                 }
             }
-            if !pending.slide.as_ref().is_some_and(|s| s.veil.is_some()) {
+            if !pending.diagnostic().is_some_and(|s| s.veil.is_some()) {
                 return Err("Falta captura. Comprueba Grabación de pantalla.".into());
             }
             eprintln!("Capture ready {:?}", start.elapsed());
             wait(0.06);
             if !matches!(pending.poll(), Progress::Waiting)
                 || !pending
-                    .slide
-                    .as_ref()
+                    .diagnostic()
                     .is_some_and(|s| s.veil.is_some() && matches!(s.phase, Phase::Gripping(0)))
             {
                 return Err("No se mostró la transición.".into());
@@ -793,7 +776,7 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
                 wait(0.05);
                 match pending.poll() {
                     Progress::Waiting => {
-                        let slide = pending.slide.as_ref().ok_or("Falta el arrastre manual.")?;
+                        let slide = pending.diagnostic().ok_or("Falta el arrastre manual.")?;
                         match slide.phase {
                             Phase::Hovering | Phase::Gripping(_) => (),
                             Phase::Extended(_) => {
@@ -829,6 +812,11 @@ pub(super) fn check(pid: i32, id: u32, source: u64) -> Result<(), String> {
         }
         loop {
             wait(pending.tick_interval());
+            if dock
+                && (buttons_down() || tile_manager::pointer().is_none_or(|p| !close(p, pointer)))
+            {
+                return Err("El puntero o un botón cambió en la prueba del Dock.".into());
+            }
             match pending.poll() {
                 Progress::Waiting => (),
                 Progress::Arrived if pending.arrived() => {

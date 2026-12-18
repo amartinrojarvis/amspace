@@ -1,11 +1,11 @@
-AMSpace 1.2.7 — Transición opcional al enviar ventanas
+AMSpace 1.2.8 — Envía ventanas sin mover el puntero
 
-• En macOS 27.3 o posterior, Ajustes → Atajos permite ocultar el recorrido entre escritorios. Mantén activada la vuelta al origen para seguir en tu escritorio.
-• Si autorizas Grabación de pantalla, AMSpace usa una imagen temporal sin la ventana que envías. La descarta al terminar. No graba vídeo ni audio.
-• El traslado sigue usando el ratón. Espera al final del fundido antes de continuar. Sin permiso o si no se puede preparar la imagen, seguirás viendo los pasos.
+• En macOS 27.3 o posterior, usa tus atajos habituales. AMSpace ya no pulsa ni arrastra la barra de título.
+• Si mantienes la vuelta al origen y AMSpace confirma que la aplicación tiene una sola ventana sin asignar, puede enviarla sin cambiar de escritorio ni capturar la pantalla.
+• Si hay más ventanas o alguna duda, el Dock lleva solo la elegida. Puedes mover el puntero. Espera al final de la transición para hacer clic o escribir. En Ajustes → Atajos puedes ocultar el recorrido con el permiso de Grabación de pantalla.
 
 English
 
-• On macOS 27.3 or later, Settings → Shortcuts lets you hide desktop transitions when sending a window. Leave return to origin enabled to stay on your desktop.
-• With Screen Recording permission, AMSpace uses a temporary image excluding the window you send. It discards the image afterwards. No video or audio is recorded.
-• The move still uses the pointer. Wait for the fade to end before continuing. Without permission or if the image is unavailable, the desktop changes remain visible.
+• On macOS 27.3 or later, keep using your existing shortcuts. AMSpace no longer clicks or drags the title bar.
+• With return to origin enabled, an app with a single unassigned window can move without switching desktops or capturing the screen.
+• For multiple windows or uncertain cases, the Dock carries only the chosen window. You can move the pointer. Wait until the transition ends before clicking or typing. In Settings → Shortcuts, you can hide desktop changes with Screen Recording permission.

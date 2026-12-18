@@ -2694,7 +2694,7 @@ impl App {
                     root,
                     rect(18., 542., width - 36., 37.),
                     crate::i18n::tr(
-                        "Usa una imagen temporal en memoria. Sin permiso de Grabación de pantalla verás el recorrido. Deja el ratón libre hasta que termine.",
+                        "Si hace falta cambiar de escritorio, usa una imagen temporal en memoria. Sin permiso de Grabación de pantalla verás el recorrido.",
                     ),
                     11.,
                 );
@@ -2859,7 +2859,7 @@ impl App {
                 root,
                 rect(18., 8., width - 214., 44.),
                 crate::i18n::tr(if crate::window_move::interactive_moves() {
-                    "El envío usa la barra de título y Control + ←/→. Deja el ratón quieto durante el cambio."
+                    "Puedes mover el puntero. Si hay una transición, espera a que termine para hacer clic o escribir."
                 } else {
                     "Los escritorios se numeran por pantalla. Flotante y selector requieren Mosaico activo."
                 }),
@@ -4815,6 +4815,7 @@ impl App {
                     );
                 }
                 7 => {
+                    self.transfer = None;
                     let app: Obj = msg_send![class!(NSApplication), sharedApplication];
                     let _: () = msg_send![app,terminate:sender];
                 }
@@ -6448,6 +6449,11 @@ unsafe fn observe(center: Obj, target: Obj, name: &str, selector: Sel) {
         let _: () = msg_send![center,addObserver:target,selector:selector,name:&*NSString::from_str(name),object:ptr::null::<AnyObject>()];
     }
 }
+extern "C-unwind" fn will_terminate(_: Obj, _: Sel, _: Obj) {
+    // NSApplication can terminate without unwinding the main run loop.
+    // Balance any outstanding Dock hold before the process exits.
+    with_app(|app| app.transfer = None);
+}
 extern "C-unwind" fn quit(_: Obj, _: Sel, _: Obj) {
     unsafe {
         let app: Obj = msg_send![class!(NSApplication), sharedApplication];
@@ -6568,6 +6574,7 @@ unsafe fn controller() -> Retained<AnyObject> {
                 (sel!(wake:), wake),
                 (sel!(deliverPower:), deliver_power),
                 (sel!(quit:), quit),
+                (sel!(willTerminate:), will_terminate),
                 (sel!(settingsRefresh:), settings_refresh),
                 (sel!(activityStep:), activity::step),
                 (sel!(activityFade:), activity::fade),
@@ -6693,6 +6700,12 @@ pub fn run() {
             Retained::as_ptr(&target) as Obj,
             "NSApplicationDidBecomeActiveNotification",
             sel!(becameActive:),
+        );
+        observe(
+            center,
+            Retained::as_ptr(&target) as Obj,
+            "NSApplicationWillTerminateNotification",
+            sel!(willTerminate:),
         );
         let distributed: Obj = msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
         // Optional, undocumented invalidation only: never trust its payload.

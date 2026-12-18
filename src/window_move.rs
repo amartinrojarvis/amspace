@@ -17,7 +17,10 @@ use std::{
     sync::OnceLock,
     time::{Duration, Instant},
 };
+mod dock;
+mod keys;
 mod manual;
+mod single;
 pub(crate) mod veil;
 
 pub(crate) fn interactive_moves() -> bool {
@@ -112,6 +115,40 @@ fn geometry_retry_due(attempts: u8, elapsed: Option<Duration>) -> bool {
         && (elapsed.is_none()
             || (attempts == 1 && elapsed.is_some_and(|t| t >= Duration::from_millis(120))))
 }
+fn buttons_down() -> bool {
+    let n: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
+    n != 0
+}
+fn current_sender(pid: i32, id: u32, source: Workspace) -> bool {
+    let front: i32 = unsafe {
+        let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let app: Obj = msg_send![workspace, frontmostApplication];
+        if app.is_null() {
+            return false;
+        }
+        msg_send![app, processIdentifier]
+    };
+    front == pid
+        && ax::trusted()
+        && !crate::focus::secure_input()
+        && !crate::desktop_mode::active()
+        && !crate::ui::geometry_barrier_pending()
+        && ax::focused_id(pid) == Some(id)
+        && ws::owned_visible_frame(pid, id).is_some()
+        && spaces::window_space(id) == Some(source.1)
+        && spaces::visible_desktops().contains(&source)
+        && !buttons_down()
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Normal,
+    DockFixture,
+    DragFixture,
+}
+enum Journey {
+    Dock(dock::Carry),
+    Diagnostic(manual::Slide),
+}
 pub struct Pending {
     pub pid: i32,
     pub id: u32,
@@ -125,7 +162,8 @@ pub struct Pending {
     attempts: u8,
     confirmation: Confirmation,
     monitor: bool,
-    slide: Option<manual::Slide>,
+    journey: Option<Journey>,
+    instant: bool,
     cover: Option<veil::Veil>,
     background: Option<BackgroundPlacement>,
     background_windows: Vec<KeyboardPlacement>,
@@ -276,6 +314,15 @@ impl Pending {
         destination: Destination,
         expected: Option<(i32, u32)>,
     ) -> Result<Self, &'static str> {
+        Self::start_with(manager, defaults, destination, expected, Mode::Normal)
+    }
+    fn start_with(
+        manager: &mut Manager,
+        defaults: Obj,
+        destination: Destination,
+        expected: Option<(i32, u32)>,
+        mode: Mode,
+    ) -> Result<Self, &'static str> {
         if !ax::trusted() {
             return Err(crate::i18n::tr(
                 "Concede Accesibilidad para usar los atajos de ventanas.",
@@ -421,7 +468,7 @@ impl Pending {
             original,
             fixed,
         )?;
-        let background_windows = manager.keyboard_transfer_windows(&plan);
+        let mut background_windows = manager.keyboard_transfer_windows(&plan);
         if automatic
             && (spaces::window_space(id) != Some(source.1)
                 || ws::owned_visible_frame(pid, id).is_none()
@@ -442,19 +489,42 @@ impl Pending {
         }
         let follow =
             !automatic && !monitor && tile_manager::pref_or(defaults, "shortcuts.stay", 1) == 0;
-        let slide = if interactive && !monitor {
-            Some(manual::Slide::begin(
-                pid,
-                id,
-                original,
-                source,
-                destination.1,
-                !follow,
-                tile_manager::pref(defaults, veil::KEY) == 1,
-            )?)
-        } else {
-            None
-        };
+        let mut journey = None;
+        let mut instant = false;
+        if interactive && !monitor {
+            let smooth = tile_manager::pref(defaults, veil::KEY) == 1;
+            // Keep the old physical drag confined to its explicit regression
+            // harness. A refused keyboard move must never take the pointer.
+            if mode == Mode::DragFixture {
+                journey = Some(Journey::Diagnostic(manual::Slide::begin(
+                    pid,
+                    id,
+                    original,
+                    source,
+                    destination.1,
+                    !follow,
+                    smooth,
+                )?));
+            } else if mode == Mode::Normal
+                && !follow
+                && single::try_send(pid, id, source, destination.1)?
+            {
+                instant = true;
+                // Hidden geometry writes can pull the window back. Reconcile
+                // the layout when the user next visits the destination.
+                background_windows.clear();
+            } else {
+                journey = Some(Journey::Dock(dock::Carry::begin(
+                    pid,
+                    id,
+                    original,
+                    source,
+                    destination.1,
+                    !follow,
+                    smooth,
+                )?));
+            }
+        }
         if destination.1 != source.1 && !interactive && !request(id, destination.1) {
             return Err("macOS no ha aceptado la solicitud de traslado.");
         }
@@ -465,8 +535,9 @@ impl Pending {
             original,
             plan,
             automatic,
-            follow: follow && slide.is_none(),
-            slide,
+            follow: follow && journey.is_none(),
+            journey,
+            instant,
             cover: None,
             started: Instant::now(),
             geometry_started: None,
@@ -488,11 +559,17 @@ impl Pending {
         )
     }
     pub(crate) fn tick_interval(&self) -> f64 {
-        // Only wake more frequently while this one-shot visual effect runs.
-        if self.slide.as_ref().is_some_and(|s| s.veil.is_some()) {
-            0.020
-        } else {
-            0.050
+        // A temporary faster tick during a keyboard transfer only.
+        match &self.journey {
+            Some(Journey::Diagnostic(slide)) if slide.veil.is_none() => 0.050,
+            None if !self.instant => 0.050,
+            _ => 0.020,
+        }
+    }
+    fn diagnostic(&self) -> Option<&manual::Slide> {
+        match &self.journey {
+            Some(Journey::Diagnostic(slide)) => Some(slide),
+            _ => None,
         }
     }
     pub(crate) fn covered(&self) -> bool {
@@ -516,18 +593,24 @@ impl Pending {
                 "La configuración de pantallas cambió; se comprobará la ubicación real sin aplicar coordenadas antiguas.",
             ));
         }
-        if let Some(slide) = &mut self.slide {
+        if let Some(journey) = &mut self.journey {
             if self.started.elapsed() > Duration::from_secs(18) {
                 return Progress::Failed(crate::i18n::tr(
                     "El traslado ha superado el tiempo de espera.",
                 ));
             }
-            match slide.step(&mut self.background_windows) {
+            let (step, cover) = match journey {
+                Journey::Dock(carry) => (carry.step(&mut self.background_windows), &mut carry.veil),
+                Journey::Diagnostic(slide) => {
+                    (slide.step(&mut self.background_windows), &mut slide.veil)
+                }
+            };
+            match step {
                 Ok(false) => return Progress::Waiting,
                 Err(reason) => return Progress::Failed(reason),
                 Ok(true) => {
-                    self.cover = slide.veil.take();
-                    self.slide = None;
+                    self.cover = cover.take();
+                    self.journey = None;
                     self.started = Instant::now();
                 }
             }
@@ -559,7 +642,7 @@ impl Pending {
             ));
         }
         let buttons: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
-        if buttons != 0 {
+        if buttons != 0 && !self.instant {
             return Progress::Failed(crate::i18n::tr(
                 "Traslado interrumpido por un gesto de ratón.",
             ));

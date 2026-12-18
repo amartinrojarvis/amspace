@@ -47,21 +47,29 @@ fn decide(status: i32, elapsed: Duration) -> Capture {
 // Read aggregate event counts only during a transfer. Never capture the
 // user's keys or install a second event tap. One posted arrow may be in flight.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Activity {
+pub(super) struct Activity {
     keys: u32,
     scrolls: u32,
+    clicks: [u32; 3],
 }
 impl Activity {
-    fn current() -> Self {
+    pub(super) fn current() -> Self {
         unsafe {
             Self {
                 keys: CGEventSourceCounterForEventType(0, 10),
                 scrolls: CGEventSourceCounterForEventType(0, 22),
+                clicks: [1, 3, 25].map(|kind| CGEventSourceCounterForEventType(0, kind)),
             }
         }
     }
     fn interrupted(self, next: Self, arrow: bool) -> bool {
         self.scrolls != next.scrolls || next.keys.wrapping_sub(self.keys) > u32::from(arrow)
+    }
+    pub(super) fn intervened(&mut self, arrow: &mut bool) -> bool {
+        self.intervened_at(Self::current(), arrow)
+    }
+    fn intervened_at(&mut self, now: Self, arrow: &mut bool) -> bool {
+        self.clicks != now.clicks || self.observe(now, arrow)
     }
     fn observe(&mut self, next: Self, arrow: &mut bool) -> bool {
         let interrupted = self.interrupted(next, *arrow);
@@ -132,6 +140,7 @@ mod tests {
         let initial = Activity {
             keys: u32::MAX,
             scrolls: 3,
+            clicks: [0; 3],
         };
         let next = Activity { keys: 0, ..initial };
         assert!(!initial.interrupted(initial, false));
@@ -141,20 +150,49 @@ mod tests {
         assert!(initial.interrupted(Activity { scrolls: 4, ..next }, true));
     }
     #[test]
+    fn a_completed_click_between_ticks_always_interrupts_the_dock() {
+        let start = Activity {
+            keys: 12,
+            scrolls: 0,
+            clicks: [0, 0, 0],
+        };
+        for clicks in [[1, 0, 0], [0, 1, 0], [0, 0, 1]] {
+            let mut last = start;
+            let mut pending = true;
+            assert!(last.intervened_at(
+                Activity {
+                    clicks,
+                    keys: 13,
+                    ..start
+                },
+                &mut pending
+            ));
+        }
+    }
+    #[test]
     fn delayed_arrow_does_not_cancel_or_mask_subsequent_input() {
         let mut last = Activity {
             keys: 10,
+            clicks: [0; 3],
             scrolls: 0,
         };
         let mut arrow = true;
         for keys in [10, 10, 10, 11, 11] {
-            assert!(!last.observe(Activity { keys, scrolls: 0 }, &mut arrow));
+            assert!(!last.observe(
+                Activity {
+                    keys,
+                    scrolls: 0,
+                    clicks: [0; 3]
+                },
+                &mut arrow
+            ));
         }
         assert!(!arrow);
         assert!(last.observe(
             Activity {
                 keys: 12,
-                scrolls: 0
+                scrolls: 0,
+                clicks: [0; 3]
             },
             &mut arrow
         ));

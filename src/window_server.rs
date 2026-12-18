@@ -321,7 +321,7 @@ fn pointer_rows(
         // Even a small settings panel blocks windows behind it, not those above.
         .take_while(move |&(pid, _, _)| pid != own)
 }
-fn display_at(point: NSPoint) -> Option<u32> {
+pub(crate) fn display_at(point: NSPoint) -> Option<u32> {
     let (mut id, mut count) = (0, 0);
     (unsafe { CGGetDisplaysWithPoint(point, 1, &mut id, &mut count) } == 0 && count != 0)
         .then_some(id)

@@ -3,8 +3,14 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Ocultar el recorrido entre escritorios" => "Hide desktop transitions when moving windows",
         "Permiso…" => "Permission…",
         "Grabación de pantalla autorizada." => "Screen Recording is allowed.",
-        "Usa una imagen temporal en memoria. Sin permiso de Grabación de pantalla verás el recorrido. Deja el ratón libre hasta que termine." => {
-            "Uses a temporary image in memory. Without Screen Recording permission the desktop changes remain visible. Keep the mouse still until the move finishes."
+        "Si hace falta cambiar de escritorio, usa una imagen temporal en memoria. Sin permiso de Grabación de pantalla verás el recorrido." => {
+            "Uses a temporary image in memory when a desktop switch is needed. Without Screen Recording permission, desktop changes remain visible."
+        }
+        "Activa el atajo de Mission Control del escritorio de destino o sitúa el puntero en la pantalla de la ventana." => {
+            "Enable the Mission Control shortcut for the destination desktop or place the pointer on the window’s display."
+        }
+        "No se pudo liberar la asignación temporal de la aplicación al escritorio." => {
+            "Could not clear the app’s temporary desktop assignment."
         }
         "El foco cambió antes de enviar la ventana." => {
             "Focus changed before the window could be moved."
@@ -34,8 +40,8 @@ pub(super) fn english(text: &str) -> Option<&'static str> {
         "Volver al escritorio de origen después de enviar la ventana" => {
             "Return to the original desktop after moving the window"
         }
-        "El envío usa la barra de título y Control + ←/→. Deja el ratón quieto durante el cambio." => {
-            "Moves use the title bar and Control + ←/→. Keep the mouse still during the move."
+        "Puedes mover el puntero. Si hay una transición, espera a que termine para hacer clic o escribir." => {
+            "You can move the pointer. If a transition appears, wait until it ends before clicking or typing."
         }
         "Espiral" => "Spiral",
         "Se ha revocado Accesibilidad; el traslado queda cancelado." => {
