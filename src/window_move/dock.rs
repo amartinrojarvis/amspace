@@ -67,7 +67,7 @@ pub(super) struct Carry {
     since: Instant,
     seen: Option<Instant>,
     activity: veil::Activity,
-    posted: bool,
+    posted: u32,
     pub(super) veil: Option<veil::Veil>,
 }
 fn pointer_on(display: u32) -> bool {
@@ -122,7 +122,7 @@ impl Carry {
             since: Instant::now(),
             seen: None,
             activity,
-            posted: false,
+            posted: 0,
             veil,
         })
     }
@@ -180,7 +180,7 @@ impl Carry {
             if !key.post() {
                 return Err(stop);
             }
-            self.posted = true;
+            self.posted += 1;
             if let Some(veil) = &mut self.veil {
                 veil.posted_arrow();
             }
