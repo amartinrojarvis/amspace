@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.2.9</title><pubDate>Fri, 18 Dec 2026 08:51:53 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.2.9 — Permisos visibles y envíos más rápidos
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.2.10</title><pubDate>Fri, 18 Dec 2026 09:14:39 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.2.10 — Rebote suave y mosaicos más estables
 
-• En macOS 27.3 o posterior, Ajustes muestra Grabación de pantalla junto a Accesibilidad. El estado distingue entre tener permiso y tener activada la transición.
-• En Atajos, activa «Ocultar el recorrido entre escritorios» para disimular los cambios. La imagen temporal se descarta al terminar. No se guarda vídeo ni audio.
-• Fundidos más cortos y menos esperas antes de enviar la ventana y al volver. Puedes mover el puntero. Si hay una transición, espera a que termine antes de hacer clic o escribir.
+• En Ajustes → Mosaico, activa «Rebote suave al redimensionar» para que la ventana se asiente con un pequeño rebote de hasta cinco puntos. Viene desactivado y respeta «Reducir movimiento» de macOS.
+• Al cambiar de escritorio, AMSpace descarta las entradas duplicadas de una misma ventana antes de recalcular el mosaico. Así evita redistribuciones innecesarias.
+• Las animaciones de pocas ventanas requieren menos cálculos por fotograma.
 
 English
 
-• On macOS 27.3 or later, Settings shows Screen Recording alongside Accessibility. You can see whether the permission is granted and whether the effect is enabled.
-• In Shortcuts, enable “Hide desktop transitions when moving windows” to conceal desktop switches. The temporary image is discarded after the move. No video or audio is saved.
-• Shorter fades and fewer delays when sending a window and returning. You can move the pointer. If a transition appears, wait until it ends before clicking or typing.
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.2.9/AMSpace-universal.zip" length="4259224" type="application/octet-stream" sparkle:version="157" sparkle:shortVersionString="1.2.9" sparkle:edSignature="ROid5xpm4lql8QA57ARNx23qE0Avh685NQ6B+pjA/oanBx1Ck2jXiJn0fJ7HuCOFz7BJFXgccbF6+Ufbi+wcDQ=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: xMKElCBXbinJLvixEFEDzytl+rQvtwfZyZiqRKyHPfvhaQsC4OzbtPAK4z5NlEJ8XyD0mDbRYxrZQhne78BzAA==
-length: 2158
+• In Settings → Tiling, turn on “Gentle bounce when resizing” for a subtle rebound of up to five points. It defaults to off and respects Reduce Motion in macOS.
+• When switching desktops, AMSpace removes duplicate window entries before recalculating the layout to avoid unnecessary rearrangements.
+• Animating a small number of windows takes less work per frame.
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.2.10/AMSpace-universal.zip" length="4267830" type="application/octet-stream" sparkle:version="158" sparkle:shortVersionString="1.2.10" sparkle:edSignature="MsBrMR+m4SZbte5H/SrWzldRidH6iCb4CShyWuClfbzvm3KWq/Y5SkgHrMIW1qXo7QZ7vmswgC9lOytNExpsCg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: q8bX4hrsP17o3tFQVtAquZNonKfMvCgaNeh69oGY2yICPAncnVc76+BWRLfpLRUzGimRolk2NBmLCyz6BZ1wBg==
+length: 1952
 -->
