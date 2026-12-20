@@ -9766,6 +9766,35 @@ mod tests {
     }
 
     #[test]
+    fn authentication_cancels_pending_writes_and_preserves_the_original_layout() {
+        use crate::desktop_mode::Mode;
+        let mut manager = Manager::default();
+        let workspace = (1, 8);
+        let area = rect(0., 28., 1480., 890.);
+        let mut desktop = Desktop::configured(Layout::Spiral, None);
+        desktop.reconcile(&[1, 2, 3], area, 10.);
+        let before = desktop.frames(area, 10.);
+        manager.desktops.insert(workspace, desktop);
+        manager.transition_from(1, area, before[0].1);
+        manager
+            .verifications
+            .insert(2, Verification::new(before[1].1));
+        manager.pressed = true;
+        let now = Instant::now();
+        manager.set_presentation_at(Mode::Authentication, now, None);
+        assert!(manager.transitions.is_empty() && manager.verifications.is_empty());
+        assert!(!manager.pressed);
+        manager.tick_mode(ptr::null_mut(), true);
+        manager.refresh_for_picker(ptr::null_mut());
+        assert!(manager.toggle_float(ptr::null_mut()).is_err());
+        assert_eq!(manager.next_wake(now, true), None);
+        manager.set_presentation_at(Mode::Normal, now, None);
+        assert!(manager.waiting_for_space(now));
+        assert!(manager.desktop_floating.is_empty());
+        assert_eq!(manager.desktops[&workspace].frames(area, 10.), before);
+    }
+
+    #[test]
     fn show_desktop_preserves_tree_and_leaves_new_windows_floating_after_exit() {
         use crate::desktop_mode::Mode;
         let mut manager = Manager::default();

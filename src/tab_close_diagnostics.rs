@@ -47,6 +47,19 @@ extern "C-unwind" fn command(_: Obj, _: Sel, value: Obj) {
                 let button: Obj = msg_send![&*windows[0], standardWindowButton:0usize];
                 let _: () = msg_send![button, setEnabled:command == "enable-close"];
             }
+            "show-empty-sheet" => {
+                let parent = &**windows.last().unwrap();
+                let sheet = crate::ui::window(rect(0., 0., 180., 72.), 1);
+                let _: () = msg_send![&sheet, setTitle:ns_string!("AMSpace")];
+                let _: () = msg_send![parent, beginSheet:&*sheet, completionHandler:ptr::null::<AnyObject>()];
+            }
+            "end-empty-sheet" => {
+                let parent = &**windows.last().unwrap();
+                let sheet: Obj = msg_send![parent, attachedSheet];
+                if !sheet.is_null() {
+                    let _: () = msg_send![parent, endSheet:sheet, returnCode:0isize];
+                }
+            }
             "focus-last" => {
                 let _: () = msg_send![app, activateIgnoringOtherApps:true];
                 let _: () = msg_send![&**windows.last().unwrap(), makeKeyAndOrderFront:ptr::null::<AnyObject>()];
@@ -1998,6 +2011,47 @@ pub fn check(mode: &str) -> Result<(), String> {
     }
     if focus_only {
         send("focus-last", &mut input, &mut output)?;
+        if std::env::args().any(|arg| arg == "--sheet-fixture") {
+            let parent = manager
+                .windows
+                .get(&ids[3])
+                .ok_or("Falta la ventana de prueba.")?
+                .element
+                .0;
+            for (command, attached) in [
+                ("", false),
+                ("show-empty-sheet", true),
+                ("end-empty-sheet", false),
+            ] {
+                if !command.is_empty() {
+                    send(command, &mut input, &mut output)?;
+                }
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    let current = ax::focus_is_protected(pid);
+                    let hover = ax::pointer_focus_is_protected(pid);
+                    // Model a pointer entering the parent from another app:
+                    // the front PID alone cannot protect this destination.
+                    let accepts = ax::accepts_pointer_focus(parent, pid, std::process::id() as i32);
+                    if front_pid() == pid
+                        && current == attached
+                        && hover == attached
+                        && accepts != attached
+                    {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "Hoja adjunta={attached}, foco protegido={current}, cursor protegido={hover}, destino permitido={accepts}"
+                        ));
+                    }
+                    pump(0.025);
+                }
+            }
+            println!(
+                "PASS: hoja AppKit vacía, bloqueo de foco y destino bajo el cursor y recuperación al cerrarla."
+            );
+        }
         return check_shared_app_tabs(&mut manager, &ids, pid, space, area);
     }
     let mut desktop = Desktop::configured(Layout::Spiral, None);

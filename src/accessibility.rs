@@ -178,10 +178,16 @@ fn common_attribute_key(key: &str) -> Option<&'static NSString> {
         "AXSize" => ns_string!("AXSize"),
         "AXSubrole" => ns_string!("AXSubrole"),
         "AXTitle" => ns_string!("AXTitle"),
+        "AXTopLevelUIElement" => ns_string!("AXTopLevelUIElement"),
         "AXWindow" => ns_string!("AXWindow"),
         "AXWindows" => ns_string!("AXWindows"),
         _ => return None,
     })
+}
+// Borrow a toll-free bridged NSString only while its source is retained.
+pub(crate) fn with_string<T>(value: Cf, f: impl FnOnce(&NSString) -> T) -> Option<T> {
+    (!value.is_null() && unsafe { CFGetTypeID(value) == CFGetTypeID(cf(ns_string!(""))) })
+        .then(|| f(unsafe { &*value.cast::<NSString>() }))
 }
 pub fn equals_text(value: Cf, text: &str) -> bool {
     !value.is_null() && unsafe { CFEqual(value, cf(&NSString::from_str(text))) }
@@ -331,6 +337,7 @@ fn protected_focus_role(role: Cf) -> bool {
             ns_string!("AXDialog"),
             ns_string!("AXSystemDialog"),
             ns_string!("AXSheet"),
+            ns_string!("AXDrawer"),
             ns_string!("AXSecureTextField"),
             ns_string!("AXMenu"),
             ns_string!("AXMenuItem"),
@@ -343,10 +350,113 @@ fn pointer_focus_role_excluded(role: Cf) -> bool {
     auxiliary_window_role(role) || protected_focus_role(role) || equals_text(role, "AXDesktop")
 }
 
-fn accepts_pointer_focus(window: Cf) -> bool {
+fn excluded_role(element: Cf, excluded: impl Fn(Cf) -> bool) -> bool {
     ["AXRole", "AXSubrole"]
         .iter()
-        .all(|name| attr(window, name).is_none_or(|role| !pointer_focus_role_excluded(role.0)))
+        .any(|key| attr(element, key).is_some_and(|role| excluded(role.0)))
+}
+
+// A window, its focused control and the application each take one AX
+// round trip on implementations that support batched reads. Cache only keys.
+struct FocusKeys<const N: usize> {
+    names: [&'static str; N],
+    keys: Keys,
+}
+
+impl<const N: usize> FocusKeys<N> {
+    fn new(names: [&'static str; N]) -> Self {
+        let refs = names.map(|key| cf(common_attribute_key(key).expect("static focus attribute")));
+        let objects = refs.as_ptr().cast::<*const objc2::runtime::AnyObject>();
+        let keys =
+            unsafe { objc2::msg_send![objc2::class!(NSArray), arrayWithObjects:objects, count:N] };
+        Self { names, keys }
+    }
+
+    fn protected(&self, element: Cf, check: impl FnOnce([Cf; N]) -> bool) -> bool {
+        ReadBudget::Retry
+            .scoped(element, |_| Some(self.read(element, check)))
+            .ok()
+            .flatten()
+            .unwrap_or(true)
+    }
+
+    fn read(&self, element: Cf, check: impl FnOnce([Cf; N]) -> bool) -> bool {
+        let mut values = ptr::null();
+        let status = unsafe {
+            AXUIElementCopyMultipleAttributeValues(
+                element,
+                objc2::rc::Retained::as_ptr(&self.keys).cast(),
+                0,
+                &mut values,
+            )
+        };
+        if !allows_individual_reads(status) {
+            return true;
+        }
+        if status == 0
+            && let Some(values) = Owned::new(values)
+        {
+            let entries = array(values.0);
+            if entries.len() == N {
+                let mut fields = [ptr::null(); N];
+                for (field, value) in fields.iter_mut().zip(entries) {
+                    if let Some(error) = attribute_error(value) {
+                        if !allows_individual_reads(error) {
+                            return true;
+                        }
+                    } else {
+                        *field = value;
+                    }
+                }
+                return check(fields);
+            }
+        }
+        let mut busy = false;
+        let values = self.names.map(|key| {
+            if busy {
+                None
+            } else {
+                read_attr(element, key, &mut busy)
+            }
+        });
+        busy || check(
+            values
+                .each_ref()
+                .map(|value| value.as_ref().map_or(ptr::null(), |v| v.0)),
+        )
+    }
+}
+
+thread_local! {
+    static APP_FOCUS: FocusKeys<2> = FocusKeys::new(["AXFocusedWindow", "AXFocusedUIElement"]);
+    static CONTROL_FOCUS: FocusKeys<4> = FocusKeys::new(["AXRole", "AXSubrole", "AXTopLevelUIElement", "AXWindow"]);
+    static WINDOW_FOCUS: FocusKeys<5> = FocusKeys::new(["AXRole", "AXSubrole", "AXModal", "AXSheets", "AXFullScreen"]);
+}
+
+fn protected_window_fields(
+    [role, subrole, modal, sheets, full]: [Cf; 5],
+    pointer: bool,
+    target: bool,
+) -> bool {
+    let excluded = if target {
+        pointer_focus_role_excluded
+    } else {
+        protected_focus_role
+    };
+    excluded(role)
+        || excluded(subrole)
+        || boolean(modal) == Some(true)
+        || array(sheets).next().is_some()
+        || (pointer && boolean(full) == Some(true))
+}
+
+// A parent window can report AXStandardWindow, AXModal=false and no
+// AXSheets while the application actually holds focus in an attached sheet.
+// Check the incoming owner even if the pointer came from a different app.
+pub(crate) fn accepts_pointer_focus(window: Cf, owner: i32, front: i32) -> bool {
+    !WINDOW_FOCUS
+        .with(|keys| keys.protected(window, |fields| protected_window_fields(fields, true, true)))
+        && !protected_focus(owner, owner == front)
 }
 
 /// Modal dialogs and sheets keep keyboard ownership even when the pointer rests
@@ -359,23 +469,50 @@ pub(crate) fn pointer_focus_is_protected(pid: i32) -> bool {
     protected_focus(pid, true)
 }
 
-fn protected_focus(pid: i32, preserve_fullscreen: bool) -> bool {
-    let Some(app) = application(pid) else {
-        return false;
-    };
-    let protected = |element| {
-        ["AXRole", "AXSubrole"]
-            .iter()
-            .any(|key| attr(element, key).is_some_and(|role| protected_focus_role(role.0)))
-    };
-    if attr(app.0, "AXFocusedUIElement").is_some_and(|element| protected(element.0)) {
+fn protected_focus(pid: i32, pointer: bool) -> bool {
+    if crate::tile_rules::application_id(pid).is_some_and(|id| {
+        if pointer {
+            crate::system_panels::protected_host(&id)
+        } else {
+            transient_system_bundle(&id)
+        }
+    }) {
         return true;
     }
-    attr(app.0, "AXFocusedWindow").is_some_and(|window| {
-        flag(window.0, "AXModal")
-            || (preserve_fullscreen && flag(window.0, "AXFullScreen"))
-            || protected(window.0)
-            || attr(window.0, "AXSheets").is_some_and(|sheets| array(sheets.0).next().is_some())
+    protected_focus_elements(pid, pointer)
+}
+
+pub(crate) fn protected_focus_elements(pid: i32, preserve_fullscreen: bool) -> bool {
+    let Some(app) = application_with_budget(pid, ReadBudget::Retry) else {
+        return false;
+    };
+    let protected = |window| {
+        WINDOW_FOCUS.with(|keys| {
+            keys.protected(window, |fields| {
+                protected_window_fields(fields, preserve_fullscreen, false)
+            })
+        })
+    };
+    APP_FOCUS.with(|keys| {
+        keys.protected(app.0, |[window, control]| {
+            if !window.is_null() && protected(window) {
+                return true;
+            }
+            // A remote sheet can own the focused control while AXFocusedWindow
+            // still returns the document. No AXValue, title or text is requested.
+            !control.is_null()
+                && CONTROL_FOCUS.with(|keys| {
+                    keys.protected(control, |[role, subrole, top, parent]| {
+                        // AXWindow deliberately skips the enclosing AXSheet.
+                        let host = if top.is_null() { parent } else { top };
+                        protected_focus_role(role)
+                            || protected_focus_role(subrole)
+                            || (!host.is_null()
+                                && (window.is_null() || !unsafe { CFEqual(window, host) })
+                                && protected(host))
+                    })
+                })
+        })
     })
 }
 pub fn raise(window: Cf) -> bool {
@@ -765,13 +902,7 @@ fn read_geometry(window: Cf, discover: bool, busy: &mut bool) -> Option<Geometry
             let mut fields = [ptr::null(); 6];
             for (slot, value) in fields.iter_mut().zip(&mut entries) {
                 *slot = value;
-                let mut error = 0_i32;
-                if !value.is_null()
-                    && unsafe {
-                        CFGetTypeID(value) == AXValueGetTypeID()
-                            && AXValueGetValue(value, 5, ptr::addr_of_mut!(error).cast())
-                    }
-                {
+                if let Some(error) = attribute_error(value) {
                     *busy |= error == CANNOT_COMPLETE;
                     failed |= !allows_individual_reads(error);
                 }
@@ -820,6 +951,16 @@ fn standard_window(window: Cf, role: Option<Cf>, modal: Option<Cf>, busy: &mut b
             || geometry_flag(window, ns_string!("AXModal"), busy) == Some(false),
             |is_modal| !is_modal,
         )
+}
+
+fn attribute_error(value: Cf) -> Option<i32> {
+    let mut error = 0_i32;
+    (!value.is_null()
+        && unsafe {
+            CFGetTypeID(value) == AXValueGetTypeID()
+                && AXValueGetValue(value, 5, ptr::addr_of_mut!(error).cast())
+        })
+    .then_some(error)
 }
 
 // Only unsupported/incomplete batches warrant extra IPC. Invalid, busy and
@@ -1035,23 +1176,32 @@ pub fn window_at(point: NSPoint, front_pid: i32) -> Option<(Owned, i32)> {
         return None;
     }
     let hit = Owned::new(hit)?;
-    // Do not follow AXWindow from the desktop surface to a Finder window.
-    if attr(hit.0, "AXRole").is_some_and(|role| equals_text(role.0, "AXDesktop")) {
+    // A sheet, secure field or remote service may resolve AXWindow to its
+    // host, or lie on top of a different application's layer-zero window.
+    // Reject the actual hit before either fallback can look through it.
+    let mut surface_pid = 0;
+    if unsafe { AXUIElementGetPid(hit.0, &mut surface_pid) } != 0
+        || surface_pid == std::process::id() as i32
+        || crate::tile_rules::application_id(surface_pid)
+            .as_deref()
+            .is_some_and(transient_system_bundle)
+        || excluded_role(hit.0, pointer_focus_role_excluded)
+    {
         return None;
     }
-    let hit_window = attr(hit.0, "AXWindow").or_else(|| {
-        let role = attr(hit.0, "AXRole")?;
-        unsafe { CFEqual(role.0, cf(ns_string!("AXWindow"))) }.then_some(hit)
-    })?;
+    let hit_window = attr(hit.0, "AXTopLevelUIElement")
+        .or_else(|| attr(hit.0, "AXWindow"))
+        .or_else(|| {
+            let role = attr(hit.0, "AXRole")?;
+            unsafe { CFEqual(role.0, cf(ns_string!("AXWindow"))) }.then_some(hit)
+        })?;
     // A compositor-corroborated real window may omit its subrole or report
     // AXUnknown (including browser windows). Reject known auxiliary/modal
     // surfaces, not every value other than AXStandardWindow.
-    if !accepts_pointer_focus(hit_window.0) || flag(hit_window.0, "AXFullScreen") {
-        return None;
-    }
     let mut hit_pid = 0;
     if unsafe { AXUIElementGetPid(hit_window.0, &mut hit_pid) } != 0
         || hit_pid == std::process::id() as i32
+        || !accepts_pointer_focus(hit_window.0, hit_pid, front_pid)
     {
         return None;
     }
@@ -1061,11 +1211,12 @@ pub fn window_at(point: NSPoint, front_pid: i32) -> Option<(Owned, i32)> {
         return Some((hit_window, hit_pid));
     }
     let window = window_for_id(owner, id)?;
-    if !accepts_pointer_focus(window.0) || flag(window.0, "AXFullScreen") {
-        return None;
-    }
     let mut pid = 0;
-    if unsafe { AXUIElementGetPid(window.0, &mut pid) } != 0 || pid == std::process::id() as i32 {
+    if unsafe { AXUIElementGetPid(window.0, &mut pid) } != 0
+        || pid != owner
+        || pid == std::process::id() as i32
+        || !accepts_pointer_focus(window.0, owner, front_pid)
+    {
         return None;
     }
     Some((window, pid))
@@ -1110,6 +1261,8 @@ impl Observer {
         };
         for name in [
             "AXFocusedWindowChanged",
+            "AXSheetCreated",
+            "AXFocusedUIElementChanged",
             "AXMainWindowChanged",
             "AXWindowCreated",
             "AXApplicationHidden",
@@ -1291,18 +1444,7 @@ fn excluded_system_window(
         || (bundle == Some("com.apple.finder")
             && identifier().is_some_and(|value| finder_utility_identifier(value.0)))
 }
-pub(crate) fn transient_system_bundle(bundle: &str) -> bool {
-    // System-owned progress and panel services keep their own geometry: the
-    // mosaic must never claim their slots.
-    [
-        "com.apple.archiveutility",
-        "com.apple.CoreServicesUIAgent",
-        "com.apple.appkit.xpc.openAndSavePanelService",
-        "com.apple.SafariViewService",
-        "com.apple.accessibility.universalAccessAuthWarn",
-    ]
-    .contains(&bundle)
-}
+pub(crate) use crate::system_panels::transient as transient_system_bundle;
 fn system_utility_window(window: Cf) -> bool {
     system_utility_window_checked(window, &mut false)
 }
@@ -1867,7 +2009,13 @@ mod placement_tests {
     }
     #[test]
     fn dialogs_sheets_and_password_fields_protect_keyboard_focus() {
-        for role in ["AXDialog", "AXSystemDialog", "AXSheet", "AXSecureTextField"] {
+        for role in [
+            "AXDialog",
+            "AXSystemDialog",
+            "AXSheet",
+            "AXDrawer",
+            "AXSecureTextField",
+        ] {
             assert!(protected_focus_role(cf(&NSString::from_str(role))));
         }
         for role in ["AXWindow", "AXStandardWindow", "AXTextField", "AXUnknown"] {
@@ -1880,6 +2028,61 @@ mod placement_tests {
         }
         assert!(!protected_focus_role(cf(ns_string!("AXMenuBar"))));
     }
+    #[test]
+    fn protected_window_fields_distinguish_sheets_modals_fullscreen_and_unknown_roles() {
+        let missing = ptr::null();
+        let normal = [
+            cf(ns_string!("AXWindow")),
+            cf(ns_string!("AXUnknown")),
+            missing,
+            missing,
+            missing,
+        ];
+        let yes = unsafe { kCFBooleanTrue };
+        let attached = geometry_keys(false); // Any nonempty CFArray stands for AXSheets.
+        for (index, value) in [
+            (0, cf(ns_string!("AXSheet"))),
+            (1, cf(ns_string!("AXSystemDialog"))),
+            (2, yes),
+            (3, objc2::rc::Retained::as_ptr(&attached).cast()),
+        ] {
+            let mut fields = normal;
+            fields[index] = value;
+            assert!(protected_window_fields(fields, false, false));
+            assert!(protected_window_fields(fields, true, true));
+        }
+        assert!(!protected_window_fields(normal, true, true));
+        let mut fields = normal;
+        fields[4] = yes;
+        assert!(protected_window_fields(fields, true, false));
+        assert!(!protected_window_fields(fields, false, false));
+    }
+
+    #[test]
+    fn authentication_services_never_enter_a_layout_or_scene_as_normal_apps() {
+        for agent in [
+            "com.apple.LocalAuthentication.UIAgent",
+            "com.apple.SecurityAgent",
+            "com.apple.tcc.AuthorizationPromptService",
+            "com.apple.AMSUIAuthenticationViewService",
+            "com.apple.AMSUIPaymentViewService",
+            "com.apple.StoreKit.UIService",
+        ] {
+            assert!(
+                excluded_system_window(Some(agent), || panic!("no AX identifier needed")),
+                "{agent}"
+            );
+        }
+        for host in [
+            "com.apple.AppStore",
+            "com.apple.systempreferences",
+            "com.apple.Safari",
+            "org.example.SecurityAgent",
+        ] {
+            assert!(!transient_system_bundle(host), "{host}");
+        }
+    }
+
     #[test]
     fn finder_utility_windows_stay_out_of_the_grid_without_excluding_folders() {
         fn identifier(name: &NSString) -> Owned {

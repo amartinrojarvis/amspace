@@ -13,6 +13,7 @@ pub enum Mode {
     Normal = 0,
     Overview = 1,
     Desktop = 2,
+    Authentication = 3,
 }
 pub const NOTIFICATIONS: &[(&str, Mode)] = &[
     ("AXExposeShowAllWindows", Mode::Overview),
@@ -67,11 +68,7 @@ pub fn active() -> bool {
     MODE.load(Ordering::Acquire) != 0
 }
 pub fn current() -> Mode {
-    match MODE.load(Ordering::Acquire) {
-        1 => Mode::Overview,
-        2 => Mode::Desktop,
-        _ => Mode::Normal,
-    }
+    decoded(MODE.load(Ordering::Acquire))
 }
 pub fn update(mode: Mode) {
     SIGNAL_MODE.store(mode as u8, Ordering::Release);
@@ -81,6 +78,7 @@ fn decoded(value: u8) -> Mode {
     match value {
         1 => Mode::Overview,
         2 => Mode::Desktop,
+        3 => Mode::Authentication,
         _ => Mode::Normal,
     }
 }
@@ -95,7 +93,8 @@ fn merged(signal: Mode, compositor: Mode) -> Mode {
 }
 pub fn observe_compositor(mode: Mode) {
     let previous = COMPOSITOR_MODE.swap(mode as u8, Ordering::AcqRel);
-    if mode == Mode::Normal && previous != 0 {
+    // Closing an independent authorization panel is not a Dock exit.
+    if mode == Mode::Normal && matches!(decoded(previous), Mode::Desktop | Mode::Overview) {
         SIGNAL_MODE.store(0, Ordering::Release);
     }
     publish(merged(current_signal(), mode));
@@ -129,11 +128,7 @@ fn publish(mode: Mode) {
     }
 }
 extern "C" fn deliver(context: *mut c_void) {
-    let mode = match context as usize {
-        1 => Mode::Overview,
-        2 => Mode::Desktop,
-        _ => Mode::Normal,
-    };
+    let mode = decoded(context as u8);
     // A deferred obsolete transition must not stop clocks after a newer resume.
     if mode != current() {
         return;
@@ -154,6 +149,21 @@ extern "C" fn deliver(context: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn authentication_cannot_be_cleared_by_a_dock_exit() {
+        for signal in [Mode::Normal, Mode::Overview, Mode::Desktop] {
+            assert_eq!(merged(signal, Mode::Authentication), Mode::Authentication);
+            assert_eq!(merged(signal, Mode::Normal), signal);
+        }
+        for mode in [
+            Mode::Normal,
+            Mode::Overview,
+            Mode::Desktop,
+            Mode::Authentication,
+        ] {
+            assert_eq!(decoded(mode as u8), mode);
+        }
+    }
     #[test]
     fn showing_desktop_and_overview_have_distinct_enter_and_exit_signals() {
         assert_eq!(

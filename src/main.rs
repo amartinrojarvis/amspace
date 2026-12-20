@@ -25,6 +25,7 @@ mod smart_layout;
 mod space_style;
 mod space_switch;
 mod spaces;
+mod system_panels;
 mod tile_hotkey;
 mod tile_manager;
 mod tile_mouse;
@@ -105,6 +106,12 @@ fn main() {
         }
     } else if std::env::args().any(|a| a == "--check-settings-space") {
         let result = objc2::rc::autoreleasepool(|_| ui::diagnostics::check_settings_space());
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    } else if std::env::args().any(|a| a == "--check-system-panels") {
+        let result = objc2::rc::autoreleasepool(|_| ui::diagnostics::check_system_panels());
         if let Err(error) = result {
             eprintln!("{error}");
             std::process::exit(1);

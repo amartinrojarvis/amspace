@@ -452,6 +452,12 @@ extern "C" fn callback(_: Cf, kind: u32, event: Cf, data: *mut c_void) -> Cf {
     if event.is_null() || ![10, 11].contains(&kind) {
         return event;
     }
+    // No AX or IPC on the tap thread. Pass through even the release of a
+    // previously held chord, without inspecting the protected event fields.
+    if crate::desktop_mode::current() == crate::desktop_mode::Mode::Authentication {
+        state.held.clear();
+        return event;
+    }
     if unsafe {
         is_mission_control(
             CGEventGetIntegerValueField(event, 42),

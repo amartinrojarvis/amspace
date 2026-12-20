@@ -896,6 +896,27 @@ fn presentation_screen_bounds(
         .collect()
 }
 
+// Only on-screen snapshots enter this function. Ignore placeholders, fully
+// transparent backing windows and stale XPC processes with no visible panel.
+fn authentication_panel(info: Cf, owner: Cf) -> bool {
+    let Some(expected) =
+        crate::accessibility::with_string(owner, crate::system_panels::agent_identifier).flatten()
+    else {
+        return false;
+    };
+    let Some((pid, _)) = compositor_identity(info) else {
+        return false;
+    };
+    pid > 0
+        && visible_window_frame(info).is_some_and(valid)
+        && crate::accessibility::boolean(get(info, ns_string!("kCGWindowIsOnscreen")))
+            != Some(false)
+        && crate::system_panels::owner_matches(
+            expected,
+            crate::tile_rules::application_id(pid).as_deref(),
+        )
+}
+
 fn presentation_from_list(list: Cf) -> crate::desktop_mode::Mode {
     use crate::desktop_mode::Mode;
     let mut screens = None;
@@ -904,10 +925,16 @@ fn presentation_from_list(list: Cf) -> crate::desktop_mode::Mode {
         let Some(layer) = number(get(info, ns_string!("kCGWindowLayer"))) else {
             continue;
         };
-        if ![18, 19, 1500].contains(&layer) {
+        if layer < 0 {
             continue;
         }
         let owner = get(info, ns_string!("kCGWindowOwnerName"));
+        if authentication_panel(info, owner) {
+            return Mode::Authentication;
+        }
+        if ![18, 19, 1500].contains(&layer) {
+            continue;
+        }
         if !crate::accessibility::equals_text(owner, "WindowManager") {
             continue;
         }
@@ -926,10 +953,7 @@ fn presentation_from_list(list: Cf) -> crate::desktop_mode::Mode {
             frame,
             screens,
         );
-        if candidate == Mode::Desktop {
-            return candidate;
-        }
-        if candidate == Mode::Overview {
+        if candidate == Mode::Desktop || (mode == Mode::Normal && candidate == Mode::Overview) {
             mode = candidate;
         }
     }
@@ -990,6 +1014,58 @@ mod tests {
          "kCGWindowBounds":{"X":0,"Y":0,"Width":100,"Height":100}},
         {"kCGWindowNumber":24,"kCGWindowOwnerPID":11,"kCGWindowLayer":0,"kCGWindowIsOnscreen":false,
          "kCGWindowBounds":{"X":0,"Y":0,"Width":1280,"Height":800}}]"#;
+
+    #[test]
+    fn authentication_prompt_above_ordinary_app_pauses_even_without_key_window() {
+        objc2::rc::autoreleasepool(|_| {
+            let fixture = fixture_list(
+                r#"[
+                {"kCGWindowNumber":10,"kCGWindowOwnerPID":2147483646,"kCGWindowLayer":3,"kCGWindowOwnerName":"coreautha","kCGWindowIsOnscreen":true,
+                "kCGWindowBounds":{"X":-800,"Y":230,"Width":380,"Height":265}},
+                {"kCGWindowNumber":11,"kCGWindowOwnerPID":9,"kCGWindowLayer":0,"kCGWindowOwnerName":"Safari","kCGWindowIsOnscreen":true,
+                "kCGWindowBounds":{"X":-1370,"Y":0,"Width":1300,"Height":998}}
+            ]"#,
+            );
+            let mode = presentation_from_list(Retained::as_ptr(&fixture).cast());
+            assert_eq!(mode, crate::desktop_mode::Mode::Authentication);
+        });
+    }
+
+    #[test]
+    fn authentication_requires_a_real_visible_panel_not_a_title_or_background_process() {
+        use crate::desktop_mode::Mode;
+        objc2::rc::autoreleasepool(|_| {
+            let row = r#"[{"kCGWindowNumber":77,"kCGWindowOwnerPID":2147483646,"kCGWindowLayer":0,
+                "kCGWindowOwnerName":"SecurityAgent","kCGWindowName":"coreautha",
+                "kCGWindowIsOnscreen":true,"kCGWindowAlpha":1.0,
+                "kCGWindowBounds":{"X":-1000,"Y":60,"Width":380,"Height":265}}]"#;
+            let classify = |data: &str| {
+                let fixture = fixture_list(data);
+                presentation_from_list(Retained::as_ptr(&fixture).cast())
+            };
+            assert_eq!(classify(row), Mode::Authentication);
+            for (from, to) in [
+                ("SecurityAgent", "Finder"),
+                ("SecurityAgent", "App Store"),
+                ("SecurityAgent", "NotificationCenter"),
+                ("SecurityAgent", "SecurityAgent Plus"),
+                ("true", "false"),
+                ("1.0", "0.0"),
+                ("380", "1"),
+                ("265", "0"),
+                ("2147483646", "0"),
+                ("77", "0"),
+                (r#"Layer":0"#, r#"Layer":-1"#),
+            ] {
+                assert_eq!(
+                    classify(&row.replace(from, to)),
+                    Mode::Normal,
+                    "{from} -> {to}"
+                );
+            }
+            assert_eq!(classify("[]"), Mode::Normal);
+        });
+    }
 
     #[test]
     fn overlapping_pointer_hits_stop_at_the_corroborated_window() {

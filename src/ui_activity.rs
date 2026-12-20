@@ -273,6 +273,10 @@ impl App {
     // False means native identity is not yet available. Never re-send a move.
     fn route_window(&mut self, n: &Notice) -> bool {
         let pid = n.pid;
+        let bundle = tile_rules::application_id(pid);
+        if bundle.as_deref().is_some_and(ax::transient_system_bundle) {
+            return true;
+        }
         let exact = if let Some(element) = &n.element {
             let Ok(Some(id)) = ax::live_window_id(element.0) else {
                 return false;
@@ -334,7 +338,6 @@ impl App {
         if on_current && (!w.onscreen || w.frame.is_none()) {
             return false;
         }
-        let bundle = tile_rules::application_id(pid);
         let hinted = bundle
             .as_ref()
             .and_then(|b| self.activity.hints.as_mut()?.take(b, n.since, &rows));

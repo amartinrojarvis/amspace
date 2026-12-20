@@ -2464,6 +2464,118 @@ unsafe fn check_full_picker(defaults: Obj) -> Result<(), String> {
 
 /// Native visual inspection of the redesigned notice plate: one isolated
 /// instance, four classifications, own-window captures and local mouse events.
+/// Nonactivating transparent panels only. Never invoke LocalAuthentication,
+/// request credentials, register a global shortcut or activate another app.
+pub(crate) fn check_system_panels() -> Result<(), String> {
+    use crate::desktop_mode::{self, Mode};
+    if APP.with(|cell| cell.borrow().is_some()) || desktop_mode::active() {
+        return Err("La prueba de paneles requiere un proceso aislado.".into());
+    }
+    unsafe {
+        let native: Obj = msg_send![class!(NSApplication), sharedApplication];
+        let _: bool = msg_send![native, setActivationPolicy:1isize];
+        let _: () = msg_send![native, finishLaunching];
+        let before = activity::front();
+        let suite = NSString::from_str(&format!("amspace.ui.panels.{}", std::process::id()));
+        let allocated: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+        let defaults: Retained<AnyObject> = msg_send![allocated, initWithSuiteName:&*suite];
+        let mut app = App::build(controller(), defaults);
+        let flash = window(rect(0., 0., 10., 10.), 128);
+        let clear: Obj = msg_send![class!(NSColor), clearColor];
+        let _: () = msg_send![&flash, setBackgroundColor:clear];
+        let _: () = msg_send![&flash, setOpaque:false];
+        let _: () = msg_send![&flash, setHasShadow:false];
+        let _: () = msg_send![&flash, setIgnoresMouseEvents:true];
+        let _: () = msg_send![&flash, setHidesOnDeactivate:false];
+        app.flash_panel = Some(flash.clone());
+        let border = app.border.clone();
+        let visible = |w: &AnyObject| -> bool { msg_send![w, isVisible] };
+        let arm = |a: &mut App| -> Result<(), String> {
+            a.border_suppressed = false;
+            a.pending_focus = Some(PendingFocus {
+                front_pid: 0,
+                pid: 0,
+                id: 1,
+                point: NSPoint::ZERO,
+                verify: false,
+                retries: 0,
+            });
+            a.focus_target = Some((0, 1, Instant::now()));
+            a.desktop_preview.pending = Some((1, NSRect::ZERO));
+            for panel in [&*flash, &*border] {
+                let _: () = msg_send![panel, setAlphaValue:1f64];
+                let _: () = msg_send![panel, orderFrontRegardless];
+                if !visible(panel) {
+                    return Err("No se pudo preparar el panel de prueba.".into());
+                }
+            }
+            Ok(())
+        };
+        let withdrawn = |a: &App| {
+            a.pending_focus.is_none()
+                && a.focus_target.is_none()
+                && a.desktop_preview.pending.is_none()
+                && a.border_suppressed
+                && !visible(&border)
+                && !visible(&flash)
+        };
+        for id in [
+            "com.apple.AppStore",
+            "com.apple.SecurityAgent",
+            "com.apple.appkit.xpc.openAndSavePanelService",
+            "com.apple.coreservices.uiagent",
+            "com.apple.quicklook.QuickLookUIService",
+        ] {
+            arm(&mut app)?;
+            if app.protect_panel_host("com.apple.finder")
+                || !visible(&border)
+                || !app.protect_panel_host(id)
+                || !withdrawn(&app)
+            {
+                return Err(format!("Protección incorrecta al simular {id}."));
+            }
+            app.finish_focus();
+            app.update_border_geometry();
+            if !withdrawn(&app) {
+                return Err("Una entrega tardía reactivó un panel retirado.".into());
+            }
+        }
+        // Exercise the same queued delivery when the front application does
+        // not change. The timer must be removed on exit. Keep the fixture
+        // asleep for resume so that no user shortcut or observer is installed.
+        arm(&mut app)?;
+        APP.with(|cell| *cell.borrow_mut() = Some(app));
+        desktop_mode::observe_compositor(Mode::Authentication);
+        pump(0.035);
+        let mut paused = false;
+        with_app(|a| {
+            paused = withdrawn(a)
+                && a.presentation_timer.is_some()
+                && a.shortcut_config
+                    .as_ref()
+                    .is_some_and(|(items, _)| items.is_empty());
+            a.sleeping = true;
+        });
+        desktop_mode::observe_compositor(Mode::Normal);
+        pump(0.035);
+        let app = APP
+            .with(|cell| cell.borrow_mut().take())
+            .ok_or("Falta la instancia de prueba.")?;
+        if !paused
+            || desktop_mode::active()
+            || app.presentation_timer.is_some()
+            || !withdrawn(&app)
+            || activity::front() != before
+        {
+            return Err("Falló la suspensión, la reanudación o la conservación del foco.".into());
+        }
+        println!(
+            "PASS: 5 hosts simulados, retirada de paneles AppKit, foco pendiente cancelado, pausa remota y reanudación sin cambiar la app frontal."
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn check_notice() -> Result<(), String> {
     if APP.with(|cell| cell.borrow().is_some()) {
         return Err("La inspección de avisos requiere una instancia aislada.".into());

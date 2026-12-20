@@ -1323,10 +1323,40 @@ impl App {
             let _: () = msg_send![&self.border, orderOut:ptr::null::<AnyObject>()];
         }
     }
+    fn clear_panel_overlays(&mut self) {
+        // A transparent NSPanel is still a full-size, higher-level window.
+        // Remove it from the window list, including any queued focus claim.
+        self.supersede_pointer_focus();
+        self.border_suppressed = true;
+        self.hide_border();
+        self.hide_flash();
+        self.desktop_preview.hide();
+        self.dismiss_notice();
+    }
+    fn protect_panel_host(&mut self, bundle: &str) -> bool {
+        if !crate::system_panels::protected_host(bundle) {
+            return false;
+        }
+        self.clear_panel_overlays();
+        self.observer = None;
+        self.observed_window = None;
+        self.observed_pid = 0;
+        self.tracked = None;
+        ws::stop();
+        true
+    }
+    fn overlays_blocked() -> bool {
+        crate::desktop_mode::current() == crate::desktop_mode::Mode::Authentication
+            || focus::secure_input()
+            || activity::front()
+                .and_then(crate::tile_rules::application_id)
+                .as_deref()
+                .is_some_and(crate::system_panels::protected_host)
+    }
     /// Soft full-screen frame for a reselected desktop. One lazily created
     /// panel, two replaceable one-shot deliveries and no polling timer.
     fn flash_desktop(&mut self, display: Option<u32>) {
-        if !self.flash_enabled {
+        if !self.flash_enabled || Self::overlays_blocked() {
             return;
         }
         unsafe {
@@ -1443,8 +1473,20 @@ impl App {
             self.hide_border();
             return;
         }
+        let front = activity::front();
+        let bundle = front.and_then(crate::tile_rules::application_id);
+        if bundle
+            .as_deref()
+            .is_some_and(|id| self.protect_panel_host(id))
+        {
+            // XPC panels sometimes activate before publishing a compositor row.
+            if bundle.as_deref().is_some_and(crate::system_panels::agent) {
+                crate::desktop_mode::refresh();
+            }
+            return;
+        }
         self.border_suppressed = false;
-        if self.sleeping || !self.border_enabled || !ax::trusted() {
+        if self.sleeping || !self.border_enabled || !ax::trusted() || front.is_none() {
             self.observer = None;
             self.observed_window = None;
             self.observed_pid = 0;
@@ -1453,10 +1495,8 @@ impl App {
             self.hide_border();
             return;
         }
-        unsafe {
-            let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
-            let app: Obj = msg_send![workspace, frontmostApplication];
-            let pid: i32 = msg_send![app, processIdentifier];
+        {
+            let pid = front.unwrap();
             // Application activation can temporarily report its former key
             // window. Keep the existing border until the bounded focus delivery
             // finishes, rather than flashing a border on that intermediate one.
@@ -1465,6 +1505,10 @@ impl App {
                 .as_ref()
                 .is_some_and(|pending| pending.pid == pid)
             {
+                if focus::secure_input() || ax::protected_focus_elements(pid, false) {
+                    self.clear_panel_overlays();
+                    return;
+                }
                 self.update_border_geometry();
                 return;
             }
@@ -1498,8 +1542,7 @@ impl App {
             // Finder can own the desktop without any key window. Its frontmost
             // visible window (possibly on a different display) is not evidence
             // of keyboard focus when the user clicks the wallpaper or an icon.
-            let bundle: Option<Retained<NSString>> = msg_send![app, bundleIdentifier];
-            if bundle.is_some_and(|bundle| *bundle == *ns_string!("com.apple.finder")) {
+            if bundle.as_deref() == Some("com.apple.finder") {
                 let focused = ax::focused_id(pid);
                 candidates.retain(|window| Some(window.id) == focused);
             }
@@ -1545,6 +1588,15 @@ impl App {
                 );
                 self.observed_pid = pid;
             }
+            // Keep the AX observer for the sheet's dismissal. Even a reused
+            // window ID can acquire a modal child or a secure focused field.
+            if crate::desktop_mode::active()
+                || focus::secure_input()
+                || ax::protected_focus_elements(pid, false)
+            {
+                self.clear_panel_overlays();
+                return;
+            }
             if self
                 .observed_window
                 .as_ref()
@@ -1559,7 +1611,7 @@ impl App {
     }
     // Hot path: compositor geometry only, no app IPC, no fixed delay or animation.
     fn update_border_geometry(&mut self) {
-        if crate::desktop_mode::active() {
+        if crate::desktop_mode::active() || focus::secure_input() {
             self.hide_border();
             return;
         }
@@ -1808,7 +1860,9 @@ impl App {
             let Some((w, pid)) = ax::window_at(point_ax, front_pid) else {
                 return;
             };
-            if ax::pointer_focus_is_protected(front_pid) || focus::secure_input() {
+            if (pid != front_pid && ax::pointer_focus_is_protected(front_pid))
+                || focus::secure_input()
+            {
                 return;
             }
             let current: Obj = msg_send![workspace, frontmostApplication];
@@ -1899,7 +1953,9 @@ impl App {
                 self.mouse_since = Instant::now();
                 return;
             }
-            if ax::pointer_focus_is_protected(front_pid) || focus::secure_input() {
+            if (pid != front_pid && ax::pointer_focus_is_protected(front_pid))
+                || focus::secure_input()
+            {
                 return;
             }
             let current: Obj = msg_send![workspace, frontmostApplication];
@@ -2286,6 +2342,11 @@ impl App {
     }
     fn shortcut_action(&mut self, action: crate::tile_hotkey::Action) {
         use crate::tile_hotkey::Action;
+        // A remote panel may not have changed the front PID. Recheck at
+        // delivery even when both automatic focus and tiling are disabled.
+        if !self.sleeping && !crate::desktop_mode::active() {
+            crate::desktop_mode::refresh();
+        }
         if matches!(
             action,
             Action::SendSpace(_) | Action::MonitorLeft | Action::MonitorRight
@@ -2552,7 +2613,9 @@ impl App {
             && ax::trusted()
             && !crate::desktop_mode::active()
             && !self.tiling_paused;
-        let mut bindings = if self.sleeping {
+        let mut bindings = if self.sleeping
+            || crate::desktop_mode::current() == crate::desktop_mode::Mode::Authentication
+        {
             vec![]
         } else {
             crate::shortcuts::bindings(defaults, tiling)
@@ -4563,6 +4626,9 @@ impl App {
     }
     fn show_notice(&mut self, message: &str, kind: crate::discovery::NoticeKind) {
         self.feedback(message);
+        if Self::overlays_blocked() {
+            return;
+        }
         self.notice
             .get_or_insert_with(crate::discovery::Notice::new)
             .show(message, kind);
@@ -5535,7 +5601,11 @@ extern "C-unwind" fn preview_exit(_: Obj, _: Sel, event: Obj) {
 }
 extern "C-unwind" fn preview_show(_: Obj, _: Sel, _: Obj) {
     with_app(|a| {
-        if a.sleeping || a.switching.is_some() || crate::desktop_mode::active() {
+        if a.sleeping
+            || a.switching.is_some()
+            || crate::desktop_mode::active()
+            || App::overlays_blocked()
+        {
             a.desktop_preview.hide();
         } else {
             let disabled =
@@ -5886,6 +5956,12 @@ pub fn desktop_presentation_changed(mode: crate::desktop_mode::Mode) -> bool {
         a.hover_probe.reset();
         a.tile_manager.set_presentation(mode);
         a.update_presentation_timer();
+        if mode == crate::desktop_mode::Mode::Authentication {
+            a.clear_panel_overlays();
+            // Drop both the priority tap and Carbon reservations, invalidating
+            // any pre-prompt shortcut deliveries. Recreate on normal resume.
+            a.configure_shortcuts();
+        }
         if mode != crate::desktop_mode::Mode::Normal {
             a.suspend_tile_sources();
             a.hover_wake = None;

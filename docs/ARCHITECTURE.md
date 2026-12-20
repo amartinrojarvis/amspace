@@ -110,6 +110,14 @@ Durante la solicitud o un inicio sin autorización con alguna función habilitad
 
 Los errores del registro de inicio de sesión se muestran y se consulta el estado real de `SMAppService` para no dejar un interruptor engañoso.
 
+### Paneles temporales y confirmaciones
+
+`system_panels.rs` separa los servicios auxiliares de los agentes de autorización. Se comparan identificadores de aplicación exactos. El filtro de ventanas temporales se comparte entre admisión, escenas, actividad y foco. Finder, Ajustes, Fotos y la tienda siguen admitiendo ventanas normales. La tienda puede alojar una confirmación sin publicar otra ventana. Por eso se retira de antemano el borde completo con `orderOut:` y se inhibe el cambio automático de foco desde ella.
+
+Las listas visibles que ya recibe `window_server` detectan agentes de autorización por nombre de proceso, PID, ID de ventana y marco visible. Se confirma el identificador de aplicación si está disponible. Un identificador contradictorio invalida la coincidencia. El título y el contenido del diálogo quedan fuera del detector. El estado `Authentication` cierra el paso a escrituras y activaciones antes de la entrega a AppKit. La entrega retira las superposiciones, libera el tap o las reservas Carbon, suspende las fuentes del mosaico y conserva el árbol. Se reutiliza el temporizador de salida de presentación. La vuelta al estado normal reconstruye los atajos y aplica la espera de reentrada antes de recolocar ventanas.
+
+Para hojas integradas en otras apps, la lectura AX por lotes distingue ventana enfocada, control y contenedor del control. Se revisan roles, modalidad, hojas adjuntas y pantalla completa. Se conservan las claves, nunca los valores de la consulta. En la ruta de geometría del borde no se consulta AX. Las interfaces de terceros que omiten los atributos y los agentes que macOS no publica pueden requerir una prueba específica en el equipo afectado.
+
 ## Apilado desde el indicador
 
 `ui_stack.rs` guarda la selección en el menú temporal de AppKit. La propuesta vive fuera del préstamo de la app hasta que se cierra el menú. `tile_manager/stack_menu.rs` comprueba foco AX, PID e ID de ambos extremos, escritorio, área, distribución y elegibilidad. El destino es el miembro visible de otro hueco. Se reutilizan la propuesta de agrupación, Deshacer y la cola de colocación del arrastre. No hay observadores adicionales.
