@@ -1007,6 +1007,14 @@ impl Verification {
             accepted: false,
         }
     }
+    fn observe_only(target: NSRect) -> Self {
+        // No write was made. A subsequent change belongs to the next scan,
+        // never to this path's retry or minimum-size inference.
+        Self {
+            retried: true,
+            ..Self::new(target)
+        }
+    }
     fn step(&mut self, actual: Option<NSRect>, now: Instant) -> VerificationStep {
         let Some(actual) = actual else {
             // An unreadable frame is not an app size limit. Release the fast
@@ -1034,15 +1042,16 @@ impl Verification {
         self.due = now + Duration::from_millis(60);
         VerificationStep::Retry
     }
-    /// If AX is already correct, do not send the same setter to hurry the
-    /// compositor. Give its observation one bounded grace interval instead.
+    /// Either source can lag the other after a Space change. One report at
+    /// the destination is enough to veto a retry, but not to confirm a write
+    /// or learn an app-imposed limit. Allow one bounded grace interval.
     fn observed(
         &mut self,
         actual: Option<NSRect>,
         frame: NSRect,
         now: Instant,
     ) -> VerificationStep {
-        if actual.is_some_and(|r| near(r, self.target)) && !near(frame, self.target) {
+        if actual.is_some_and(|r| near(r, self.target) != near(frame, self.target)) {
             if now >= self.due {
                 if self.retried {
                     return VerificationStep::Rejected;
@@ -1080,6 +1089,11 @@ impl<'a> PlacementFrames<'a> {
         }
     }
 }
+#[derive(Debug, PartialEq)]
+enum ScanPlacement {
+    Direct,
+    Animate(NSRect),
+}
 struct Transition {
     recoil: Option<NSRect>,
     released: bool,
@@ -1088,6 +1102,7 @@ struct Transition {
     from: NSRect,
     to: NSRect,
     started: Option<Instant>,
+    sampled_elapsed: f64,
     last: NSRect,
 }
 #[derive(Clone, PartialEq)]
@@ -1154,13 +1169,19 @@ impl Transition {
         // Preparing AX sessions for several apps can take time. Start the batch
         // on its first frame, so late enumeration cannot consume the animation.
         let started = *self.started.get_or_insert(now);
-        let elapsed = now.duration_since(started).as_secs_f64();
+        let elapsed = crate::tiling::motion_time(
+            self.sampled_elapsed,
+            now.duration_since(started).as_secs_f64(),
+            self.recoil.is_some(),
+            self.released,
+        );
+        self.sampled_elapsed = elapsed;
         if let Some(recoil) = self.recoil {
             let (r, done) =
                 crate::tiling::resize_sample(self.from, self.to, recoil, self.released, elapsed);
             return (ax::integral_frame(r), done);
         }
-        let progress = (elapsed / 0.16).min(1.);
+        let progress = (elapsed / crate::tiling::MOVE_TRAVEL).min(1.);
         (
             ax::integral_frame(crate::tiling::interpolate(self.from, self.to, progress)),
             progress >= 1.,
@@ -1178,6 +1199,15 @@ struct MembershipGrace {
     since: HashMap<u32, Instant>,
 }
 impl MembershipGrace {
+    const DURATION: Duration = Duration::from_millis(650);
+    fn provisional(&self, order: &[u32], now: Instant) -> bool {
+        !self.since.is_empty()
+            && order.iter().any(|id| {
+                self.since
+                    .get(id)
+                    .is_some_and(|since| now < *since + Self::DURATION)
+            })
+    }
     #[cfg(test)]
     fn retained(
         &mut self,
@@ -1185,7 +1215,7 @@ impl MembershipGrace {
         native_confirmed: &HashSet<u32>,
         now: Instant,
     ) -> HashSet<u32> {
-        self.retained_in(uncertain, native_confirmed, now, |_| true)
+        self.retained_in(uncertain, native_confirmed, now, |_| true, |_| true)
     }
     fn retained_in(
         &mut self,
@@ -1193,19 +1223,22 @@ impl MembershipGrace {
         native_confirmed: &HashSet<u32>,
         now: Instant,
         affected: impl Fn(u32) -> bool,
+        owns_slot: impl Fn(u32) -> bool,
     ) -> HashSet<u32> {
         self.since.retain(|id, _| {
-            !affected(*id) || (uncertain.contains(id) && !native_confirmed.contains(id))
+            !affected(*id)
+                || (uncertain.contains(id) && !native_confirmed.contains(id) && owns_slot(*id))
         });
         uncertain
             .iter()
             .copied()
+            .filter(|&id| owns_slot(id))
             .filter(|id| {
                 if native_confirmed.contains(id) {
                     return true;
                 }
                 let since = self.since.entry(*id).or_insert(now);
-                now.duration_since(*since) < Duration::from_millis(650)
+                now.duration_since(*since) < Self::DURATION
             })
             .collect()
     }
@@ -2939,6 +2972,16 @@ impl Manager {
         self.space_settle
             .is_some_and(|until| Instant::now() < until)
     }
+    fn finish_space_settle(&mut self, now: Instant) {
+        // Membership or geometry deliberately held back during a slide may
+        // not produce another event. Consume the deadline exactly once, with
+        // a fresh inventory even if the last Quartz rows are identical.
+        if self.space_settle.is_some_and(|until| now >= until) {
+            self.space_settle = None;
+            self.events.full = true;
+            self.events.inventory = true;
+        }
+    }
     fn reentry_sample(
         &mut self,
         defaults: Obj,
@@ -2949,11 +2992,18 @@ impl Manager {
             3..=5 => ax::ReadBudget::Retry,
             _ => ax::ReadBudget::Normal,
         };
-        let snapshot = ws::transition_windows()?;
+        let mut snapshot = ws::transition_windows()?;
+        // Match the read-only scanner's isolated child in diagnostics.
+        let layer = if let Some(pid) = self.drag_fixture_pid {
+            snapshot.retain(|w| w.pid == pid);
+            3
+        } else {
+            0
+        };
         self.observe_desktop_reentry_windows(&snapshot, Instant::now());
         let candidates: Vec<_> = snapshot
             .iter()
-            .filter(|w| w.layer == 0 && w.onscreen && w.pid != std::process::id() as i32)
+            .filter(|w| w.layer == layer && w.onscreen && w.pid != std::process::id() as i32)
             .filter_map(|w| Some((w.pid, w.id, w.frame?)))
             .collect();
         // The burst samples every window twice or thrice; one native read per
@@ -2981,7 +3031,10 @@ impl Manager {
             if visible.contains(&(w.pid, id)) {
                 continue;
             }
-            if layers.get(&(w.pid, id)).is_some_and(|layer| *layer != 0) {
+            if layers
+                .get(&(w.pid, id))
+                .is_some_and(|&actual| actual != layer)
+            {
                 continue;
             }
             let ordered = ws::ordered_in(id);
@@ -3069,7 +3122,10 @@ impl Manager {
         // offscreen windows on the destination still count as arrivals; do not
         // build an initial layout from just the first one macOS exposes.
         for entry in snapshot.iter().filter(|w| {
-            w.layer == 0 && !w.onscreen && w.frame.is_some() && w.pid != std::process::id() as i32
+            w.layer == layer
+                && !w.onscreen
+                && w.frame.is_some()
+                && w.pid != std::process::id() as i32
         }) {
             if expected_ids.contains(&(entry.pid, entry.id))
                 || self.floating.contains(&entry.id)
@@ -4121,6 +4177,67 @@ impl Manager {
         self.inactive_tabs.remove(&new);
         self.membership_grace.since.remove(&old);
     }
+    fn retained_members(
+        &mut self,
+        uncertain: &HashSet<u32>,
+        native_confirmed: &HashSet<u32>,
+        active: &[(Workspace, NSRect)],
+        full: bool,
+        now: Instant,
+    ) -> HashSet<u32> {
+        // Managed also contains minimized, excluded and previously hidden
+        // windows. Grace can preserve a leaf, never admit one. Only a fresh
+        // visible scan or an explicit transfer can put a window back.
+        let retained = self.membership_grace.retained_in(
+            uncertain,
+            native_confirmed,
+            now,
+            |id| {
+                full || self
+                    .windows
+                    .get(&id)
+                    .is_none_or(|w| active.iter().any(|(key, _)| *key == w.space))
+            },
+            |id| {
+                !self.handoffs.contains_key(&id)
+                    && self
+                        .windows
+                        .get(&id)
+                        .and_then(|w| self.desktops.get(&w.space))
+                        .is_some_and(|d| d.order.contains(&id))
+            },
+        );
+        self.events.grace_at = self
+            .membership_grace
+            .since
+            .values()
+            .map(|at| *at + MembershipGrace::DURATION)
+            .filter(|at| *at > now)
+            .min();
+        retained
+    }
+    fn scan_placement(
+        &self,
+        id: u32,
+        target: NSRect,
+        observation: Option<(NSRect, NSRect)>,
+        settling: bool,
+        transferred: bool,
+    ) -> Option<ScanPlacement> {
+        let (actual, compositor) = observation?;
+        // Never pull an already correct visible window back to a stale AX
+        // origin. Agreement is required to interpolate, including the first
+        // scan after the settle deadline. A new layout still commits directly
+        // if a window reports different AX and compositor bounds.
+        if near(compositor, target) || !self.needs_placement(id, target, Some(actual), settling) {
+            return None;
+        }
+        Some(if settling || transferred || !near(actual, compositor) {
+            ScanPlacement::Direct
+        } else {
+            ScanPlacement::Animate(actual)
+        })
+    }
     fn needs_placement(
         &self,
         id: u32,
@@ -4221,6 +4338,7 @@ impl Manager {
                     .and_then(|w| ax::GeometrySession::shared(w.element.0)),
                 from,
                 to,
+                sampled_elapsed: 0.,
                 started: None,
                 last: from,
             },
@@ -4276,6 +4394,14 @@ impl Manager {
             let _cause = timing::enter(t.cause);
             if t.cause.present() && !near(t.from, *frame) {
                 timing::mark(Effect::Observed);
+            }
+            // The app can catch up between planning and the first frame.
+            // Do not play an obsolete path backwards. A release recoil starts
+            // at its destination by design and remains user-authorized.
+            if !t.released && near(t.last, t.from) && near(*frame, t.to) {
+                self.verifications
+                    .insert(*id, Verification::observe_only(t.to));
+                return false;
             }
             let enabled = self.animated != Some(false) && (t.recoil.is_none() || self.bounce);
             let (frame, complete) = t.sample(now, enabled);
@@ -5172,6 +5298,7 @@ impl Manager {
         let now = Instant::now();
         if input.is_none() && !self.gesture_captured() {
             self.events.due(now);
+            self.finish_space_settle(now);
             if self.events.grace_at.is_some_and(|at| at <= now) {
                 self.events.grace_at = None;
                 self.events.inventory = true;
@@ -5180,7 +5307,7 @@ impl Manager {
                         .since
                         .iter()
                         .filter(|(_, at)| {
-                            now.saturating_duration_since(**at) >= Duration::from_millis(650)
+                            now.saturating_duration_since(**at) >= MembershipGrace::DURATION
                         })
                         .filter_map(|(id, _)| self.windows.get(id).map(|w| w.pid)),
                 );
@@ -5896,7 +6023,9 @@ impl Manager {
                 return;
             }
         }
-        let settling_scan = self.settling_space()
+        // Use the same phase for the whole tick, even across slow AX calls.
+        let settling = self.space_settle.is_some();
+        let settling_scan = settling
             && self
                 .last_scan
                 .is_none_or(|t| t.elapsed() >= Duration::from_millis(100));
@@ -5951,7 +6080,6 @@ impl Manager {
         }
         // One Space-membership memo per tick, so every reader of this frame
         // consults the same native answer instead of three mid-slide reads.
-        let settling = self.settling_space();
         let mut space_of: HashMap<u32, Option<u64>> = HashMap::new();
         // Short, bounded reconciliation burst while macOS publishes the arriving windows.
         if place_windows && (!self.transitions.is_empty() || !self.verifications.is_empty()) {
@@ -6264,7 +6392,7 @@ impl Manager {
                     },
                 );
             }
-            actual_frames.insert(id, frame);
+            actual_frames.insert(id, (frame, compositor_frame));
             if let Some(group) = native_group {
                 if let Some(old) = inherit {
                     self.tab_groups.insert(old, group.clone());
@@ -6294,13 +6422,14 @@ impl Manager {
                 && !self.inactive_tabs.contains(id)
                 && !self.floating.contains(id)
                 && active.iter().any(|(key, _)| *key == w.space)
-                && !self
+                && self
                     .desktops
                     .get(&w.space)
-                    .is_some_and(|d| d.is_hidden_tab(*id))
-                && all_ids
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(&(w.pid, *id)))
+                    .is_some_and(|d| d.order.contains(id))
+                && (settling
+                    || all_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&(w.pid, *id))))
                 && window_space_cached(*id, &mut space_of).is_none_or(|native| native == w.space.1)
             {
                 // Being temporarily offscreen is not proof of destruction. A
@@ -6320,15 +6449,14 @@ impl Manager {
         }
         // A transient AX/Space read must not remove and reinsert a visible tile
         // around the focused window. Genuine ineligibility still expires promptly.
-        for id in
-            self.membership_grace
-                .retained_in(&uncertain, &native_confirmed, Instant::now(), |id| {
-                    full || self
-                        .windows
-                        .get(&id)
-                        .is_none_or(|w| active.iter().any(|(key, _)| *key == w.space))
-                })
-        {
+        let membership_checked = Instant::now();
+        for id in self.retained_members(
+            &uncertain,
+            &native_confirmed,
+            &active,
+            full,
+            membership_checked,
+        ) {
             if let Some(w) = self.windows.get(&id) {
                 if !self.floating.contains(&id)
                     && !self.inactive_tabs.contains(&id)
@@ -6338,14 +6466,6 @@ impl Manager {
                 }
             }
         }
-        let now = Instant::now();
-        self.events.grace_at = self
-            .membership_grace
-            .since
-            .values()
-            .map(|at| *at + Duration::from_millis(650))
-            .filter(|at| *at > now)
-            .min();
         for (id, handoff) in &self.handoffs {
             if self
                 .windows
@@ -6356,20 +6476,6 @@ impl Manager {
                 let ids = members.entry(handoff.destination).or_default();
                 if !ids.contains(id) {
                     ids.push(*id);
-                }
-            }
-        }
-        if settling {
-            // During the native transition, onscreen visibility can lag Space
-            // membership. Do not erase a live desktop's ratios in that gap.
-            for (id, w) in &self.windows {
-                if !visible_ids.contains(id)
-                    && !self.inactive_tabs.contains(id)
-                    && !self.floating.contains(id)
-                    && active.iter().any(|(space, _)| *space == w.space)
-                    && window_space_cached(*id, &mut space_of) == Some(w.space.1)
-                {
-                    members.entry(w.space).or_default().push(*id);
                 }
             }
         }
@@ -6474,8 +6580,18 @@ impl Manager {
                     }
                 }
             }
+            // The last Space scan may precede the end of membership grace.
+            // A slot kept solely by that timer cannot justify shrinking its
+            // neighbours. Its own deadline will refresh this workspace. An
+            // AX timeout with positive native ownership never starts grace.
+            let provisional = self
+                .membership_grace
+                .provisional(&d.order, membership_checked);
             if !d.groups().is_empty() {
                 strips_drawn = self.draw_strips(space, &frames, primary, strips_drawn, centered);
+            }
+            if provisional {
+                continue;
             }
             for (id, frame) in frames {
                 if crate::desktop_mode::active() {
@@ -6490,20 +6606,25 @@ impl Manager {
                 {
                     continue;
                 }
-                // WindowServer bounds can include the native Space slide offset.
-                // AX reports the app's frame, already read during membership scan.
-                let actual = actual_frames.get(&id).copied();
-                if !self.needs_placement(id, frame, actual, settling) {
+                let Some(placement) = self.scan_placement(
+                    id,
+                    frame,
+                    actual_frames.get(&id).copied(),
+                    settling,
+                    transferred.contains(&id),
+                ) else {
                     continue;
-                }
+                };
                 if !place_windows {
                     placements_deferred = true;
                     continue;
                 }
                 self.constrained.remove(&id);
-                if transferred.contains(&id) || settling {
-                    // macOS has already animated the Space transition. Commit
-                    // the destination once, rather than animating it a second time.
+                if let ScanPlacement::Animate(from) = placement {
+                    self.transition_from(id, from, frame);
+                } else {
+                    // Commit the destination without replaying a Space slide
+                    // or interpolating from uncorroborated coordinates.
                     self.transitions.remove(&id);
                     self.verifications.remove(&id);
                     if let Some(w) = self.windows.get(&id) {
@@ -6512,8 +6633,6 @@ impl Manager {
                         verification.accepted = place_while_idle(w.element.0, frame);
                         self.verifications.insert(id, verification);
                     }
-                } else {
-                    self.transition_from(id, actual.unwrap(), frame);
                 }
                 // Cache destinations; animation owns intermediate frames.
                 self.observed_frames.remove(&id);
@@ -10179,6 +10298,10 @@ mod tests {
         let t = m.transitions.get_mut(&1).unwrap();
         assert_eq!(t.sample(now, true), (from, false));
         assert_eq!(
+            t.sample(now + Duration::from_millis(144), true),
+            (to, false)
+        );
+        assert_eq!(
             t.sample(now + Duration::from_millis(192), true)
                 .0
                 .size
@@ -11678,6 +11801,7 @@ mod tests {
                 from,
                 to,
                 last: from,
+                sampled_elapsed: 0.,
                 started: None,
             },
         );
@@ -11756,6 +11880,7 @@ mod tests {
                 _geometry_session: None,
                 from,
                 to,
+                sampled_elapsed: 0.,
                 started: None,
                 last: from,
             },

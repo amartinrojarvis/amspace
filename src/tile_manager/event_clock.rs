@@ -382,7 +382,6 @@ impl Manager {
             )
             .chain(
                 self.space_settle
-                    .filter(|&t| t > now)
                     .map(|t| t.min(now + Duration::from_millis(100))),
             )
             .chain(

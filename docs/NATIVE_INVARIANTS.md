@@ -43,6 +43,12 @@ La configuración de pantallas participantes se captura al iniciar. Rotación, p
 
 No deben quedar animaciones, verificaciones o gestos anteriores escribiendo al origen mientras se confirma un nuevo destino. La retención breve de monitor tolera geometría nativa retrasada, pero no puede anular otro Space confirmado o recuperar una pantalla desconectada.
 
+## Regreso a un escritorio
+
+La retención temporal solo conserva huecos existentes. Una referencia AX de una ventana que salió del mosaico no basta para recuperarla. Proteger también a sus vecinas de cualquier ajuste basado en un hueco provisional y respetar los otros monitores. Al terminar el asentamiento, comprobar una vez el inventario aunque falte una notificación.
+
+Si WindowServer ya muestra el destino, una lectura AX retrasada no debe desencadenar una animación, un reintento ni un mínimo aprendido. Para confirmar una colocación visible deben coincidir ambas fuentes. Probar también el caso en que la ventana alcanza el destino entre la planificación y el primer paso.
+
 ## Colocación en segundo plano y AX
 
 Primero se preparaba el modelo oculto y se aplicaba geometría al entrar; el usuario veía la ventana llegar con su tamaño anterior y reajustarse después. Ahora se colocan también las ventanas verificables del destino mientras permanece oculto.

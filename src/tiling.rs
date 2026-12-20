@@ -2071,6 +2071,44 @@ pub(crate) fn resize_recoil(from: NSRect, to: NSRect) -> Option<NSRect> {
     Some(mix_frames(to, from, (5. / travel).min(0.045)))
 }
 
+const RESIZE_TRAVEL: f64 = 0.144;
+const RECOIL_OUT: f64 = 0.048;
+const RECOIL_TOTAL: f64 = 0.112;
+pub(crate) const MOVE_TRAVEL: f64 = 0.160;
+
+/// Sample at most one missed landmark per tick. The wall-clock deadline is
+/// absolute: a stalled app must never replay a late decorative resize.
+pub(crate) fn motion_time(previous: f64, elapsed: f64, bounce: bool, released: bool) -> f64 {
+    let travel = if released {
+        0.
+    } else if bounce {
+        RESIZE_TRAVEL
+    } else {
+        MOVE_TRAVEL
+    };
+    let end = if bounce {
+        travel + RECOIL_TOTAL
+    } else {
+        travel
+    };
+    if elapsed >= end {
+        return elapsed;
+    }
+    // A long gap can otherwise jump across the whole visible part of the
+    // quintic curve, from a rounded start to an almost rounded end.
+    if previous < travel * 0.25 && elapsed > travel * 0.75 && elapsed < travel {
+        return travel * 0.5;
+    }
+    if bounce && previous < travel && elapsed >= travel {
+        return travel;
+    }
+    let peak = travel + RECOIL_OUT;
+    if bounce && previous < peak && elapsed >= peak {
+        return peak;
+    }
+    elapsed
+}
+
 /// The release already arrived under the pointer. Only play the final pulse.
 pub(crate) fn resize_sample(
     from: NSRect,
@@ -2079,13 +2117,20 @@ pub(crate) fn resize_sample(
     released: bool,
     elapsed: f64,
 ) -> (NSRect, bool) {
-    let t = if released { elapsed } else { elapsed - 0.144 };
+    let t = if released {
+        elapsed
+    } else {
+        elapsed - RESIZE_TRAVEL
+    };
     if t < 0. {
-        (interpolate(from, to, elapsed / 0.144), false)
-    } else if t < 0.048 {
-        (interpolate(to, recoil, t / 0.048), false)
-    } else if t < 0.112 {
-        (interpolate(recoil, to, (t - 0.048) / 0.064), false)
+        (interpolate(from, to, elapsed / RESIZE_TRAVEL), false)
+    } else if t < RECOIL_OUT {
+        (interpolate(to, recoil, t / RECOIL_OUT), false)
+    } else if t < RECOIL_TOTAL {
+        (
+            interpolate(recoil, to, (t - RECOIL_OUT) / (RECOIL_TOTAL - RECOIL_OUT)),
+            false,
+        )
     } else {
         (to, true)
     }
@@ -2094,6 +2139,26 @@ pub(crate) fn resize_sample(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_ticks_never_reverse_time_extend_motion_or_replay_a_missed_pulse() {
+        for (bounce, released, end_ms) in
+            [(false, false, 160), (true, false, 256), (true, true, 112)]
+        {
+            let end = f64::from(end_ms) / 1000.;
+            for first in 0..=end_ms {
+                let previous = f64::from(first) / 1000.;
+                for second in first..=end_ms + 120 {
+                    let wall = f64::from(second) / 1000.;
+                    let sampled = motion_time(previous, wall, bounce, released);
+                    assert!(sampled >= previous && sampled <= wall);
+                    if wall >= end {
+                        assert_eq!(sampled, wall);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn resize_pulse_is_bounded_at_every_edge_and_rate() {
         let edges = |r: NSRect| {

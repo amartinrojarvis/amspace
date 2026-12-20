@@ -1311,3 +1311,268 @@ fn benchmark_first_drop_solution() {
         println!("first_drop case={name} median_ns={}", batches[3].as_nanos());
     }
 }
+
+#[test]
+fn return_to_space_does_not_readmit_a_previous_minimization() {
+    let area = rect(0., 40., 1600., 960.);
+    let key = (1, 25);
+    let mut m = Manager::default();
+    for id in [1, 2, 3] {
+        m.windows.insert(
+            id,
+            Managed {
+                pid: 42,
+                space: key,
+                original: area,
+                original_area: area,
+                element: ax::application(std::process::id() as i32).unwrap(),
+            },
+        );
+    }
+    let now = Instant::now();
+    for layout in Layout::ALL {
+        for area in [area, rect(-960., -360., 960., 1600.)] {
+            for confirmed in [HashSet::new(), HashSet::from([2])] {
+                // A tracked window (2) already left before the slide. A
+                // genuinely new window (3) may arrive as grace expires.
+                let mut desktop = Desktop::configured(layout, None);
+                desktop.reconcile(&[1, 2], area, 10.);
+                desktop.reconcile(&[1], area, 10.);
+                let original = desktop.frames(area, 10.);
+                m.desktops.insert(key, desktop);
+                for ms in [0, 100, 599, 600, 633, 649, 650, 2000, 2001] {
+                    let retained = m.retained_members(
+                        &HashSet::from([2]),
+                        &confirmed,
+                        &[(key, area)],
+                        true,
+                        now + Duration::from_millis(ms),
+                    );
+                    let mut ids = vec![1];
+                    if ms > 2000 {
+                        ids.push(3);
+                    }
+                    ids.extend(retained);
+                    let d = m.desktops.get_mut(&key).unwrap();
+                    retain_settled_ids(&mut ids, &d.order, ms < 600);
+                    let (frames, _) =
+                        reconcile_scan(d, &ids, area, None, &m.minimum_sizes, &m.constrained)
+                            .unwrap();
+                    if ms <= 2000 {
+                        assert_eq!(frames, original, "phantom split at {ms} ms for {layout:?}");
+                    } else {
+                        assert_eq!(frames.len(), 2);
+                        assert_eq!(d.order, [1, 3]);
+                    }
+                    assert!(m.events.grace_at.is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn return_to_space_retains_only_current_slots_and_preserves_other_display_deadlines() {
+    let left = ((1, 11), rect(-1600., 0., 1600., 900.));
+    let right = ((2, 15), rect(0., 0., 1920., 1080.));
+    let mut m = Manager::default();
+    for (id, (space, area)) in [(1, left), (2, right), (3, right)] {
+        m.windows.insert(
+            id,
+            Managed {
+                pid: 42,
+                space,
+                original: area,
+                original_area: area,
+                element: ax::application(std::process::id() as i32).unwrap(),
+            },
+        );
+        if id != 3 {
+            m.desktops
+                .entry(space)
+                .or_default()
+                .reconcile(&[id], area, 10.);
+        }
+    }
+    let start = Instant::now();
+    let end = start + MembershipGrace::DURATION;
+    let left_only = HashSet::from([1]);
+    let right_only = HashSet::from([2]);
+    let missing = HashSet::from([1, 2, 3]);
+    // Missing slot on the left, slow but natively present on the right.
+    assert_eq!(
+        m.retained_members(&missing, &right_only, &[left, right], true, start),
+        HashSet::from([1, 2])
+    );
+    let last_scan = start + Duration::from_millis(600);
+    assert!(
+        m.membership_grace
+            .provisional(&m.desktops[&left.0].order, last_scan)
+    );
+    assert!(
+        !m.membership_grace
+            .provisional(&m.desktops[&right.0].order, last_scan)
+    );
+    assert!(
+        !m.membership_grace
+            .provisional(&m.desktops[&left.0].order, end)
+    );
+    assert_eq!(m.events.grace_at, Some(end));
+    assert_eq!(
+        m.retained_members(
+            &right_only,
+            &right_only,
+            &[right],
+            false,
+            end - Duration::from_millis(1)
+        ),
+        right_only
+    );
+    assert_eq!(m.events.grace_at, Some(end));
+    assert!(
+        m.retained_members(&left_only, &HashSet::new(), &[left], false, end)
+            .is_empty()
+    );
+    assert_eq!(m.events.grace_at, None);
+    assert_eq!(
+        m.retained_members(
+            &missing,
+            &right_only,
+            &[left, right],
+            true,
+            end + Duration::from_secs(8)
+        ),
+        right_only
+    );
+    assert_eq!(m.events.grace_at, None);
+}
+
+#[test]
+fn return_to_space_never_animates_from_an_old_ax_size() {
+    let displayed = rect(10., 50., 1420., 840.);
+    let old = rect(10., 50., 640., 400.);
+    let mut m = Manager::default();
+    let other = rect(85., 65., 900., 650.);
+    for previous in [None, Some(other), Some(displayed)] {
+        m.applied.clear();
+        if let Some(previous) = previous {
+            m.applied.insert(7, previous);
+        }
+        for settling in [true, false] {
+            for transferred in [true, false] {
+                for reading in [
+                    None,
+                    Some((old, displayed)),
+                    Some((displayed, old)),
+                    Some((displayed, displayed)),
+                ] {
+                    assert_eq!(
+                        m.scan_placement(7, displayed, reading, settling, transferred),
+                        None
+                    );
+                }
+                let agreed =
+                    m.scan_placement(7, displayed, Some((old, old)), settling, transferred);
+                let mixed =
+                    m.scan_placement(7, displayed, Some((old, other)), settling, transferred);
+                if settling && previous == Some(displayed) {
+                    assert_eq!(agreed, None);
+                    assert_eq!(mixed, None);
+                } else {
+                    assert_eq!(
+                        agreed,
+                        Some(if settling || transferred {
+                            ScanPlacement::Direct
+                        } else {
+                            ScanPlacement::Animate(old)
+                        })
+                    );
+                    assert_eq!(mixed, Some(ScanPlacement::Direct));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn return_to_space_never_retries_a_visible_destination_on_ax_lag() {
+    let target = rect(10., 50., 1420., 840.);
+    let old = rect(10., 50., 640., 400.);
+    let mut passive = Verification::observe_only(target);
+    assert_eq!(
+        passive.observed(Some(old), old, passive.due),
+        VerificationStep::Rejected
+    );
+    assert_eq!(
+        passive.observed(Some(target), target, passive.due),
+        VerificationStep::Complete
+    );
+    let mut v = Verification::new(target);
+    v.accepted = true;
+    assert_eq!(v.observed(Some(old), target, v.due), VerificationStep::Wait);
+    assert_eq!(
+        v.observed(Some(old), target, v.due),
+        VerificationStep::Rejected
+    );
+}
+
+#[test]
+fn return_to_space_has_a_last_scan_even_without_more_notifications() {
+    let end = Instant::now() + Duration::from_millis(600);
+    let mut m = Manager {
+        space_settle: Some(end),
+        ..Default::default()
+    };
+    let before = end - Duration::from_millis(1);
+    m.finish_space_settle(before);
+    assert_eq!(m.next_wake(before, true), Some(Duration::from_millis(1)));
+    assert_eq!(m.next_wake(end, true), Some(Duration::ZERO));
+    let late = end + Duration::from_secs(2);
+    assert_eq!(m.next_wake(late, true), Some(Duration::ZERO));
+    m.events.authority_missing = true;
+    assert_eq!(m.next_wake(late, true), None);
+    m.events.authority_missing = false;
+    m.finish_space_settle(late);
+    assert!(m.events.full && m.events.inventory);
+    assert!(m.space_settle.is_none());
+    m.events.full = false;
+    m.events.inventory = false;
+    m.finish_space_settle(late);
+    assert_eq!(m.next_wake(late, true), None);
+}
+
+#[test]
+fn slow_animation_keeps_the_requested_destination_ahead_of_its_optional_pulse() {
+    let from = rect(200., 100., 420., 308.);
+    let target = rect(200., 100., 340., 248.);
+    let now = Instant::now();
+    for bounce in [true, false] {
+        let mut m = Manager::default();
+        m.set_resize_bounce(bounce);
+        m.transition_from(1, from, target);
+        let t = m.transitions.get_mut(&1).unwrap();
+        let mut samples = Vec::new();
+        for ms in [0, 18, 131, 175, 227, 270] {
+            let (r, done) = t.sample(now + Duration::from_millis(ms), true);
+            t.record_write(r, true);
+            samples.push(r);
+            if done {
+                break;
+            }
+        }
+        assert!(
+            !near(samples[2], from) && !near(samples[2], target),
+            "{samples:?}"
+        );
+        assert_eq!(samples[3], target, "{samples:?}");
+        assert_eq!(samples.last(), Some(&target));
+        if bounce {
+            assert_eq!(samples.len(), 6);
+            assert!((2. ..=5.).contains(&(samples[4].size.width - target.size.width)));
+        } else {
+            assert_eq!(samples.len(), 4);
+        }
+        // Never catch up a decorative phase once its deadline has passed.
+        assert_eq!(t.sample(now + Duration::from_secs(2), true), (target, true));
+    }
+}

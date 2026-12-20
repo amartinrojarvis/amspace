@@ -154,6 +154,7 @@ impl Manager {
                             from: actual,
                             to: target,
                             last: actual,
+                            sampled_elapsed: 0.,
                             started: None,
                             recoil: Some(recoil),
                             released: true,

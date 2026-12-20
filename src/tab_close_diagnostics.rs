@@ -957,6 +957,177 @@ fn check_template_undo(
     Ok(())
 }
 
+/// Exercise a real leave/return with a minimized sibling. The scanner can
+/// propose geometry but cannot write it. Even a single transient proposal
+/// fails the test, independently of the final size of the two visible tiles.
+fn check_space_reentry(
+    manager: &mut Manager,
+    ids: &[u32],
+    key: Workspace,
+    area: NSRect,
+    mut command: impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::space_switch::{Progress, Switch};
+    fn visit(target: u64) -> Result<(), String> {
+        let mut switch = Switch::start(target)?;
+        while matches!(switch.step()?, Progress::Waiting) {
+            pump(0.02);
+        }
+        Ok(())
+    }
+    let desktops = spaces::desktop_ids_for_display(key.0);
+    let other = [true, false]
+        .into_iter()
+        .filter_map(|right| spaces::neighbor(key.1, right))
+        .find(|id| desktops.contains(id))
+        .ok_or("Se necesitan dos escritorios normales contiguos.")?;
+    if crate::focus::secure_input() {
+        return Err("Sal del campo protegido antes de la prueba.".into());
+    }
+    let pid = manager.windows[&ids[0]].pid;
+    let suite = NSString::from_str(&format!("amspace.fixture.reentry.{}", std::process::id()));
+    let defaults: Retained<AnyObject> = unsafe {
+        let d: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+        msg_send![d, initWithSuiteName:&*suite]
+    };
+    let prefs = Retained::as_ptr(&defaults) as Obj;
+    manager.drag_fixture_pid = Some(pid);
+    let scan = |m: &mut Manager| {
+        m.invalidate();
+        m.tick_mode(prefs, false);
+    };
+    scan(manager);
+    if manager
+        .desktops
+        .get(&key)
+        .is_none_or(|d| d.order.len() != 3)
+    {
+        return Err("No se admitieron las tres ventanas temporales.".into());
+    }
+    command("minimize")?;
+    let until = Instant::now() + Duration::from_secs(3);
+    while manager.desktops[&key].order.contains(&ids[0]) {
+        if Instant::now() >= until {
+            return Err("La ventana minimizada no dejó el mosaico.".into());
+        }
+        pump(0.05);
+        scan(manager);
+    }
+    if !manager
+        .windows
+        .get(&ids[0])
+        .is_some_and(|w| ax::scan_minimized(w.element.0, ax::ReadBudget::Normal) == Some(true))
+    {
+        return Err("Falta la identidad AX minimizada.".into());
+    }
+    let baseline = manager.desktops[&key].clone();
+    let frames = baseline.frames(area, 10.);
+    if frames.len() != 2 {
+        return Err("Se esperaban dos huecos visibles.".into());
+    }
+    for &(id, target) in &frames {
+        let w = &manager.windows[&id];
+        if w.pid != pid
+            || !ids[1..].contains(&id)
+            || ax::window_id(w.element.0) != Some(id)
+            || spaces::window_space(id) != Some(key.1)
+            || !ax::set_frame(w.element.0, target)
+        {
+            return Err("No se pudo preparar el reparto inicial.".into());
+        }
+    }
+    pump(0.15);
+    scan(manager);
+    if manager.dirty || manager.desktops[&key] != baseline {
+        return Err("El reparto de partida no está estable.".into());
+    }
+    let away = visit(other);
+    if spaces::visible_desktops().contains(&(key.0, other)) {
+        manager.space_changed();
+        pump(0.55);
+        manager.tick_mode(prefs, false);
+        visit(key.1)?;
+    }
+    away?;
+    if !spaces::visible_desktops().contains(&key) {
+        return Err("No se ha vuelto al escritorio de origen.".into());
+    }
+    manager.space_changed();
+    let start = Instant::now();
+    let mut scans = 0;
+    let mut samples = 0;
+    while start.elapsed() < Duration::from_secs(4) {
+        pump(0.015);
+        let previous = manager.last_scan;
+        manager.tick_mode(prefs, false);
+        if manager.last_scan.is_none() {
+            continue;
+        }
+        if manager.last_scan != previous {
+            scans += 1;
+        }
+        if manager.dirty
+            || manager.desktops[&key] != baseline
+            || !manager.transitions.is_empty()
+            || !manager.verifications.is_empty()
+        {
+            return Err(format!(
+                "Cambio de geometría al volver tras {:?}.",
+                start.elapsed()
+            ));
+        }
+        for &(id, target) in &frames {
+            if !ws::bounds(id).is_some_and(|r| near(r, target)) {
+                return Err(format!("Cambio visible de la ventana temporal {id}."));
+            }
+            samples += 1;
+        }
+        if manager.next_wake(Instant::now(), true).is_none() {
+            break;
+        }
+    }
+    if scans < 2
+        || manager.space_settle.is_some()
+        || manager.next_wake(Instant::now(), true).is_some()
+    {
+        return Err("El motor no completó la última comprobación o no volvió al reposo.".into());
+    }
+    for &(id, target) in &frames {
+        let (p, s) = ax::geometry(manager.windows[&id].element.0).ok_or("Sin marco AX")?;
+        if !near(NSRect::new(p, s), target) || spaces::window_space(id) != Some(key.1) {
+            return Err("El destino no coincide con AX y el Space nativo.".into());
+        }
+    }
+    // A real frame can arrive after planning. Inject only the old start
+    // rectangle, never the current AX or WindowServer observations.
+    let (id, target) = frames[0];
+    let mut stale = target;
+    stale.size.width *= 0.6;
+    manager.transition_from(id, stale, target);
+    let bounds = ws::bounds(id).ok_or("Falta el marco del destino.")?;
+    let rows = [(pid, id, bounds)];
+    let visible = PlacementFrames::Rows(&rows);
+    let active = [(key, area)];
+    manager.animate(&active, &visible, &mut HashMap::new(), None);
+    if !manager.transitions.is_empty() || !manager.verifications.contains_key(&id) {
+        return Err("Se inició un recorrido desde un tamaño obsoleto.".into());
+    }
+    manager.verify_placements(&active, &visible, false, &mut HashMap::new());
+    if !manager.verifications.is_empty() {
+        return Err("No se confirmó el destino ya alcanzado.".into());
+    }
+    command("restore")?;
+    pump(0.45);
+    scan(manager);
+    if manager.desktops[&key].order.len() != 3 || !manager.dirty {
+        return Err("La restauración real no recuperó su hueco.".into());
+    }
+    println!(
+        "PASS: regreso al escritorio con una minimizada, {scans} lecturas de mosaico, {samples} marcos estables, cero recolocaciones propuestas y restauración confirmada."
+    );
+    Ok(())
+}
+
 fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Result<(), String> {
     let bounce = std::env::args().any(|a| a == "--bounce-fixture");
     manager.set_resize_bounce(bounce);
@@ -1004,21 +1175,31 @@ fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Resu
             costs.push(tick.elapsed());
         }
         if manager.transitions.is_empty() && manager.verifications.is_empty() {
+            let mut skipped = Vec::new();
             for (id, _, to, intermediate) in paths {
                 let (p, s) = ax::geometry(manager.windows[&id].element.0).ok_or("Sin marco AX")?;
-                if !intermediate
-                    || !near(NSRect::new(p, s), to)
-                    || !ws::bounds(id).is_some_and(|f| near(f, to))
-                {
+                let ax = NSRect::new(p, s);
+                let ws = ws::bounds(id);
+                if !near(ax, to) || !ws.is_some_and(|f| near(f, to)) {
                     return Err(format!(
-                        "Movimiento intermedio o destino sin confirmar: {id}"
+                        "Destino incorrecto para {id}, esperado {to:?}, AX {ax:?}, WindowServer {ws:?}."
                     ));
                 }
+                if !intermediate {
+                    skipped.push(id);
+                }
+            }
+            if !skipped.is_empty() {
+                return Err(format!(
+                    "Destino confirmado en las tres ventanas. Sin paso intermedio en {skipped:?}, tiempos de trabajo {costs:?}."
+                ));
             }
             if bounce {
                 println!("Rebote observado por WindowServer: {peak:.1} pt");
                 if !(2.0..=5.0).contains(&peak) {
-                    return Err("Rebote fuera de rango".into());
+                    return Err(format!(
+                        "Rebote fuera de rango, tiempos de trabajo {costs:?}."
+                    ));
                 }
             }
             costs.sort_unstable();
@@ -1061,13 +1242,16 @@ pub fn check(mode: &str) -> Result<(), String> {
     if mode == "--check-tab-stacking" {
         return check_mixed_app_tabs();
     }
+    let check_reentry =
+        mode == "--check-window-motion" && std::env::args().any(|arg| arg == "--reentry-fixture");
     let two_displays = scenes_only && spaces::visible_desktops().len() >= 2;
     let isolated =
         mode == "--check-first-drag" && std::env::args().any(|arg| arg == "--isolated-first-drag");
     let mut fixture = Fixture(
         Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .arg("--tab-close-fixture")
-            .args(scenes_only.then_some("--scene-fixture"))
+            // Both diagnostics need regular, minimizable windows on the primary display.
+            .args((scenes_only || check_reentry).then_some("--scene-fixture"))
             .args((mode == "--check-first-drag").then_some("--cold-drag-fixture"))
             .args(isolated.then_some("--isolated-first-drag"))
             .args(two_displays.then_some("--second-scene-display"))
@@ -1346,10 +1530,12 @@ pub fn check(mode: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    if matches!(
-        mode,
-        "--check-tab-close" | "--check-tab-transfer" | "--check-background-activity"
-    ) {
+    if check_reentry
+        || matches!(
+            mode,
+            "--check-tab-close" | "--check-tab-transfer" | "--check-background-activity"
+        )
+    {
         // The production mouse-up compares the whole current topology.
         // The manager still owns only the fixture's windows.
         manager.active_areas = visible_areas;
@@ -1370,9 +1556,6 @@ pub fn check(mode: &str) -> Result<(), String> {
             },
         );
     }
-    if mode == "--check-window-motion" {
-        return check_window_motion(&mut manager, &ids, area);
-    }
     if mode == "--check-tiling-interaction" {
         return super::interaction_fixture::check(&mut manager, &ids, space, area);
     }
@@ -1389,6 +1572,14 @@ pub fn check(mode: &str) -> Result<(), String> {
         pump(0.12);
         Ok(())
     };
+    if mode == "--check-window-motion" {
+        if check_reentry {
+            return check_space_reentry(&mut manager, &ids, space, area, |action| {
+                send(action, &mut input, &mut output)
+            });
+        }
+        return check_window_motion(&mut manager, &ids, area);
+    }
     if mode == "--check-tiling-observers" {
         let rows: Vec<_> = ids
             .iter()
