@@ -8,6 +8,7 @@
 - El binario universal con SHA-256 `1d964f403889f403311e981e408987f92fa3b19db058c4f06df0ac418d67b578` repitió las tres vueltas con 21 lecturas de mosaico, 138 marcos estables, cero recolocaciones propuestas y restauración en los tres casos. Las siete pruebas nuevas también pasaron en modo optimizado arm64.
 - Cinco tandas normales y cinco con rebote confirmaron movimiento intermedio y destinos de las tres ventanas por AX y WindowServer. Medianas de 241 ms y 348 ms hasta la confirmación. En las cinco tandas con rebote se observaron 4 puntos. La carga de la máquina cambió entre tandas, lo que impide compararlas como prueba de velocidad.
 - Pasó `--check-tab-transfer` entre dos pantallas físicas. En la primera ejecución de `--check-tiling-interaction --bounce-fixture` faltó el máximo del efecto magnético durante el arrastre al salir de una muesca (868 a 888 puntos). Es una ruta distinta de la animación al soltar. En la repetición sin modificar el ejecutable pasaron los 19 casos de divisor y la prueba de capacidad en las ocho plantillas. Se conservaron los dos escritorios visibles y los 92 valores persistentes. Se reabrió la 1.2.10 instalada.
+- Después de esa ejecución se reprodujo el salto de 20 a 90 ms durante el arrastre en una prueba de reloj controlado. Se conserva una muestra del primer máximo cuando aún cabe en su tramo de 150 ms, en ambos sentidos. Pasaron las seis pruebas de imanes, incluida la llegada después del vencimiento y la cancelación al desactivar el efecto.
 
 ## AMSpace 1.2.10 (158) · Mosaico y rebote opcional · 18 de diciembre de 2026
 

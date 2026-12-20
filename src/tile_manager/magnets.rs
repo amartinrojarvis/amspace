@@ -151,12 +151,19 @@ fn set_edge(frame: &mut NSRect, i: usize, high: bool, value: f64) {
 }
 
 #[derive(Clone, Copy)]
+struct EdgeSpring {
+    start: Instant,
+    offset: f64,
+    passed_peak: bool,
+}
+
+#[derive(Clone, Copy)]
 struct EdgeMotion {
     high: bool,
     hand_offset: f64,
     contact: Option<Stop>,
     settled: bool,
-    spring: Option<(Instant, f64)>,
+    spring: Option<EdgeSpring>,
 }
 
 impl EdgeMotion {
@@ -171,14 +178,24 @@ impl EdgeMotion {
         let contact = pull.map(|p| p.stop);
         let settled = pull.is_some_and(|p| p.strength == 1.);
         if self.contact != contact || self.settled != settled {
-            self.spring = (animate && (current - target).abs() >= 0.5)
-                .then_some((now, (current - target).clamp(-LEAVE, LEAVE)));
+            self.spring = (animate && (current - target).abs() >= 0.5).then_some(EdgeSpring {
+                start: now,
+                offset: (current - target).clamp(-LEAVE, LEAVE),
+                passed_peak: false,
+            });
         }
         self.contact = contact;
         self.settled = settled;
-        if let Some((start, offset)) = self.spring.filter(|_| animate) {
-            let t = now.duration_since(start).as_secs_f64() / ELASTIC_SECONDS;
+        if let Some(spring) = self.spring.as_mut().filter(|_| animate) {
+            let mut t = now.duration_since(spring.start).as_secs_f64() / ELASTIC_SECONDS;
             if t < 1. {
+                // A slow frame can skip the entire outward peak. Sample it
+                // once inside its lobe, never after the final return starts.
+                if !spring.passed_peak && (0.37..0.68).contains(&t) {
+                    t = 0.37;
+                    spring.passed_peak = true;
+                }
+                let offset = spring.offset;
                 let values = [1., -0.14, 0.025, 0.];
                 let (index, u) = if t < 0.37 {
                     (0, t / 0.37)
@@ -253,7 +270,7 @@ impl Capture {
     }
 
     fn departure(&self, i: usize) -> Option<f32> {
-        let (start, _) = self.edges[i]?.spring?;
+        let start = self.edges[i]?.spring?.start;
         Some((1. - start.elapsed().as_secs_f64() / ELASTIC_SECONDS).clamp(0., 1.) as f32)
     }
 
@@ -752,6 +769,37 @@ impl Feedback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_edge_sample_keeps_one_peak_only_inside_the_release_interval() {
+        let start = Instant::now();
+        for offset in [-20., 20.] {
+            let at = |ms| start + Duration::from_millis(ms);
+            let mut edge = EdgeMotion {
+                high: true,
+                hand_offset: 0.,
+                contact: Some(Stop {
+                    high: true,
+                    sixth: 3,
+                }),
+                settled: false,
+                spring: None,
+            };
+            let target = 888.;
+            let current = target + offset;
+            assert_eq!(edge.sample(current, target, None, start, true), current);
+            let mut expired = edge;
+            let mut reduced = edge;
+            let early = edge.sample(current, target, None, at(20), true);
+            let peak = edge.sample(early, target, None, at(90), true);
+            assert!((peak - target + offset * 0.14).abs() < 0.01);
+            assert!((edge.sample(peak, target, None, at(100), true) - target).abs() < 1.);
+            assert_eq!(edge.sample(peak, target, None, at(150), true), target);
+            assert_eq!(expired.sample(current, target, None, at(200), true), target);
+            assert_eq!(reduced.sample(current, target, None, at(90), false), target);
+            assert!(edge.spring.is_none() && reduced.spring.is_none() && expired.spring.is_none());
+        }
+    }
 
     #[test]
     fn lost_last_edge_sample_gets_one_fresh_frame_and_cancels_cleanly() {
