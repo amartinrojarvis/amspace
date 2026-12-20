@@ -1,11 +1,13 @@
-AMSpace 1.2.10 — Rebote suave y mosaicos más estables
+AMSpace 1.2.11 — Protección de diálogos y mosaicos más estables
 
-• En Ajustes → Mosaico, activa «Rebote suave al redimensionar» para que la ventana se asiente con un pequeño rebote de hasta cinco puntos. Viene desactivado y respeta «Reducir movimiento» de macOS.
-• Al cambiar de escritorio, AMSpace descarta las entradas duplicadas de una misma ventana antes de recalcular el mosaico. Así evita redistribuciones innecesarias.
-• Las animaciones de pocas ventanas requieren menos cálculos por fotograma.
+• AMSpace retira sus paneles y suspende los atajos y la colocación de ventanas cuando detecta una confirmación de autenticación, permisos o pagos.
+• En la App Store se oculta el borde y se pausa el cambio de foco bajo el cursor para evitar interferencias al confirmar una descarga. Para cambiar de app, haz clic o pulsa ⌘Tab.
+• Los paneles temporales del sistema quedan fuera del mosaico y las escenas. Al regresar a un escritorio, las ventanas minimizadas ya no reservan huecos que encogían otras ventanas por un instante.
+• El rebote del redimensionado se mantiene más uniforme cuando se retrasa un fotograma.
 
 English
 
-• In Settings → Tiling, turn on “Gentle bounce when resizing” for a subtle rebound of up to five points. It defaults to off and respects Reduce Motion in macOS.
-• When switching desktops, AMSpace removes duplicate window entries before recalculating the layout to avoid unnecessary rearrangements.
-• Animating a small number of windows takes less work per frame.
+• AMSpace hides its panels and pauses shortcuts and window placement when it detects an authentication, permission or payment prompt.
+• In the App Store, AMSpace hides the border and pauses focus under the pointer to avoid disrupting download confirmations. Click or press ⌘Tab to switch apps.
+• Temporary system panels stay out of layouts and scenes. Returning to a desktop no longer reserves slots for previously minimized windows that briefly shrank other windows.
+• The resize bounce stays more consistent when a frame arrives late.
