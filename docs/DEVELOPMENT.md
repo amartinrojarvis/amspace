@@ -16,11 +16,11 @@ cargo build --locked
 ./scripts/bundle.sh
 ```
 
-El último comando produce `dist/AMSpace.app`; integra Sparkle mediante una descarga con SHA-256 fijado. Para un paquete universal:
+El último comando produce `dist/AMSpace.app`; integra Sparkle mediante una descarga con SHA-256 fijado. Para compilar en Apple Silicon usa estos comandos.
 
 ```sh
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-./scripts/bundle.sh --universal
+rustup target add aarch64-apple-darwin
+./scripts/bundle.sh
 ```
 
 `cargo run --locked` permite desarrollar sin el framework de actualización integrado. Para inspeccionar la integración completa usa el bundle. `scripts/make-icon.sh` genera los iconos; sus herramientas Swift no forman parte del ejecutable de la app.

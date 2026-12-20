@@ -9,14 +9,13 @@ BUNDLE_STAGE="$(mktemp -d dist/.amspace.XXXXXX)"
 trap 'rm -rf "$BUNDLE_STAGE"' EXIT
 APP="$BUNDLE_STAGE/AMSpace.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-if [[ "${1:-}" == "--universal" ]]; then
-  cargo build --locked --release --target aarch64-apple-darwin
-  cargo build --locked --release --target x86_64-apple-darwin
-  lipo -create target/aarch64-apple-darwin/release/amspace target/x86_64-apple-darwin/release/amspace -output "$APP/Contents/MacOS/amspace"
-else
-  cargo build --locked --release
-  cp target/release/amspace "$APP/Contents/MacOS/amspace"
+if [[ $# != 0 ]]; then
+  echo "Uso: ./scripts/bundle.sh (Apple Silicon)" >&2
+  exit 2
 fi
+cargo build --locked --release --target aarch64-apple-darwin
+cp target/aarch64-apple-darwin/release/amspace "$APP/Contents/MacOS/amspace"
+test "$(lipo -archs "$APP/Contents/MacOS/amspace")" = arm64
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 cp docs/ISS-LICENSE.txt "$APP/Contents/Resources/ISS-LICENSE.txt"
 cp docs/STRAFE-LICENSE.txt "$APP/Contents/Resources/STRAFE-LICENSE.txt"

@@ -8,13 +8,17 @@ Ajustes → General → Buscar ahora → revisar novedades → Instalar actualiz
 
 La búsqueda diaria es opcional. Nunca se instala automáticamente. El feed y el ZIP exigen firma Ed25519, además de HTTPS. La clave privada se guarda en el Llavero, cuenta `io.github.amartinrojarvis.amspace`; solo la clave pública está en Info.plist. No se exporta ni se sube en CI.
 
+## Transición a Apple Silicon
+
+Desde 1.2.12 se distribuye `AMSpace-arm64.zip`. La compilación exige `aarch64-apple-darwin` y la preparación comprueba el ejecutable principal antes de firmar. Sparkle conserva el framework oficial firmado. El generador añade [el requisito de hardware de Sparkle](https://sparkle-project.org/documentation/publishing/) a la nueva entrada e incorpora después la última publicación universal de `assets/last-intel-appcast.xml` tras verificar su firma. Mantén ese archivo y el ZIP 1.2.11 sin cambios. Al revisar el catálogo deben figurar dos entradas, primero la nueva con `arm64` y después la 159 sin restricción de arquitectura.
+
 ## Publicar una versión
 
 1. Incrementar `version` en Cargo.toml y `CFBundleShortVersionString` en assets/Info.plist. Incrementar también `CFBundleVersion`, entero estrictamente creciente. Actualizar Cargo.lock y docs/RELEASE_NOTES.md.
-2. Ejecutar `./scripts/check.sh` y `./scripts/bundle.sh --universal`.
-3. Ejecutar `./scripts/prepare-release.py --with-dmg` en el Mac que custodia la clave, con una sesión de Finder. Genera `dist/AMSpace-universal.zip`, `dist/appcast.xml`, `dist/AMSpace-installer.dmg`, su firma separada `dist/AMSpace-installer.dmg.ed25519` y `dist/SHA256SUMS.txt`; verifica las firmas y coherencia del paquete. Sin `--with-dmg` conserva el flujo ZIP anterior. No se combina con `--feed-only`.
+2. Ejecutar `./scripts/check.sh` y `./scripts/bundle.sh`.
+3. Ejecutar `./scripts/prepare-release.py --with-dmg` en el Mac que custodia la clave, con una sesión de Finder. Genera `dist/AMSpace-arm64.zip`, `dist/appcast.xml`, `dist/AMSpace-installer.dmg`, su firma separada `dist/AMSpace-installer.dmg.ed25519` y `dist/SHA256SUMS.txt`; verifica las firmas y coherencia del paquete. Sin `--with-dmg` conserva el flujo ZIP anterior. No se combina con `--feed-only`.
 4. Crear el commit, subirlo y esperar a CI. Crear una release de GitHub con tag `vX.Y.Z`, ese commit y los archivos preparados. Comprobar que ZIP y DMG pueden descargarse sin autenticación y que sus hashes coinciden. Montar el DMG descargado: revisar disposición, guía, alias a Aplicaciones y firma del bundle. Probar primera instalación en una cuenta o Mac de prueba, sin restablecer los permisos del usuario habitual.
-5. Publicar una copia idéntica del ZIP firmado en la rama `updates`, ruta `X.Y.Z/AMSpace-universal.zip`, y verificar su descarga pública desde `https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/X.Y.Z/AMSpace-universal.zip`. Mantener esas rutas inmutables. El catálogo utiliza esa URL para evitar depender del host de descargas de releases. Para reparar solo la URL del catálogo de un ZIP existente, usar `prepare-release.py --feed-only`; comprueba versión y ejecutable antes de firmar, sin reemplazar el ZIP.
+5. Publicar una copia idéntica del ZIP firmado en la rama `updates`, ruta `X.Y.Z/AMSpace-arm64.zip`, y verificar su descarga pública desde `https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/X.Y.Z/AMSpace-arm64.zip`. Mantener esas rutas inmutables. El catálogo utiliza esa URL para evitar depender del host de descargas de releases. Para reparar solo la URL del catálogo de un ZIP existente, usar `prepare-release.py --feed-only`; comprueba versión y ejecutable antes de firmar, sin reemplazar el ZIP.
 6. Solo después, copiar `dist/appcast.xml` a `appcast.xml` en la raíz, hacer commit y push. **No editar manualmente el feed firmado.** Verificar la URL exacta de `SUFeedURL` tanto sin compresión como con las cabeceras de Sparkle; comparar los cuerpos descargados con el catálogo firmado local. GitHub usa `Vary: Authorization,Accept-Encoding`: una respuesta sin compresión actualizada no prueba que la variante comprimida ya anuncie la versión. No añadir un parámetro de consulta para esta comprobación: crearía otra clave de caché.
 7. Probar Buscar… desde la versión anterior, instalar y verificar versión y preferencias después del reinicio.
 
@@ -43,7 +47,7 @@ El canal existente no requiere notarización para seguir funcionando. Para prepa
 
 ```sh
 export SIGNING_IDENTITY='Developer ID Application: Nombre (TEAMID)'
-./scripts/bundle.sh --universal
+./scripts/bundle.sh
 ./scripts/prepare-release.py --with-dmg --notary-profile AMSpace
 ```
 
@@ -61,8 +65,8 @@ El DMG es para instalación manual. El enclosure de Sparkle continúa apuntando 
 
 Cuando el arreglo necesite hardware que no está disponible localmente, publicar una prerelease claramente marcada y mantener el catálogo estable intacto. La candidata 0.8.0 usa build 44 y tag `v0.8.0-rc.1`; su comprobación local no se debe presentar como validación física de varias pantallas.
 
-1. Ejecutar comprobaciones, bundle universal y CI sobre el commit exacto.
+1. Ejecutar comprobaciones, bundle arm64 y CI sobre el commit exacto.
 2. `python3 scripts/prepare-release.py` verifica y firma el ZIP. Para una candidata manual, no publicar ni copiar el `dist/appcast.xml` generado: su URL apunta a la futura versión estable.
-3. Extraer la firma del ZIP de su enclosure a `AMSpace-universal.zip.sig` y generar `SHA256SUMS.txt` para los archivos que se vayan a publicar (ZIP y firma separada). La firma es pública; la clave privada permanece en el Llavero.
+3. Extraer la firma del ZIP de su enclosure a `AMSpace-arm64.zip.sig` y generar `SHA256SUMS.txt` para los archivos que se vayan a publicar (ZIP y firma separada). La firma es pública; la clave privada permanece en el Llavero.
 4. Crear GitHub Release con `--prerelease`, sin marcarla latest. Conservar una copia idéntica e inmutable del ZIP en `updates/<versión>-rc.<n>/` y comparar su descarga HTTPS sin autenticación con el ZIP firmado.
 5. No modificar `appcast.xml` de la raíz. Después de confirmar el hardware, preparar la estable con build estrictamente mayor que la candidata, incluso si conserva `CFBundleShortVersionString` (por ejemplo, 0.8.0 build 45 o superior). Seguir entonces el procedimiento estable completo.

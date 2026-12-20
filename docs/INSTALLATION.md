@@ -2,7 +2,7 @@
 
 [Descarga el instalador DMG más reciente de AMSpace](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-installer.dmg). La [publicación oficial](https://github.com/amartinrojarvis/amspace/releases/latest) también ofrece el ZIP habitual, checksums y la firma Ed25519 del DMG.
 
-Requisitos: macOS 13 o posterior. El bundle universal contiene Apple Silicon e Intel; compilar Intel no acredita una prueba física en ese hardware. AMSpace es código abierto con [licencia MIT](../LICENSE).
+Requisitos: macOS 13 o posterior. Esta versión requiere Apple Silicon. La última para Intel es [AMSpace 1.2.11](https://github.com/amartinrojarvis/amspace/releases/tag/v1.2.11). AMSpace es código abierto con [licencia MIT](../LICENSE).
 
 ## Transición opcional
 
@@ -65,7 +65,7 @@ Para desinstalar: desactiva Abrir al iniciar sesión, sal de AMSpace, elimina la
 ## Construir el instalador
 
 ```sh
-./scripts/bundle.sh --universal
+./scripts/bundle.sh
 ./scripts/dmg.sh
 ```
 

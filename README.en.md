@@ -58,11 +58,11 @@ The border, the focus and the tiling are initially off: enable them once you hav
 
 ## Install
 
-Requires **macOS 13 Ventura or later**. [**Download the latest installer**](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-installer.dmg). The universal package contains Apple Silicon and Intel; local execution is verified on Apple Silicon. See the news and files of the [official release](https://github.com/amartinrojarvis/amspace/releases/latest).
+Requires **macOS 13 Ventura or later**. [**Download the latest installer**](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-installer.dmg). **Apple Silicon required**. For Intel, download [AMSpace 1.2.11](https://github.com/amartinrojarvis/amspace/releases/tag/v1.2.11). See the news and files of the [official release](https://github.com/amartinrojarvis/amspace/releases/latest).
 
 The current distribution is signed **ad hoc**, without a Developer ID certificate or Apple notarization. A downloaded file may require explicit authorization in Privacy & Security. Do not disable Gatekeeper or SIP; you can also build it locally.
 
-Open the **DMG**, drag AMSpace to **Applications** and read **Léeme primero.rtf** before opening the installed copy. The window explains the steps and the required permission. See the [installation, permissions and privacy guide](docs/INSTALLATION.md). The [ZIP](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-universal.zip) is also available.
+Open the **DMG**, drag AMSpace to **Applications** and read **Léeme primero.rtf** before opening the installed copy. The window explains the steps and the required permission. See the [installation, permissions and privacy guide](docs/INSTALLATION.md). The [ZIP](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-arm64.zip) is also available.
 
 1. Open AMSpace. It only appears in the menu bar, with no permanent Dock icon.
 2. Right-click the menu bar indicator and choose **Settings…**.
@@ -92,11 +92,11 @@ cd amspace
 open dist/AMSpace.app
 ```
 
-Universal build:
+Apple Silicon build
 
 ```sh
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-./scripts/bundle.sh --universal
+rustup target add aarch64-apple-darwin
+./scripts/bundle.sh
 ```
 
 Run the E2E suite with `./scripts/e2e.sh dist/AMSpace.app/Contents/MacOS/amspace` after building. It requires a graphical session and Accessibility, uses disposable windows and checks that preferences remain unchanged. Scenarios that switch Spaces or inject global input require explicit opt-in and the normal app to be closed. These do not replace physical testing on other displays or machines. [Scenarios, reports and prerequisites](docs/DEVELOPMENT.md).
@@ -203,7 +203,7 @@ macOS offers no public API to enumerate all Spaces. The `spaces.rs` module queri
 
 ```sh
 ./scripts/check.sh                         # format, Clippy, tests and plist
-./scripts/bundle.sh --universal             # builds, packages and verifies the signature
+./scripts/bundle.sh             # builds, packages and verifies the signature
 dist/AMSpace.app/Contents/MacOS/amspace --diagnose
 python3 scripts/benchmark.py <PID> --seconds 20
 swift scripts/benchmark-status.swift --baseline # isolated reproduction, seven seconds

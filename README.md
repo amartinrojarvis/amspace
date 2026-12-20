@@ -59,11 +59,11 @@ El borde, el foco y el tiling están desactivados inicialmente: actívalos cuand
 
 ## Instalar
 
-Requiere **macOS 13 Ventura o posterior**. [**Descargar el instalador más reciente**](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-installer.dmg). El paquete universal contiene Apple Silicon e Intel; la ejecución local se comprueba en Apple Silicon. Consulta las novedades y archivos de la [publicación oficial](https://github.com/amartinrojarvis/amspace/releases/latest).
+Requiere **macOS 13 Ventura o posterior**. [**Descargar el instalador más reciente**](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-installer.dmg). Requiere **Apple Silicon**. Para Intel, descarga [AMSpace 1.2.11](https://github.com/amartinrojarvis/amspace/releases/tag/v1.2.11). Consulta las novedades y archivos de la [publicación oficial](https://github.com/amartinrojarvis/amspace/releases/latest).
 
 La distribución actual está firmada **ad hoc**, sin certificado Developer ID ni notarización de Apple. Un archivo descargado puede requerir autorización explícita en Privacidad y seguridad. No desactives Gatekeeper ni SIP; también puedes compilarlo localmente.
 
-Abre el **DMG**, arrastra AMSpace a **Aplicaciones** y lee **Léeme primero.rtf** antes de abrir la copia instalada. La ventana explica los pasos y el permiso necesario. Consulta la [guía de instalación, permisos y privacidad](docs/INSTALLATION.md). También está disponible el [ZIP](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-universal.zip).
+Abre el **DMG**, arrastra AMSpace a **Aplicaciones** y lee **Léeme primero.rtf** antes de abrir la copia instalada. La ventana explica los pasos y el permiso necesario. Consulta la [guía de instalación, permisos y privacidad](docs/INSTALLATION.md). También está disponible el [ZIP](https://github.com/amartinrojarvis/amspace/releases/latest/download/AMSpace-arm64.zip).
 
 1. Abre AMSpace. Solo aparece en la barra de menús, sin icono permanente en el Dock.
 2. Haz clic derecho en el indicador de la barra y elige **Ajustes…**.
@@ -93,11 +93,11 @@ cd amspace
 open dist/AMSpace.app
 ```
 
-Compilación universal:
+Compilación para Apple Silicon
 
 ```sh
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-./scripts/bundle.sh --universal
+rustup target add aarch64-apple-darwin
+./scripts/bundle.sh
 ```
 
 La batería E2E se ejecuta con `./scripts/e2e.sh dist/AMSpace.app/Contents/MacOS/amspace`, después de compilar. Requiere sesión gráfica y Accesibilidad; usa ventanas desechables y comprueba que las preferencias no cambian. Los escenarios que cambian Spaces o inyectan entrada global se activan expresamente, con la app normal cerrada. No sustituyen las pruebas físicas de otras pantallas o equipos. [Escenarios, resultados y condiciones](docs/DEVELOPMENT.md).
@@ -162,7 +162,7 @@ Solo se envían ventanas normales redimensionables a un escritorio oculto de la 
 
 #### Apertura desde un agente
 
-Una automatización que controle la apertura puede comunicar el origen **antes** de lanzar una aplicación o abrir un archivo. Usa el PID o identificador de bundle de la aplicación de origen y una ruta absoluta. Por ejemplo, desde el repositorio compilado con `./scripts/bundle.sh --universal`:
+Una automatización que controle la apertura puede comunicar el origen **antes** de lanzar una aplicación o abrir un archivo. Usa el PID o identificador de bundle de la aplicación de origen y una ruta absoluta. Por ejemplo, desde el repositorio compilado con `./scripts/bundle.sh`:
 
 ```sh
 dist/AMSpace.app/Contents/MacOS/amspace --open-from "$PID_ORIGEN" "$RUTA_ABSOLUTA"
@@ -214,7 +214,7 @@ macOS no ofrece una API pública para enumerar todos los Spaces. El módulo `spa
 
 ```sh
 ./scripts/check.sh                         # formato, Clippy, pruebas y plist
-./scripts/bundle.sh --universal             # compila, empaqueta y verifica la firma
+./scripts/bundle.sh             # compila, empaqueta y verifica la firma
 dist/AMSpace.app/Contents/MacOS/amspace --diagnose
 python3 scripts/benchmark.py <PID> --seconds 20
 swift scripts/benchmark-status.swift --baseline # reproducción aislada, siete segundos

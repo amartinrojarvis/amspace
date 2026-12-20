@@ -9,7 +9,7 @@ if [[ $# -ne 0 ]]; then
   exit 2
 fi
 if [[ ! -d "$APP" ]]; then
-  echo "Compila primero: ./scripts/bundle.sh --universal" >&2
+  echo "Compila primero: ./scripts/bundle.sh" >&2
   exit 1
 fi
 codesign --verify --deep --strict "$APP"

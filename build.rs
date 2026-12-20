@@ -1,14 +1,12 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    // Keep the AppKit and ScreenCaptureKit callbacks in ARC. Build one object
-    // per Cargo target, including the Intel half of the universal app.
+    assert_eq!(
+        env::var("TARGET").unwrap(),
+        "aarch64-apple-darwin",
+        "AMSpace requires Apple Silicon"
+    );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
-        "aarch64" => "arm64",
-        "x86_64" => "x86_64",
-        other => panic!("unsupported macOS architecture: {other}"),
-    };
     let source = "src/window_move/veil.m";
     println!("cargo:rerun-if-changed={source}");
     let object = out.join("veil.o");
@@ -19,7 +17,7 @@ fn main() {
                 "macosx",
                 "clang",
                 "-arch",
-                arch,
+                "arm64",
                 "-mmacosx-version-min=13.0",
                 "-fobjc-arc",
                 "-fblocks",

@@ -288,6 +288,15 @@ pub(crate) fn pointer_hits(
     ))
 }
 
+// CGWindowList is already filtered to on-screen rows. Omitted metadata is
+// permitted, but explicit contradictions must never authorize a focus change.
+fn visible_metadata(info: Cf) -> bool {
+    let shown = get(info, ns_string!("kCGWindowIsOnscreen"));
+    let alpha = get(info, ns_string!("kCGWindowAlpha"));
+    (shown.is_null() || crate::accessibility::boolean(shown) == Some(true))
+        && (alpha.is_null() || crate::accessibility::decimal(alpha).is_some_and(|a| a > 0.))
+}
+
 fn pointer_rows(
     list: Cf,
     point: NSPoint,
@@ -310,8 +319,7 @@ fn pointer_rows(
                 && point.x < frame.origin.x + frame.size.width
                 && point.y < frame.origin.y + frame.size.height)
                 || (pid != own && !valid(frame))
-                || crate::accessibility::decimal(get(info, ns_string!("kCGWindowAlpha")))
-                    .is_some_and(|alpha| alpha <= 0.)
+                || !visible_metadata(info)
                 || !visible(id)
             {
                 return None;
@@ -747,11 +755,11 @@ pub fn try_tile_windows() -> Option<Vec<(i32, u32, NSRect)>> {
         tile_events::missing_inventory();
         return None;
     };
-    observe_presentation(list.0);
+    let (mode, windows) = layout_snapshot(list.0);
+    crate::desktop_mode::observe_compositor(mode);
     if crate::desktop_mode::active() {
         return None;
     }
-    let windows = tiling_rows(list.0);
     tile_events::observe_ids(&windows);
     Some(windows)
 }
@@ -778,6 +786,10 @@ fn tiling_row(info: Cf, own_pid: i32) -> Option<(i32, u32, NSRect)> {
     if number(get(info, ns_string!("kCGWindowLayer"))) != Some(0) {
         return None;
     }
+    normal_tile(info, own_pid)
+}
+
+fn normal_tile(info: Cf, own_pid: i32) -> Option<(i32, u32, NSRect)> {
     let (pid, id) = compositor_identity(info)?;
     if pid == 0 || pid == own_pid {
         return None;
@@ -798,12 +810,21 @@ pub(crate) fn new_tile_recipient(pid: i32, id: u32) -> bool {
     })
 }
 
-/// A malformed row has no placement authority but does not hide other windows.
-fn tiling_rows(list: Cf) -> Vec<(i32, u32, NSRect)> {
-    let own_pid = std::process::id() as i32;
-    array(list)
-        .filter_map(|info| tiling_row(info, own_pid))
-        .collect()
+// Read each row and layer once. No inventory is published if a protected
+// surface appears anywhere in the list, even after ordinary windows.
+type LayoutRows = Vec<(i32, u32, NSRect)>;
+fn layout_snapshot(list: Cf) -> (crate::desktop_mode::Mode, LayoutRows) {
+    let own = std::process::id() as i32;
+    let mut rows = Vec::new();
+    let mode = scan_presentation(list, |info| {
+        if let Some(row) = normal_tile(info, own) {
+            rows.push(row);
+        }
+    });
+    if mode != crate::desktop_mode::Mode::Normal {
+        rows.clear();
+    }
+    (mode, rows)
 }
 
 /// Compositor identities include offscreen/minimized windows. Avoid synchronous
@@ -908,9 +929,8 @@ fn authentication_panel(info: Cf, owner: Cf) -> bool {
         return false;
     };
     pid > 0
-        && visible_window_frame(info).is_some_and(valid)
-        && crate::accessibility::boolean(get(info, ns_string!("kCGWindowIsOnscreen")))
-            != Some(false)
+        && visible_metadata(info)
+        && row_bounds(info).is_some_and(valid)
         && crate::system_panels::owner_matches(
             expected,
             crate::tile_rules::application_id(pid).as_deref(),
@@ -918,6 +938,10 @@ fn authentication_panel(info: Cf, owner: Cf) -> bool {
 }
 
 fn presentation_from_list(list: Cf) -> crate::desktop_mode::Mode {
+    scan_presentation(list, |_| {})
+}
+
+fn scan_presentation(list: Cf, mut normal: impl FnMut(Cf)) -> crate::desktop_mode::Mode {
     use crate::desktop_mode::Mode;
     let mut screens = None;
     let mut mode = Mode::Normal;
@@ -931,6 +955,10 @@ fn presentation_from_list(list: Cf) -> crate::desktop_mode::Mode {
         let owner = get(info, ns_string!("kCGWindowOwnerName"));
         if authentication_panel(info, owner) {
             return Mode::Authentication;
+        }
+        if layer == 0 {
+            normal(info);
+            continue;
         }
         if ![18, 19, 1500].contains(&layer) {
             continue;
@@ -1028,6 +1056,11 @@ mod tests {
             );
             let mode = presentation_from_list(Retained::as_ptr(&fixture).cast());
             assert_eq!(mode, crate::desktop_mode::Mode::Authentication);
+            assert!(
+                layout_snapshot(Retained::as_ptr(&fixture).cast())
+                    .1
+                    .is_empty()
+            );
         });
     }
 
@@ -1064,6 +1097,59 @@ mod tests {
                 );
             }
             assert_eq!(classify("[]"), Mode::Normal);
+        });
+    }
+
+    #[test]
+    fn contradictory_visibility_cannot_claim_a_pointer_target_or_pause_the_desktop() {
+        objc2::rc::autoreleasepool(|_| {
+            let row = r#"[{"kCGWindowNumber":3,"kCGWindowOwnerPID":2147483646,"kCGWindowLayer":0,
+                "kCGWindowOwnerName":"SecurityAgent","kCGWindowIsOnscreen":true,"kCGWindowAlpha":1.0,
+                "kCGWindowBounds":{"X":0,"Y":0,"Width":380,"Height":265}}]"#;
+            for (from, to) in [
+                ("true", "false"),
+                ("true", "1"),
+                ("true", "null"),
+                ("1.0", "null"),
+                ("1.0", "0.0"),
+                ("1.0", "false"),
+            ] {
+                let fixture = fixture_list(&row.replace(from, to));
+                let list = Retained::as_ptr(&fixture).cast();
+                assert!(
+                    pointer_rows(list, NSPoint::new(5., 5.), 0, |_| true)
+                        .next()
+                        .is_none(),
+                    "{from} to {to}"
+                );
+                assert_eq!(
+                    presentation_from_list(list),
+                    crate::desktop_mode::Mode::Normal,
+                    "{from} to {to}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "CPU-only comparison of visible layout and presentation scans"]
+    fn benchmark_visible_inventory() {
+        objc2::rc::autoreleasepool(|_| {
+            for n in [8, 32, 128] {
+                let rows: Vec<_> = (1..=n).map(|id| format!(r#"{{"kCGWindowNumber":{id},"kCGWindowOwnerPID":2147483646,"kCGWindowLayer":{},"kCGWindowOwnerName":"Editor","kCGWindowIsOnscreen":true,"kCGWindowAlpha":1.0,"kCGWindowBounds":{{"X":0,"Y":0,"Width":820,"Height":492}}}}"#, id%3)).collect();
+                let fixture = fixture_list(&format!("[{}]", rows.join(",")));
+                let list = Retained::as_ptr(&fixture).cast();
+                let mut times = [0; 9];
+                for t in &mut times {
+                    let start = std::time::Instant::now();
+                    for _ in 0..1000 {
+                        std::hint::black_box(layout_snapshot(list));
+                    }
+                    *t = start.elapsed().as_nanos() / 1000;
+                }
+                times.sort_unstable();
+                println!("inventory n={n} median_ns={}", times[4]);
+            }
         });
     }
 
@@ -1139,7 +1225,7 @@ mod tests {
             // layer and usable geometry. The unknown layer, the missing
             // bounds, the ownerless row and both bad ids cost themselves.
             assert_eq!(
-                tiling_rows(list),
+                layout_snapshot(list).1,
                 [
                     (7, 20, rect(0., 30., 800., 600.)),
                     (11, 24, rect(0., 0., 1280., 800.))

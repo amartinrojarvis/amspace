@@ -52,6 +52,8 @@ def prepare(*, feed_only=False, with_dmg=False, notary_profile=None):
     cargo = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
     if built != expected or version != cargo or not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise SystemExit("Versiones desincronizadas: vuelve a compilar el paquete.")
+    if run("lipo", "-archs", APP / "Contents/MacOS/amspace") != "arm64":
+        raise SystemExit("Se requiere un ejecutable exclusivo para Apple Silicon.")
     run("codesign", "--verify", "--deep", "--strict", APP)
     # Lookup-only mode cannot create or rotate a key. Refuse incompatible
     # signatures before packaging; the private material stays in the Keychain.
@@ -64,7 +66,7 @@ def prepare(*, feed_only=False, with_dmg=False, notary_profile=None):
             run("ditto", "-c", "-k", "--keepParent", APP, upload)
             notarize(upload, APP, notary_profile)
         run("spctl", "--assess", "--type", "execute", APP)
-    archive = DIST / "AMSpace-universal.zip"
+    archive = DIST / "AMSpace-arm64.zip"
     if feed_only:
         with zipfile.ZipFile(archive) as existing:
             if (
@@ -88,14 +90,22 @@ def prepare(*, feed_only=False, with_dmg=False, notary_profile=None):
     ET.SubElement(item, "pubDate").text = datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
     ET.SubElement(item, "description", {f"{{{SPARKLE}}}format": "plain-text"}).text = (ROOT / "docs/RELEASE_NOTES.md").read_text()
     ET.SubElement(item, f"{{{SPARKLE}}}minimumSystemVersion").text = built["LSMinimumSystemVersion"]
+    ET.SubElement(item, f"{{{SPARKLE}}}hardwareRequirements").text = "arm64"
     ET.SubElement(item, "enclosure", {
-        "url": f"https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/{version}/AMSpace-universal.zip",
+        "url": f"https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/{version}/AMSpace-arm64.zip",
         "length": str(archive.stat().st_size),
         "type": "application/octet-stream",
         f"{{{SPARKLE}}}version": built["CFBundleVersion"],
         f"{{{SPARKLE}}}shortVersionString": version,
         f"{{{SPARKLE}}}edSignature": signature,
     })
+    # Older Intel installations can still receive their last compatible update.
+    legacy = ROOT / "assets/last-intel-appcast.xml"
+    run(SIGNER, *key_args, "--verify", legacy)
+    previous = ET.parse(legacy).find("channel/item")
+    if previous is None or previous.find("enclosure").get(f"{{{SPARKLE}}}version") != "159":
+        raise SystemExit("Catálogo Intel incorrecto.")
+    channel.append(previous)
     feed = DIST / "appcast.xml"
     ET.ElementTree(rss).write(feed, encoding="utf-8", xml_declaration=True)
     run(SIGNER, *key_args, feed)

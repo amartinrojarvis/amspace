@@ -13,7 +13,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
       - run: ./scripts/check.sh
       - name: Validate installer sources
         run: |
@@ -21,10 +21,10 @@ jobs:
           bash -n scripts/e2e.sh
           python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("scripts/prepare-release.py").read_text())'
           xcrun swiftc -typecheck scripts/dmg-background.swift
-      - run: ./scripts/bundle.sh --universal
+      - run: ./scripts/bundle.sh
       - name: Package application
-        run: ditto -c -k --keepParent dist/AMSpace.app dist/AMSpace-universal.zip
+        run: ditto -c -k --keepParent dist/AMSpace.app dist/AMSpace-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: AMSpace-universal
-          path: dist/AMSpace-universal.zip
+          name: AMSpace-arm64
+          path: dist/AMSpace-arm64.zip

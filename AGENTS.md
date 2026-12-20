@@ -42,7 +42,7 @@ Para cambios de código:
 Incluye formato, Clippy sin warnings, pruebas y validación del plist. Añade regresiones que comprueben comportamiento, aislamiento y cancelación cuando cambies geometría, pertenencia o traslados. Para empaquetado o puentes nativos, comprueba también:
 
 ```sh
-./scripts/bundle.sh --universal
+./scripts/bundle.sh
 ```
 
 Consulta los efectos de cada diagnóstico en [DEVELOPMENT.md](docs/DEVELOPMENT.md) antes de ejecutarlo. No ejecutes indiscriminadamente todas las pruebas ignoradas: varias necesitan escritorio interactivo o condiciones concretas.
