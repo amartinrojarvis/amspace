@@ -1,17 +1,19 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.2.10</title><pubDate>Fri, 18 Dec 2026 09:14:39 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.2.10 — Rebote suave y mosaicos más estables
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>AMSpace</title><link>https://github.com/amartinrojarvis/amspace</link><language>es</language><item><title>AMSpace 1.2.11</title><pubDate>Sun, 20 Dec 2026 06:46:11 +0000</pubDate><description sparkle:format="plain-text">AMSpace 1.2.11 — Protección de diálogos y mosaicos más estables
 
-• En Ajustes → Mosaico, activa «Rebote suave al redimensionar» para que la ventana se asiente con un pequeño rebote de hasta cinco puntos. Viene desactivado y respeta «Reducir movimiento» de macOS.
-• Al cambiar de escritorio, AMSpace descarta las entradas duplicadas de una misma ventana antes de recalcular el mosaico. Así evita redistribuciones innecesarias.
-• Las animaciones de pocas ventanas requieren menos cálculos por fotograma.
+• AMSpace retira sus paneles y suspende los atajos y la colocación de ventanas cuando detecta una confirmación de autenticación, permisos o pagos.
+• En la App Store se oculta el borde y se pausa el cambio de foco bajo el cursor para evitar interferencias al confirmar una descarga. Para cambiar de app, haz clic o pulsa ⌘Tab.
+• Los paneles temporales del sistema quedan fuera del mosaico y las escenas. Al regresar a un escritorio, las ventanas minimizadas ya no reservan huecos que encogían otras ventanas por un instante.
+• El rebote del redimensionado se mantiene más uniforme cuando se retrasa un fotograma.
 
 English
 
-• In Settings → Tiling, turn on “Gentle bounce when resizing” for a subtle rebound of up to five points. It defaults to off and respects Reduce Motion in macOS.
-• When switching desktops, AMSpace removes duplicate window entries before recalculating the layout to avoid unnecessary rearrangements.
-• Animating a small number of windows takes less work per frame.
-</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.2.10/AMSpace-universal.zip" length="4267830" type="application/octet-stream" sparkle:version="158" sparkle:shortVersionString="1.2.10" sparkle:edSignature="MsBrMR+m4SZbte5H/SrWzldRidH6iCb4CShyWuClfbzvm3KWq/Y5SkgHrMIW1qXo7QZ7vmswgC9lOytNExpsCg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: q8bX4hrsP17o3tFQVtAquZNonKfMvCgaNeh69oGY2yICPAncnVc76+BWRLfpLRUzGimRolk2NBmLCyz6BZ1wBg==
-length: 1952
+• AMSpace hides its panels and pauses shortcuts and window placement when it detects an authentication, permission or payment prompt.
+• In the App Store, AMSpace hides the border and pauses focus under the pointer to avoid disrupting download confirmations. Click or press ⌘Tab to switch apps.
+• Temporary system panels stay out of layouts and scenes. Returning to a desktop no longer reserves slots for previously minimized windows that briefly shrank other windows.
+• The resize bounce stays more consistent when a frame arrives late.
+</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://raw.githubusercontent.com/amartinrojarvis/amspace/updates/1.2.11/AMSpace-universal.zip" length="4297535" type="application/octet-stream" sparkle:version="159" sparkle:shortVersionString="1.2.11" sparkle:edSignature="YFATyPu6xAqQ0ls3t65gVTplg6VJPqemO61al4MIrp+20sqfdV/1YriJUxNqQNwozJAbWVFt1LTn0XveKQjWAw=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: lIrsGrpv38qISMAF8rkYJU71KQeQlYwi2i8iL7X6wOWXAli0NF2X7hpFJlXo53j8Pa7R6KarZ/dbxnl75XHMAQ==
+length: 2311
 -->
