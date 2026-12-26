@@ -182,6 +182,7 @@ Grouping keeps the configurable limit of **5 tabs** by default (2–20), the out
 - When AMSpace detects an authentication, permission or payment prompt, it hides its panels and suspends automatic focus, shortcuts and window placement until the prompt closes. Temporary system windows such as file pickers, Quick Look, notifications and progress panels stay out of layouts and scenes. Background notifications let you continue working.
 - The **App Store** can present a download confirmation inside its existing window. While the store is in front, AMSpace hides its border and prevents the pointer alone from switching to another app. Click or use ⌘Tab to switch. The main window keeps its place in the layout.
 - The focus under the cursor is paused during macOS secure input and respects password fields, modal dialogs and sheets of the active application, also when completing a deferred activation.
+- While **Quick Look** has focus in Finder, moving the pointer over the preview or folder does not change focus. Click another file to select it or press Space to close the preview.
 - The bar segments keep their native accessible buttons and actions, with direct drawing of their titles to avoid AppKit snapshots causing continuous repaints. The metadata reading reuses constant keys and walks the native lists without copying them into temporary vectors.
 - Focus is suspended and the border hidden when the display sleeps, the machine suspends or the session deactivates.
 - Optimized build with LTO, symbol stripping and a single codegen unit.

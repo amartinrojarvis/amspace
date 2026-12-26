@@ -338,6 +338,8 @@ fn protected_focus_role(role: Cf) -> bool {
             ns_string!("AXSystemDialog"),
             ns_string!("AXSheet"),
             ns_string!("AXDrawer"),
+            // Finder owns the floating preview. This is its AXSubrole, not a title.
+            ns_string!("Quick Look"),
             ns_string!("AXSecureTextField"),
             ns_string!("AXMenu"),
             ns_string!("AXMenuItem"),
@@ -2029,7 +2031,7 @@ mod placement_tests {
         assert!(!protected_focus_role(cf(ns_string!("AXMenuBar"))));
     }
     #[test]
-    fn protected_window_fields_distinguish_sheets_modals_fullscreen_and_unknown_roles() {
+    fn protected_window_fields_distinguish_quick_look_sheets_modals_and_fullscreen() {
         let missing = ptr::null();
         let normal = [
             cf(ns_string!("AXWindow")),
@@ -2043,15 +2045,21 @@ mod placement_tests {
         for (index, value) in [
             (0, cf(ns_string!("AXSheet"))),
             (1, cf(ns_string!("AXSystemDialog"))),
+            (1, cf(ns_string!("Quick Look"))),
             (2, yes),
             (3, objc2::rc::Retained::as_ptr(&attached).cast()),
         ] {
             let mut fields = normal;
             fields[index] = value;
             assert!(protected_window_fields(fields, false, false));
+            assert!(protected_window_fields(fields, true, false));
             assert!(protected_window_fields(fields, true, true));
         }
         assert!(!protected_window_fields(normal, true, true));
+        let mut folder = normal;
+        folder[1] = cf(ns_string!("AXStandardWindow"));
+        assert!(!protected_window_fields(folder, true, false));
+        assert!(!protected_window_fields(folder, true, true));
         let mut fields = normal;
         fields[4] = yes;
         assert!(protected_window_fields(fields, true, false));
