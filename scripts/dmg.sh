@@ -38,6 +38,8 @@ ditto "$APP" "$WORK/content/AMSpace.app"
 ln -s /Applications "$WORK/content/Applications"
 xcrun swift scripts/dmg-background.swift "$WORK/content/.background/background.png"
 textutil -convert rtf -format html -output "$WORK/content/Léeme primero.rtf" assets/installer/LEEME.html
+chmod 755 "$WORK/content" "$WORK/content/.background"
+chmod 644 "$WORK/content/.background/background.png" "$WORK/content/Léeme primero.rtf"
 hdiutil create -quiet -volname "AMSpace $VERSION" -srcfolder "$WORK/content" -format UDRW -fs HFS+ "$WORK/writable.dmg"
 ATTACHED=1
 hdiutil attach -quiet -readwrite -nobrowse -mountpoint "$MOUNT" "$WORK/writable.dmg"

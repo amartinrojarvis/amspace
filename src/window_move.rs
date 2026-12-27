@@ -129,25 +129,35 @@ fn buttons_down() -> bool {
     let n: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
     n != 0
 }
-fn current_sender(pid: i32, id: u32, source: Workspace) -> bool {
+fn current_sender(pid: i32, id: u32, source: Workspace) -> Option<ws::VisibleWindow> {
     let front: i32 = unsafe {
         let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
         let app: Obj = msg_send![workspace, frontmostApplication];
         if app.is_null() {
-            return false;
+            return None;
         }
         msg_send![app, processIdentifier]
     };
-    front == pid
-        && ax::trusted()
-        && !crate::focus::secure_input()
-        && !crate::desktop_mode::active()
-        && !crate::ui::geometry_barrier_pending()
-        && ax::focused_id(pid) == Some(id)
-        && ws::owned_visible_frame(pid, id).is_some()
-        && spaces::window_space(id) == Some(source.1)
+    if front != pid
+        || !ax::trusted()
+        || crate::focus::secure_input()
+        || crate::desktop_mode::active()
+        || crate::ui::geometry_barrier_pending()
+        || ax::focused_id(pid) != Some(id)
+    {
+        return None;
+    }
+    let window = ws::owned_visible_window(pid, id)?;
+    (spaces::window_space(id) == Some(source.1)
         && spaces::visible_desktops().contains(&source)
-        && !buttons_down()
+        && !crate::ui::geometry_barrier_pending()
+        && !buttons_down())
+    .then_some(window)
+}
+fn current_document(pid: i32, id: u32, source: Workspace) -> Option<NSRect> {
+    current_sender(pid, id, source)
+        .filter(|w| w.normal_level)
+        .map(|w| w.frame)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -168,10 +178,11 @@ pub struct Pending {
     pub follow: bool,
     pub automatic: bool,
     started: Instant,
-    geometry_started: Option<Instant>,
+    last_monitor_write: Option<(Instant, NSRect)>,
     attempts: u8,
     confirmation: Confirmation,
     monitor: bool,
+    first_poll: bool,
     journey: Option<Journey>,
     instant: bool,
     cover: Option<veil::Veil>,
@@ -196,8 +207,57 @@ fn frame_matches(actual: NSRect, target: NSRect) -> bool {
 #[derive(Debug, PartialEq)]
 enum MonitorStep {
     Wait,
-    Write,
+    Ineligible,
+    Write { frame: NSRect, position_only: bool },
+    FinishResize(NSRect),
     Confirm(NSRect),
+}
+
+fn ineligible(window: ax::Cf) -> bool {
+    ax::flag(window, "AXFullScreen")
+        || ax::flag(window, "AXMinimized")
+        || ax::flag(window, "AXModal")
+}
+
+/// An app may ignore AXPosition after accepting AXSize. A later move or
+/// resize to any other frame is fresh input, not a failed transaction.
+fn retryable_monitor_frame(before: NSRect, observed: NSRect, target: NSRect) -> bool {
+    observed.origin == before.origin
+        && (observed.size == before.size || observed.size == ax::integral_frame(target).size)
+}
+
+/// AppKit can clamp an expanding AX window to the *previous* display's
+/// edge even after setting the size twice. Only this precise truncation
+/// warrants a second transaction on a confirmed destination display.
+fn clipped_to_source(frame: NSRect, target: NSRect, source: NSRect) -> bool {
+    let close = |a: f64, b: f64| (a - b).abs() <= 2.;
+    let axis = |start: f64, size: f64, goal: f64, length: f64, old: f64, span: f64| {
+        size + 2. < length
+            && ((goal + length > old + span + 2.
+                && close(start, goal)
+                && close(start + size, old + span))
+                || (goal < old - 2. && close(start + size, goal + length) && close(start, old)))
+    };
+    (close(frame.origin.x, target.origin.x)
+        && close(frame.size.width, target.size.width)
+        && axis(
+            frame.origin.y,
+            frame.size.height,
+            target.origin.y,
+            target.size.height,
+            source.origin.y,
+            source.size.height,
+        ))
+        || (close(frame.origin.y, target.origin.y)
+            && close(frame.size.height, target.size.height)
+            && axis(
+                frame.origin.x,
+                frame.size.width,
+                target.origin.x,
+                target.size.width,
+                source.origin.x,
+                source.size.width,
+            ))
 }
 
 /// A Space may be shared by two displays. Membership alone never proves
@@ -231,7 +291,12 @@ fn monitor_step(
         && !frame_matches(accessible, target)
         && geometry_retry_due(attempts, elapsed)
     {
-        MonitorStep::Write
+        MonitorStep::Write {
+            frame,
+            position_only: attempts == 0
+                && frame.size == accessible.size
+                && frame.size == ax::integral_frame(target).size,
+        }
     } else {
         MonitorStep::Wait
     }
@@ -299,10 +364,7 @@ impl BackgroundPlacement {
             if spaces::window_space(*id) != Some(destination.1) {
                 continue;
             }
-            if ax::window_id(element.0) != Some(*id)
-                || ax::flag(element.0, "AXMinimized")
-                || ax::flag(element.0, "AXFullScreen")
-            {
+            if ax::window_id(element.0) != Some(*id) {
                 continue;
             }
             let Some((p, s)) = ax::tileable_geometry(element.0) else {
@@ -491,9 +553,6 @@ impl Pending {
             }
             let element = ax::window_for_id(pid, id).ok_or(SAME_DESTINATION)?;
             let geometry = ax::tileable_geometry(element.0).ok_or(SAME_DESTINATION)?;
-            if ax::flag(element.0, "AXFullScreen") || ax::flag(element.0, "AXMinimized") {
-                return Err(SAME_DESTINATION);
-            }
             (pid, id, element, geometry)
         } else {
             unsafe {
@@ -514,15 +573,11 @@ impl Pending {
                         "Selecciona una ventana normal de otra aplicación.",
                     ));
                 }
-                let element = ax::application(pid)
-                    .and_then(|app| ax::attr(app.0, "AXFocusedWindow"))
-                    .ok_or(crate::i18n::tr("No hay una ventana activa."))?;
+                let element =
+                    ax::focused_window(pid).ok_or(crate::i18n::tr("No hay una ventana activa."))?;
                 let id = ax::window_id(element.0)
                     .ok_or(crate::i18n::tr("La ventana activa ya no está disponible."))?;
-                if expected.is_some_and(|key| key != (pid, id))
-                    || ax::flag(element.0, "AXFullScreen")
-                    || ax::flag(element.0, "AXMinimized")
-                {
+                if expected.is_some_and(|key| key != (pid, id)) {
                     return Err(crate::i18n::tr("Esta ventana no admite traslados."));
                 }
                 let geometry = ax::movable_geometry(element.0)
@@ -535,9 +590,19 @@ impl Pending {
             return Err(crate::i18n::tr("Esta ventana no admite traslados."));
         }
         let ax_frame = NSRect::new(position, size);
-        let original = ws::owned_visible_frame(pid, id).ok_or(crate::i18n::tr(
+        let visible_window = ws::owned_visible_window(pid, id).ok_or(crate::i18n::tr(
             "WindowServer no puede confirmar la ventana activa.",
         ))?;
+        if matches!(destination, Destination::Space(_))
+            && mode != Mode::DragFixture
+            && interactive_moves()
+            && !visible_window.normal_level
+        {
+            return Err(crate::i18n::tr(
+                "Selecciona una ventana normal de otra aplicación.",
+            ));
+        }
+        let original = visible_window.frame;
         if (ax_frame.origin.x - original.origin.x).abs() > 4.
             || (ax_frame.origin.y - original.origin.y).abs() > 4.
             || (ax_frame.size.width - original.size.width).abs() > 4.
@@ -624,7 +689,7 @@ impl Pending {
         {
             return Err(SAME_DESTINATION);
         }
-        if (monitor || !interactive) && !automatic && !current_sender(pid, id, source) {
+        if (monitor || !interactive) && !automatic && current_sender(pid, id, source).is_none() {
             return Err(crate::i18n::tr(manual::STOP));
         }
         if crate::ui::geometry_barrier_pending()
@@ -684,10 +749,11 @@ impl Pending {
             cover: None,
             revealed: false,
             started: Instant::now(),
-            geometry_started: None,
+            last_monitor_write: None,
             attempts: 0,
             confirmation: Confirmation::default(),
             monitor,
+            first_poll: true,
             background: None,
             background_windows,
             configuration,
@@ -707,6 +773,9 @@ impl Pending {
             Some(Journey::Diagnostic(slide)) if slide.veil.is_none() => 0.050,
             Some(Journey::Dock(_)) => 0.012,
             None if self.cover.is_some() => 0.012,
+            // Let AppKit finish dispatching the shortcut, without waiting a
+            // full frame before the first move. Never spin on a missing read.
+            None if self.monitor && self.first_poll => 0.001,
             None if self.monitor && self.started.elapsed() < Duration::from_millis(120) => 0.016,
             None if !self.instant => 0.050,
             _ => 0.020,
@@ -721,6 +790,11 @@ impl Pending {
     pub(crate) fn covered(&self) -> bool {
         self.revealed || self.cover.is_some()
     }
+    pub(crate) fn confirmed_monitor_frame(&self) -> Option<NSRect> {
+        self.confirmation
+            .frame
+            .filter(|_| self.monitor && self.confirmation.stable >= 2)
+    }
     fn monitor_step(&self, in_space: bool) -> MonitorStep {
         let Some(screen) = self
             .configuration
@@ -734,16 +808,42 @@ impl Pending {
             return MonitorStep::Wait;
         };
         let physical = crate::tiling::ax_screen_rect(screen.frame, height);
-        let accessible = ax::geometry(self.element.0).map(|(p, s)| NSRect::new(p, s));
-        monitor_step(
+        // The successful snapshot already includes all three exclusion flags.
+        // Preserve immediate cancellation on an explicit state change and
+        // never chain individual attribute reads after a transport timeout.
+        let accessible = match ax::standard_geometry(self.element.0) {
+            Ok(Some((p, s))) => NSRect::new(p, s),
+            Ok(None) if ineligible(self.element.0) => return MonitorStep::Ineligible,
+            _ => return MonitorStep::Wait,
+        };
+        let step = monitor_step(
             ws::owned_visible_frame(self.pid, self.id),
-            accessible,
+            Some(accessible),
             self.plan.target,
             physical,
             in_space,
             self.attempts,
-            self.geometry_started.map(|t| t.elapsed()),
-        )
+            self.last_monitor_write.map(|(t, _)| t.elapsed()),
+        );
+        if let MonitorStep::Confirm(frame) = step
+            && self.attempts == 1
+            && self.confirmation.stable == 1
+            && self.confirmation.same_frame(frame)
+            && !frame_matches(frame, self.plan.target)
+            && let Some(source) = self
+                .configuration
+                .rows
+                .iter()
+                .find(|s| s.id == self.plan.source.0)
+        {
+            let old = crate::tiling::ax_screen_rect(source.frame, height);
+            if clipped_to_source(frame, self.plan.target, old)
+                && clipped_to_source(accessible, self.plan.target, old)
+            {
+                return MonitorStep::FinishResize(frame);
+            }
+        }
+        step
     }
     pub fn arrived(&self) -> bool {
         self.confirmation.stable >= 2
@@ -766,6 +866,7 @@ impl Pending {
             && (self.instant || !buttons_down())
     }
     pub fn poll(&mut self) -> Progress {
+        self.first_poll = false;
         let _scope = crate::interaction_trace::enter(self.cause);
         if !ax::trusted() {
             return Progress::Failed(crate::i18n::tr(
@@ -822,14 +923,15 @@ impl Pending {
                 "Traslado interrumpido por un gesto de ratón.",
             ));
         }
-        if ax::window_id(self.element.0) != Some(self.id)
-            || ax::flag(self.element.0, "AXFullScreen")
-            || ax::flag(self.element.0, "AXMinimized")
-            || ax::flag(self.element.0, "AXModal")
-        {
-            return Progress::Failed(crate::i18n::tr(
+        let changed = || {
+            Progress::Failed(crate::i18n::tr(
                 "La ventana ha cambiado durante el traslado.",
-            ));
+            ))
+        };
+        if ax::window_id(self.element.0) != Some(self.id)
+            || (!self.monitor && ineligible(self.element.0))
+        {
+            return changed();
         }
         let current = spaces::window_space(self.id);
         let in_space = current == Some(self.plan.destination.1);
@@ -845,19 +947,40 @@ impl Pending {
                 self.confirmation.observe(false);
                 return Progress::Waiting;
             }
-            match self.monitor_step(in_space) {
+            let step = self.monitor_step(in_space);
+            match step {
+                MonitorStep::Ineligible => return changed(),
                 MonitorStep::Confirm(frame) => self.confirmation.track_frame(frame),
                 MonitorStep::Wait => {
                     self.confirmation.observe(false);
                     return Progress::Waiting;
                 }
-                MonitorStep::Write => {
+                MonitorStep::Write { frame, .. } | MonitorStep::FinishResize(frame) => {
                     self.confirmation.observe(false);
                     crate::desktop_mode::refresh();
-                    if (self.attempts == 0
-                        && current == Some(self.plan.source.1)
-                        && !current_sender(self.pid, self.id, self.plan.source))
-                        || self.started.elapsed() >= Duration::from_secs(2)
+                    let at_source = current == Some(self.plan.source.1);
+                    let workspace = if at_source {
+                        self.plan.source
+                    } else {
+                        self.plan.destination
+                    };
+                    if matches!(step, MonitorStep::Write { .. }) {
+                        if let Some((_, before)) = self.last_monitor_write {
+                            if !retryable_monitor_frame(before, frame, self.plan.target) {
+                                return changed();
+                            }
+                        } else if at_source && !frame_matches(self.original, frame) {
+                            return changed();
+                        }
+                    }
+                    // A retry can occur long after the shortcut. Never write
+                    // to the old sender once a sibling has taken focus.
+                    if (at_source || self.attempts > 0)
+                        && current_sender(self.pid, self.id, workspace).is_none()
+                    {
+                        return changed();
+                    }
+                    if self.started.elapsed() >= Duration::from_secs(2)
                         || crate::ui::input_boundary_pending()
                         || !visible_pair(
                             &spaces::visible_desktops(),
@@ -865,18 +988,25 @@ impl Pending {
                             self.plan.destination,
                         )
                         || spaces::window_space(self.id) != current
-                        || ws::owner_pid(self.id) != Some(self.pid)
+                        || ws::owned_visible_frame(self.pid, self.id) != Some(frame)
                     {
                         return unavailable();
                     }
-                    ax::set_frame_while(
-                        self.element.0,
-                        self.plan.target,
-                        tile_manager::placement_guard(|| {
-                            buttons_down() || crate::focus::secure_input()
-                        }),
-                    );
-                    self.geometry_started = Some(Instant::now());
+                    let proceed = tile_manager::placement_guard(|| {
+                        buttons_down() || crate::focus::secure_input()
+                    });
+                    if matches!(
+                        step,
+                        MonitorStep::Write {
+                            position_only: true,
+                            ..
+                        }
+                    ) {
+                        ax::move_while(self.element.0, self.plan.target, proceed);
+                    } else {
+                        ax::set_frame_while(self.element.0, self.plan.target, proceed);
+                    }
+                    self.last_monitor_write = Some((Instant::now(), frame));
                     self.attempts += 1;
                     return Progress::Waiting;
                 }
@@ -1089,7 +1219,9 @@ pub fn run_transfer_fixture() {
                     height,
                 );
                 let _: () = msg_send![&window,setFrame:corner, display:false];
-            } else {
+            } else if !std::env::args()
+                .any(|a| a == "--dock-fixture" || a == "--check-monitor-transfer")
+            {
                 let _: () = msg_send![&window,setLevel:3isize];
             }
         } else {
@@ -1132,6 +1264,34 @@ fn check_monitor_round_trip(pid: i32, id: u32, space: u64) -> Result<(), String>
             .then_some((right, other))
         })
         .ok_or("Two adjacent displays required")?;
+    let wide = std::env::args().any(|arg| arg == "--wide-fixture");
+    let original = if wide {
+        let from = tile_manager::area(primary).ok_or("Missing source area")?;
+        let to = tile_manager::area(other).ok_or("Missing destination area")?;
+        if from.size.width <= to.size.width + 120. {
+            return Err("The wide fixture needs a narrower adjacent display.".into());
+        }
+        let target = ax::integral_frame(rect(
+            from.origin.x + 43.,
+            from.origin.y + 53.,
+            (to.size.width + 490.).min(from.size.width - 80.),
+            710_f64
+                .min(from.size.height - 100.)
+                .min(to.size.height - 100.),
+        ));
+        let element = ax::window_for_id(pid, id).ok_or("Missing test window")?;
+        if current_sender(pid, id, (primary, space)).is_none() || !ax::set_frame(element.0, target)
+        {
+            return Err("Could not set the initial width.".into());
+        }
+        wait(0.15);
+        if ws::owned_visible_frame(pid, id) != Some(target) {
+            return Err("The initial width was not confirmed.".into());
+        }
+        target
+    } else {
+        original
+    };
     let defaults: Retained<AnyObject> = unsafe {
         let d: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
         let suite = objc2_foundation::NSString::from_str(&format!(
@@ -1177,12 +1337,20 @@ fn check_monitor_round_trip(pid: i32, id: u32, space: u64) -> Result<(), String>
         {
             return Err("Inconsistent transfer geometry or visible Spaces".into());
         }
+        if wide
+            && ((source == primary && actual.size.width >= original.size.width)
+                || (destination == primary && actual != original))
+        {
+            return Err(format!(
+                "Lossy round trip: original {original:?}, result {actual:?}."
+            ));
+        }
         println!(
             "monitor {source} -> {destination} attempts={} confirmed_ms={}",
             pending.attempts,
             start.elapsed().as_millis()
         );
-        manager.commit_keyboard_transfer(pending.plan, pid, id, pending.element, pending.original);
+        manager.commit_keyboard_transfer(pending);
     }
     Ok(())
 }
@@ -1233,7 +1401,11 @@ pub fn check_native_bridge() -> Result<(), String> {
                 manual
                     && matches!(
                         a.as_str(),
-                        "--corner-fixture" | "--custom-title-fixture" | "--stationary-fixture"
+                        "--corner-fixture"
+                            | "--custom-title-fixture"
+                            | "--stationary-fixture"
+                            | "--dock-fixture"
+                            | "--check-monitor-transfer"
                     )
             }))
             .stdout(std::process::Stdio::piped())
@@ -1657,6 +1829,96 @@ mod tests {
         assert!(transfer_screens(&[other], 9).is_none());
     }
     #[test]
+    fn only_a_short_edge_exactly_at_the_old_screen_can_finish_a_resize() {
+        let source = rect(0., 0., 2560., 1440.);
+        let target = rect(2570., 752.5, 1060., 929.5);
+        let clipped = rect(2570., 753., 1060., 687.);
+        assert!(clipped_to_source(clipped, target, source));
+        for other in [
+            target,
+            rect(2570., 753., 1060., 620.), // native maximum, unrelated boundary
+            rect(2570., 753., 1060., 1024.), // native minimum
+            rect(2570., 753., 1100., 687.),
+            rect(2560., 753., 1060., 687.),
+            rect(2570., 783., 1060., 657.),
+        ] {
+            assert!(!clipped_to_source(other, target, source));
+        }
+        for (frame, requested) in [
+            (rect(-920., 0., 900., 440.), rect(-920., -300., 900., 740.)),
+            (rect(0., -710., 410., 690.), rect(-220., -710., 630., 690.)),
+            (
+                rect(2030., 1450., 530., 650.),
+                rect(2030., 1450., 720., 650.),
+            ),
+        ] {
+            assert!(clipped_to_source(frame, requested, source));
+        }
+        assert!(!clipped_to_source(
+            clipped,
+            target,
+            rect(0., -720., 1920., 1920.)
+        ));
+    }
+
+    #[test]
+    fn monitor_moves_skip_only_redundant_size_writes_on_the_first_attempt() {
+        let screen = rect(-1920., -400., 1920., 1080.);
+        let from = rect(40., 100., 800., 500.);
+        let to = rect(-1700.2, -200.1, 800., 500.);
+        for (ax, target, attempts, position_only) in [
+            (from, to, 0, true),
+            (from, to, 1, false),
+            (from, rect(-1700., -200., 799., 500.), 0, false),
+            (from, rect(-1700., -200., 800., 580.), 0, false),
+            (rect(40., 100., 799., 500.), to, 0, false),
+            (rect(40., 100., 800., 501.), to, 0, false),
+        ] {
+            assert_eq!(
+                monitor_step(
+                    Some(from),
+                    Some(ax),
+                    target,
+                    screen,
+                    false,
+                    attempts,
+                    (attempts == 1).then_some(Duration::from_millis(120))
+                ),
+                MonitorStep::Write {
+                    frame: from,
+                    position_only
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_monitor_retry_respects_an_intervening_move_or_resize() {
+        let before = rect(260., 683., 690., 467.);
+        let target = rect(2620., 846., 690., 467.);
+        assert!(retryable_monitor_frame(before, before, target));
+        for edited in [
+            rect(260., 639., 690., 467.),
+            rect(261., 683., 690., 467.),
+            rect(260., 683., 689., 467.),
+            rect(260., 683., 690., 465.),
+        ] {
+            assert!(!retryable_monitor_frame(before, edited, target));
+        }
+        let narrower = rect(2620., 846., 560., 456.);
+        assert!(retryable_monitor_frame(
+            before,
+            rect(260., 683., 560., 456.),
+            narrower
+        ));
+        assert!(!retryable_monitor_frame(
+            before,
+            rect(260., 682., 560., 456.),
+            narrower
+        ));
+    }
+
+    #[test]
     fn monitor_retries_require_agreement_and_never_rewrite_an_arrival() {
         let left = rect(-1920., -400., 1920., 1080.);
         let from = rect(40., 100., 800., 500.);
@@ -1694,7 +1956,10 @@ mod tests {
                 assert_eq!(
                     decide(Some(from), Some(from), in_space, 1, elapsed),
                     if elapsed >= 120 {
-                        MonitorStep::Write
+                        MonitorStep::Write {
+                            frame: from,
+                            position_only: false,
+                        }
                     } else {
                         MonitorStep::Wait
                     }

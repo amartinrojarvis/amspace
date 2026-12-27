@@ -219,7 +219,9 @@ pub fn run_fixture() {
                 );
                 let window: Retained<AnyObject> = msg_send![window, initWithContentRect:frame, styleMask:if fixed && !manual { 3usize } else { 15usize }, backing:2usize, defer:false];
                 let _: () = msg_send![&window, setReleasedWhenClosed:false];
-                let _: () = msg_send![&window, setLevel:if (cold && !isolated) || (fixed && !manual) { 0isize } else { 3isize }];
+                // Floating in AMSpace is independent of the AppKit window level.
+                // Both kinds of document use the normal level for Dock transfers.
+                let _: () = msg_send![&window, setLevel:if (cold && !isolated) || fixed { 0isize } else { 3isize }];
                 let _: () = msg_send![&window, setTabbingMode:2isize];
                 let _: () = msg_send![&window, setDelegate:&*delegate];
                 let _: () = msg_send![&window, setTitle:&*NSString::from_str(&format!("AMSpace · cierre temporal {index}"))];
@@ -1232,6 +1234,258 @@ fn check_window_motion(manager: &mut Manager, ids: &[u32], area: NSRect) -> Resu
     Err("Las transiciones del fixture no se asentaron.".into())
 }
 
+fn place_fixture_tiles(pid: i32, space: Workspace, frames: &[(u32, NSRect)]) -> Result<(), String> {
+    for &(id, target) in frames {
+        let element = ax::window_for_id(pid, id).ok_or("Falta la ventana de prueba.")?;
+        if crate::focus::secure_input()
+            || crate::tile_mouse::primary_button_down()
+            || ws::owner_pid(id) != Some(pid)
+            || ax::window_id(element.0) != Some(id)
+            || !ax::set_frame(element.0, target)
+        {
+            return Err(format!("No se pudo preparar la ventana {id}."));
+        }
+    }
+    let start = Instant::now();
+    while !frames.iter().all(|&(id, target)| {
+        spaces::window_space(id) == Some(space.1)
+            && ws::owned_visible_frame(pid, id).is_some_and(|r| near(r, target))
+            && ax::window_for_id(pid, id)
+                .and_then(|w| ax::geometry(w.0))
+                .is_some_and(|(p, s)| near(NSRect::new(p, s), target))
+    }) {
+        if start.elapsed() > Duration::from_secs(2) {
+            for &(id, target) in frames {
+                eprintln!(
+                    "Fixture {id}, destino {target:?}, Space {:?}, Quartz {:?}, AX {:?}",
+                    spaces::window_space(id),
+                    ws::owned_visible_frame(pid, id),
+                    ax::window_for_id(pid, id).and_then(|w| ax::geometry(w.0))
+                );
+            }
+            return Err(format!(
+                "No se confirmó la distribución de partida en {space:?}."
+            ));
+        }
+        pump(0.03);
+    }
+    Ok(())
+}
+
+/// Run the keyboard coordinator against a cold destination whose existing
+/// windows are in reverse ID order. Keep the receiver scan PID-scoped.
+fn check_tiled_monitor(
+    pid: i32,
+    ids: &[u32],
+    visible: &[(Workspace, NSRect)],
+    prefs: Obj,
+    mut focus: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::window_move::{Destination, Pending, Progress, neighbor};
+    let screens: Vec<_> = visible.iter().map(|(key, r)| (key.0, *r)).collect();
+    let &(source, from) = visible
+        .iter()
+        .find(|row| row.0.0 == spaces::primary_display())
+        .ok_or("Se necesita un escritorio normal en la principal.")?;
+    let (right, (dest, to)) = [true, false]
+        .into_iter()
+        .find_map(|right| {
+            let next = neighbor(source.0, right, &screens)?;
+            let other = *visible.iter().find(|row| row.0.0 == next)?;
+            Some((right, other))
+        })
+        .ok_or("Se necesita otra pantalla adyacente.")?;
+    save(prefs, "tile.enabled", 1);
+    for key in [source, dest] {
+        save(prefs, &layout_key(key), Layout::ThreeBands as isize);
+    }
+    let (&sender, others) = ids.split_last().ok_or("Sin emisor.")?;
+    let mut order = others.to_vec();
+    order.sort_unstable_by(|a, b| b.cmp(a));
+    let mut receiver = Desktop::configured(Layout::ThreeBands, None);
+    receiver.reconcile_at(&order, to, 10., None);
+    // Let AppKit associate both receivers with the secondary display before
+    // forming the starting layout. Only the sender crosses during the test.
+    let staging: Vec<_> = order
+        .iter()
+        .map(|&id| (id, rect(to.origin.x + 30., to.origin.y + 30., 420., 320.)))
+        .collect();
+    place_fixture_tiles(pid, dest, &staging)?;
+    pump(0.15);
+    place_fixture_tiles(pid, dest, &receiver.frames(to, 10.))?;
+    // An expanding window near the lower edge can be clamped to the old
+    // screen by AppKit while its display association is still changing.
+    let original = rect(
+        from.origin.x + 100.,
+        from.origin.y + from.size.height - 412.,
+        420.,
+        312.,
+    );
+    place_fixture_tiles(pid, source, &[(sender, original)])?;
+    focus()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while front_pid() != pid || ax::focused_id(pid) != Some(sender) || ax::focus_is_protected(pid) {
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "Foco de prueba no confirmado, PID {pid}/{}, ventana {sender}/{:?}.",
+                front_pid(),
+                ax::focused_id(pid)
+            ));
+        }
+        pump(0.03);
+    }
+    let mut manager = Manager {
+        drag_fixture_pid: Some(pid),
+        ..Default::default()
+    };
+    let mut pending = Pending::start_expected(
+        &mut manager,
+        prefs,
+        Destination::Monitor(right),
+        Some((pid, sender)),
+    )?;
+    order.push(sender);
+    if pending.plan.source != source
+        || pending.plan.destination != dest
+        || pending
+            .plan
+            .desktop
+            .as_ref()
+            .is_none_or(|d| d.order != order)
+    {
+        return Err(format!(
+            "Plan de mosaico incorrecto: {:?}, esperado {order:?}.",
+            pending.plan.desktop.as_ref().map(|d| &d.order)
+        ));
+    }
+    loop {
+        pump(pending.tick_interval());
+        match pending.poll() {
+            Progress::Waiting => continue,
+            Progress::Arrived if pending.arrived() => break,
+            result => return Err(format!("Traslado entre mosaicos: {result:?}")),
+        }
+    }
+    if !ws::owned_visible_frame(pid, sender).is_some_and(|r| near(r, pending.plan.target))
+        || !ids
+            .iter()
+            .all(|&id| spaces::window_space(id) == Some(dest.1))
+    {
+        return Err(format!(
+            "Ventana {sender}, objetivo {:?}, lectura {:?}, Space {:?}.",
+            pending.plan.target,
+            ws::owned_visible_frame(pid, sender),
+            spaces::window_space(sender)
+        ));
+    }
+    manager.commit_keyboard_transfer(pending);
+    let placed = manager
+        .desktops
+        .get(&dest)
+        .ok_or("Falta el mosaico de destino.")?;
+    if placed.order != order {
+        return Err("Se alteró el orden al confirmar.".into());
+    }
+    place_fixture_tiles(pid, dest, &placed.frames(to, 10.))?;
+    manager.tick_mode(prefs, false);
+    if manager.dirty || manager.desktops.get(&dest).is_none_or(|d| d.order != order) {
+        return Err("La lectura posterior alteró el mosaico confirmado.".into());
+    }
+    println!(
+        "PASS: traslado {source:?} a {dest:?}, {} huecos y orden del receptor conservados.",
+        order.len()
+    );
+    Ok(())
+}
+
+/// Start with an already tiled desktop, but a fresh manager and no stored IDs.
+/// Only the three elevated windows of the disposable process may be moved.
+fn check_layout_restart(
+    pid: i32,
+    ids: &[u32],
+    visible: &[(Workspace, NSRect)],
+    mut focus: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let suite = NSString::from_str(&format!("amspace.fixture.restart.{}", std::process::id()));
+    let defaults: Retained<AnyObject> = unsafe {
+        let d: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+        msg_send![d, initWithSuiteName:&*suite]
+    };
+    let prefs = Retained::as_ptr(&defaults) as Obj;
+    let result = (|| {
+        if visible.is_empty() || ids.len() != 3 {
+            return Err("Faltan ventanas de prueba o escritorios visibles.".to_string());
+        }
+        if std::env::args().any(|arg| arg == "--tiled-monitor-fixture") {
+            let &(source, from) = visible
+                .iter()
+                .find(|row| row.0.0 == spaces::primary_display())
+                .ok_or("Sin escritorio principal.")?;
+            place_fixture_tiles(pid, source, &[(ids[0], from)])?;
+            check_tiled_monitor(pid, &ids[1..], visible, prefs, &mut focus)?;
+            return check_tiled_monitor(pid, ids, visible, prefs, focus);
+        }
+        let mut order = ids.to_vec();
+        order.sort_unstable();
+        order.rotate_left(1);
+        for (&(space, area), edited) in visible.iter().flat_map(|row| [(row, false), (row, true)]) {
+            let layout = Layout::ThreeBands;
+            save(prefs, &layout_key(space), layout as isize);
+            let mut reference = Desktop::configured(layout, None);
+            reference.reconcile_at(&order, area, 10., None);
+            if edited {
+                let (id, from) = reference.frames(area, 10.)[0];
+                let mut to = from;
+                if area.size.width >= area.size.height {
+                    to.size.width += 53.;
+                } else {
+                    to.size.height += 53.;
+                }
+                reference.resize(id, from, to, area, 10.);
+                if near(reference.frames(area, 10.)[0].1, from) {
+                    return Err("No se pudo ajustar el primer divisor de prueba.".into());
+                }
+            }
+            let frames = reference.frames(area, 10.);
+            place_fixture_tiles(pid, space, &frames)?;
+            let mut manager = Manager {
+                drag_fixture_pid: Some(pid),
+                ..Default::default()
+            };
+            manager.tick_mode(prefs, false);
+            let actual = manager
+                .desktops
+                .get(&space)
+                .ok_or("Falta el mosaico inicial.")?;
+            let recovered = actual.frames(area, 10.);
+            if actual.order != order
+                || recovered.len() != frames.len()
+                || manager.dirty
+                || !recovered
+                    .iter()
+                    .zip(&frames)
+                    .all(|((id, a), (expected, b))| {
+                        id == expected && ax::integral_frame(*a) == ax::integral_frame(*b)
+                    })
+            {
+                return Err(format!(
+                    "Reinicio en {space:?}, ajuste {edited}, orden {:?}, esperado {order:?}, pendiente {}, marcos {recovered:?}.",
+                    actual.order, manager.dirty
+                ));
+            }
+            println!(
+                "PASS: pantalla {} {space:?}, ajuste {edited}, orden y tres marcos conservados.",
+                space.0
+            );
+        }
+        Ok(())
+    })();
+    unsafe {
+        let _: () = msg_send![&*defaults,removePersistentDomainForName:&*suite];
+    }
+    result
+}
+
 pub fn check(mode: &str) -> Result<(), String> {
     let scenes_only = mode == "--check-work-scenes";
     let focus_only = mode == "--check-tab-focus";
@@ -1264,7 +1518,10 @@ pub fn check(mode: &str) -> Result<(), String> {
         Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .arg("--tab-close-fixture")
             // Both diagnostics need regular, minimizable windows on the primary display.
-            .args((scenes_only || check_reentry).then_some("--scene-fixture"))
+            .args(
+                (scenes_only || check_reentry || mode == "--check-layout-restart")
+                    .then_some("--scene-fixture"),
+            )
             .args((mode == "--check-first-drag").then_some("--cold-drag-fixture"))
             .args(isolated.then_some("--isolated-first-drag"))
             .args(two_displays.then_some("--second-scene-display"))
@@ -1318,6 +1575,16 @@ pub fn check(mode: &str) -> Result<(), String> {
         .into_iter()
         .filter_map(|key| area(key.0).map(|area| (key, area)))
         .collect();
+    if mode == "--check-layout-restart" {
+        return check_layout_restart(pid, &ids, &visible_areas, || {
+            writeln!(input, "focus-last").map_err(|e| e.to_string())?;
+            let mut line = String::new();
+            output.read_line(&mut line).map_err(|e| e.to_string())?;
+            (line.trim() == "OK")
+                .then_some(())
+                .ok_or("Falta el foco del fixture.".into())
+        });
+    }
     if matches!(
         mode,
         "--check-tiling-interaction" | "--check-background-activity"
@@ -1952,7 +2219,7 @@ pub fn check(mode: &str) -> Result<(), String> {
         if !pending.arrived() || spaces::window_space(float) != Some(destination.1) {
             return Err("WindowServer no confirmó el escritorio solicitado".into());
         }
-        manager.commit_keyboard_transfer(pending.plan, pid, float, pending.element, original);
+        manager.commit_keyboard_transfer(pending);
         if !manager.floating.contains(&float)
             || manager.windows[&float].space != (space.0, destination.1)
             || !ws::bounds(float).is_some_and(|actual| near(actual, original))

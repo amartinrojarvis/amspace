@@ -37,6 +37,8 @@ El puente de **traslado de ventanas** es otra operación: `window_move.rs` const
 
 En macOS 27.3 o posterior el envío por teclado nunca simula ratón ni restaura el puntero. La asignación de proceso solo se permite al permanecer en origen, sin asignación previa conocida y con una sola ventana acreditada por AX y WindowServer, incluyendo minimizadas y escritorios ocultos. Quitarla inmediatamente incluso si la solicitud devuelve error. No escribir geometría oculta en esa vía ni reintentar mediante el Dock tras enviar una petición.
 
+Antes de solicitar la asignación o el transporte por el Dock, confirmar nivel cero en la misma fila visible de WindowServer que acredita el PID, el ID y el marco. Un panel elevado puede declarar `AXStandardWindow`. Una flotante de Mosaico de nivel normal sigue siendo elegible.
+
 En los demás casos el Dock lleva el ID seleccionado. Emparejar inicio y fin incluso al cancelar, cerrar o dormir. No soltar operaciones ajenas al inicio. Verificar los atajos activos de Mission Control y la ruta sin pantallas completas antes de cada salto. Ni alterar atajos del usuario ni reenviar un salto incierto. Un movimiento del puntero no constituye una cancelación. Detener los saltos ante un clic, rueda o tecla ajena. Una flecha de ida exige que el puntero siga en la pantalla de origen. Confirmar pertenencia antes de regresar. Los dos segundos de confirmación final empiezan al terminar el recorrido. Entre pantallas visibles se admite una escritura AX desde el origen verificado y se sigue exigiendo pertenencia de destino para confirmar. El arrastre por título queda reservado a su diagnóstico explícito.
 
 La configuración de pantallas participantes se captura al iniciar. Rotación, posición, área útil, escala, duplicación de ID o desaparición invalidan las coordenadas preparadas. También las invalidan los cambios de identidad o altura de la principal, que define el origen de AX incluso entre dos secundarias. Una permutación de la lista de pantallas conserva las áreas.
@@ -45,7 +47,13 @@ En un Space compartido, confirmar por separado la pantalla física. Exigir dos m
 
 No deben quedar animaciones, verificaciones o gestos anteriores escribiendo al origen mientras se confirma un nuevo destino. La retención breve de monitor tolera geometría nativa retrasada, pero no puede anular otro Space confirmado o recuperar una pantalla desconectada.
 
+En un envío entre pantallas, escribir solo posición en el primer intento si coinciden exactamente los tamaños de AX, Quartz y el objetivo redondeado. Un reintento exige de nuevo el foco y el marco previo, admitiendo el cambio de tamaño solicitado si la posición no varió. Para corregir un recorte en destino, exigir dos observaciones concordantes y el borde exacto de la pantalla de origen, con el otro extremo y el eje perpendicular ya ajustados.
+
+La vuelta de una ventana sin mosaico solo recupera el marco anterior si coinciden PID, ID, elemento AX, escritorios, áreas y marco de llegada. No guardar un historial persistente ni aplicar la vuelta a un mosaico o a la salida flotante por falta de espacio.
+
 ## Regreso a un escritorio
+
+Al arrancar sin orden en memoria, adoptar un reparto únicamente si la plantilla configurada reproduce los cuatro bordes de cada ventana independiente con una tolerancia de un punto. Exigir IDs únicos y geometrías concordantes en AX y Quartz. Respetar escenas, grupos y árboles existentes. Si la lectura es parcial o dudosa, conservar la conciliación ordinaria.
 
 La retención temporal solo conserva huecos existentes. Una referencia AX de una ventana que salió del mosaico no basta para recuperarla. Proteger también a sus vecinas de cualquier ajuste basado en un hueco provisional y respetar los otros monitores. Al terminar el asentamiento, comprobar una vez el inventario aunque falte una notificación.
 

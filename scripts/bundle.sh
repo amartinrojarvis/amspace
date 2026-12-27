@@ -45,6 +45,9 @@ else
   # The pinned upstream framework and its helpers already carry valid signatures.
   codesign --force --sign - --identifier io.github.amartinrojarvis.amspace "$APP"
 fi
+# A private checkout or umask 077 also affects the copied executable and
+# nested helpers. Normalize only the staged files, without following aliases.
+find "$APP" \( -type f -o -type d \) -exec chmod go+rX,go-w {} +
 codesign --verify --deep --strict "$APP"
 if [[ -e dist/AMSpace.app ]]; then mv dist/AMSpace.app "$BUNDLE_STAGE/previous.app"; fi
 mv "$APP" dist/AMSpace.app

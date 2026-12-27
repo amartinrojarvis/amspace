@@ -1226,6 +1226,23 @@ pub fn check() -> Result<(), String> {
         });
     }
     let detached = ids[0];
+    // A fixed offset below the title can still be in the grouping third.
+    // Drop inside the new independent slot, in either display orientation.
+    let destination = STATE.with(|state| {
+        let state = state.borrow();
+        let manager = state.as_ref().unwrap();
+        let (_, targets) = tab_drag_layout(&manager.desktops[&space], detached, area);
+        targets
+            .into_iter()
+            .find(|&(id, _)| id == detached)
+            .map(|(_, r)| {
+                NSPoint::new(
+                    r.origin.x + r.size.width * 0.5,
+                    r.origin.y + r.size.height * 0.6,
+                )
+            })
+            .ok_or("Falta el destino independiente de la pestaña.")
+    })?;
     let button: Retained<AnyObject> = STATE.with(|state| unsafe {
         let state = state.borrow();
         let manager = state.as_ref().unwrap();
@@ -1243,8 +1260,8 @@ pub fn check() -> Result<(), String> {
     };
     post_mouse(1, point)?;
     post_mouse(6, NSPoint::new(point.x + 20., point.y + 12.))?;
-    post_mouse(6, NSPoint::new(point.x + 80., point.y + 40.))?;
-    post_mouse(2, NSPoint::new(point.x + 80., point.y + 40.))?;
+    post_mouse(6, destination)?;
+    post_mouse(2, destination)?;
     pump(0.2);
     if DETACHED.with(|value| *value.borrow()) != Some(detached) {
         return Err("Arrastrar la pestaña no confirmó su separación".into());
@@ -1333,19 +1350,32 @@ pub fn check() -> Result<(), String> {
     if CLOSE_REQUESTED.with(|requested| *requested.borrow()) != Some(closing) {
         return Err("El control de cierre no solicitó el cierre nativo".into());
     }
-    pump(0.2);
-    if ws::ordered_in(closing) != Some(false)
-        && ws::all_window_ids().is_none_or(|all| all.contains(&(pid, closing)))
-    {
-        return Err("La ventana temporal no se cerró".into());
+    // AppKit can leave the closing window in WindowServer during the native
+    // animation. Wait for the production retirement checks, never press twice.
+    let start = Instant::now();
+    loop {
+        pump(0.05);
+        let identities = ws::all_window_ids();
+        if STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            let manager = state.as_mut().unwrap();
+            manager.retire_closed_windows(&HashSet::new(), identities.as_ref());
+            !manager.windows.contains_key(&closing)
+        }) {
+            println!("Cierre confirmado en {:?}.", start.elapsed());
+            break;
+        }
+        if start.elapsed() >= Duration::from_secs(2) {
+            return Err(format!(
+                "Sin confirmación de cierre: ventana {closing}, orden {:?}, presencia AX {:?}.",
+                ws::ordered_in(closing),
+                ax::application_windows(pid).map(|w| w.contains_key(&closing))
+            ));
+        }
     }
     STATE.with(|state| -> Result<(), String> {
         let mut state = state.borrow_mut();
         let manager = state.as_mut().unwrap();
-        manager.retire_closed_windows(&HashSet::new(), ws::all_window_ids().as_ref());
-        if manager.windows.contains_key(&closing) {
-            return Err("La reconciliación conservó una pestaña nativa ya cerrada".into());
-        }
         let frames = manager.desktops[&space].window_frames(area, 10.);
         if !frames
             .iter()

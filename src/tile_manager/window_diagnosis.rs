@@ -47,9 +47,7 @@ impl Manager {
         if pid == std::process::id() as i32 {
             return Err(unreadable());
         }
-        let element = ax::application(pid)
-            .and_then(|app| ax::attr(app.0, "AXFocusedWindow"))
-            .ok_or_else(unreadable)?;
+        let element = ax::focused_window(pid).ok_or_else(unreadable)?;
         let id = ax::window_id(element.0).ok_or_else(unreadable)?;
         let frame = ws::owned_visible_frame(pid, id).ok_or_else(unreadable)?;
         let native = spaces::window_space(id).ok_or_else(unreadable)?;

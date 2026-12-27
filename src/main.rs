@@ -76,6 +76,7 @@ fn main() {
                 | "--check-tiling-observers"
                 | "--check-background-activity"
                 | "--check-tiling-interaction"
+                | "--check-layout-restart"
                 | "--check-first-drag"
                 | "--check-tab-stacking"
                 | "--check-work-scenes"
@@ -234,6 +235,10 @@ fn main() {
                 println!("Front window: {:?}", window_server::front_window(pid));
             }
         });
+    } else if let Some(flag) = std::env::args().find(|arg| arg.starts_with("--check-")) {
+        // A typo in a diagnostic must never start the real tiling session.
+        eprintln!("Diagnóstico desconocido: {flag}");
+        std::process::exit(2);
     } else {
         let _instance = match instance::acquire() {
             Ok(Some(lock)) => lock,

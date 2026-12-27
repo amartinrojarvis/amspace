@@ -103,8 +103,17 @@ cases = [
     ("work-scenes", ["--check-work-scenes"]),
     ("priority-shortcuts", ["--check-priority-shortcuts"]),
 ]
+# Older bundles treat an unknown diagnostic as a normal application launch.
+if int(metadata["build"]) >= 163:
+    cases.append(("layout-restart", ["--check-layout-restart"]))
 if with_spaces:
-    cases += [("tab-groups", ["--check-tab-groups"]), ("space-transfer", ["--check-space-transfer"])]
+    cases.append(("tab-groups", ["--check-tab-groups"]))
+    # --check-space-transfer requires the pre-27.3 bridge. Never run the
+    # legacy title drag as a substitute for the production keyboard route.
+    if tuple(map(int, metadata["macOS"].split(".")[:2])) >= (27, 3):
+        cases.append(("dock-transfer", ["--check-manual-transfer", "--dock-fixture", "--custom-title-fixture"]))
+    else:
+        cases.append(("space-transfer", ["--check-space-transfer"]))
 results = []
 try:
     before = preferences()

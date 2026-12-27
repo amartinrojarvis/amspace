@@ -169,9 +169,7 @@ impl Carry {
             Leg::Steps => return Err(stop),
         };
         if !back && from == 0 {
-            if !super::current_sender(self.pid, self.id, self.source)
-                || ws::bounds(self.id) != Some(self.frame)
-            {
+            if super::current_document(self.pid, self.id, self.source) != Some(self.frame) {
                 return Err(stop);
             }
             self.hold = Some(Hold::begin(self.send, self.id));
@@ -236,7 +234,8 @@ impl Carry {
                     match v.capture(elapsed) {
                         veil::Capture::Waiting => return Ok(false),
                         veil::Capture::Ready
-                            if super::current_sender(self.pid, self.id, self.source)
+                            if super::current_document(self.pid, self.id, self.source)
+                                == Some(self.frame)
                                 && v.show()
                                 && v.pin() =>
                         {

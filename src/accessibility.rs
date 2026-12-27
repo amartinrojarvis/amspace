@@ -307,8 +307,18 @@ fn read_window_id(window: Cf, busy: &mut bool) -> Option<u32> {
     *busy |= status == CANNOT_COMPLETE;
     (status == 0 && id != 0).then_some(id)
 }
+/// AXFocusedWindow is a new wrapper. It does not inherit the application's
+/// timeout, and a remote control is not proof of a window owned by this PID.
+pub(crate) fn focused_window(pid: i32) -> Option<Owned> {
+    let window = attr(application(pid)?.0, "AXFocusedWindow")?;
+    let mut owner = 0;
+    (bounded_window(window.0)
+        && unsafe { AXUIElementGetPid(window.0, &mut owner) } == 0
+        && owner == pid)
+        .then_some(window)
+}
 pub fn focused_id(pid: i32) -> Option<u32> {
-    window_id(attr(application(pid)?.0, "AXFocusedWindow")?.0)
+    window_id(focused_window(pid)?.0)
 }
 /// An unavailable focus sample cannot invalidate a scene's saved selection.
 pub(crate) fn scan_focus(pid: i32) -> Result<Option<u32>, ()> {
@@ -842,6 +852,10 @@ pub fn geometry(window: Cf) -> Option<Geometry> {
 
 pub(crate) fn scan_geometry(window: Cf, budget: ReadBudget) -> Result<Option<Geometry>, ()> {
     budget.scoped(window, |busy| read_geometry(window, false, busy))
+}
+
+pub(crate) fn standard_geometry(window: Cf) -> Result<Option<Geometry>, ()> {
+    ReadBudget::Normal.scoped(window, |busy| read_geometry(window, true, busy))
 }
 
 pub(crate) fn scan_identified_geometry(
@@ -1422,13 +1436,10 @@ pub fn movable_standard(window: Cf) -> bool {
     movable_geometry(window).is_some()
 }
 pub(crate) fn movable_geometry(window: Cf) -> Option<(NSPoint, NSSize)> {
-    if !attr(window, "AXSubrole").is_some_and(|v| equals_text(v.0, "AXStandardWindow"))
-        || flag(window, "AXModal")
-        || system_utility_window(window)
-    {
-        return None;
-    }
-    geometry(window).filter(|_| settable(window, ns_string!("AXPosition")))
+    // Keep the role, modal/minimized/fullscreen flags and geometry in one
+    // snapshot. An unsupported batch retains the individual-read fallback.
+    let frame = standard_geometry(window).ok()??;
+    (!system_utility_window(window) && settable(window, ns_string!("AXPosition"))).then_some(frame)
 }
 fn finder_utility_identifier(identifier: Cf) -> bool {
     // Finder exposes its copy panel as a resizable AXStandardWindow.
@@ -1549,6 +1560,25 @@ pub(crate) fn set_frame_while(
     frame: objc2_foundation::NSRect,
     proceed: impl Fn() -> bool,
 ) -> bool {
+    place_while(window, frame, true, proceed)
+}
+
+/// Used only for an initial cross-display move whose current AX and Quartz
+/// sizes are both exactly the requested size. A retry uses the full setter.
+pub(crate) fn move_while(
+    window: Cf,
+    frame: objc2_foundation::NSRect,
+    proceed: impl Fn() -> bool,
+) -> bool {
+    place_while(window, frame, false, proceed)
+}
+
+fn place_while(
+    window: Cf,
+    frame: objc2_foundation::NSRect,
+    resize: bool,
+    proceed: impl Fn() -> bool,
+) -> bool {
     if !proceed() || !geometry_allowed() || !bounded_window(window) {
         return false;
     }
@@ -1570,10 +1600,6 @@ pub(crate) fn set_frame_while(
     else {
         return false;
     };
-    let Some(s) = Owned::new(unsafe { AXValueCreate(2, (&frame.size as *const NSSize).cast()) })
-    else {
-        return false;
-    };
     // A synchronous write can reenter AppKit: check barriers inside each setter.
     let failed = std::cell::Cell::new(false);
     let write = |attribute: &NSString, value: Cf| {
@@ -1586,10 +1612,15 @@ pub(crate) fn set_frame_while(
         }
         status == 0
     };
-    apply_frame(
-        || write(ns_string!("AXSize"), s.0),
-        || write(ns_string!("AXPosition"), p.0),
-    )
+    let position = || write(ns_string!("AXPosition"), p.0);
+    if !resize {
+        return position();
+    }
+    let Some(s) = Owned::new(unsafe { AXValueCreate(2, (&frame.size as *const NSSize).cast()) })
+    else {
+        return false;
+    };
+    apply_frame(|| write(ns_string!("AXSize"), s.0), position)
 }
 
 /// Intermediate animation frames only write attributes that changed. The final
@@ -1767,6 +1798,8 @@ mod placement_tests {
         assert_eq!(ReadBudget::for_attempt(2).seconds(), 0.080);
         for invalid in [ptr::null(), cf(ns_string!("not an AX element"))] {
             assert_eq!(scan_geometry(invalid, ReadBudget::Quick), Ok(None));
+            assert_eq!(standard_geometry(invalid), Ok(None));
+            assert!(movable_geometry(invalid).is_none());
             assert_eq!(scan_tileable(invalid, ReadBudget::Quick), Ok(None));
         }
     }

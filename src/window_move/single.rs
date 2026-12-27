@@ -82,7 +82,7 @@ pub(super) fn try_send(
     {
         return Ok(false);
     }
-    if !super::current_sender(pid, id, from)
+    if super::current_document(pid, id, from).is_none()
         || !spaces::desktop_ids_for_display(from.0).contains(&target)
     {
         return Err(crate::i18n::tr(manual::STOP));
@@ -99,7 +99,7 @@ pub(super) fn try_send(
     if super::buttons_down()
         || crate::ui::input_boundary_pending()
         || crate::focus::secure_input()
-        || ws::owner_pid(id) != Some(pid)
+        || !ws::owned_visible_window(pid, id).is_some_and(|w| w.normal_level)
         || spaces::window_space(id) != Some(from.1)
     {
         return Err(crate::i18n::tr(manual::STOP));

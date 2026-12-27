@@ -360,7 +360,7 @@ La sección **Atajos** reúne las combinaciones del selector, ventana flotante, 
 | Acción | Combinación inicial |
 |---|---|
 | Ir al escritorio 1–9 de la pantalla principal, desde cualquier pantalla | ⌘1–9 |
-| Enviar la ventana al escritorio 1–9 de su pantalla | ⌘⇧1–9 |
+| Enviar la ventana al escritorio 1–9 de su pantalla | ⌃⌘1–9 |
 | Enviar a la pantalla izquierda | ⌃⌘⌥← |
 | Enviar a la pantalla derecha | ⌃⌘⌥→ |
 | Alternar flotante/mosaico | Se conserva la combinación existente; inicialmente ⌃⌥T |
@@ -369,6 +369,10 @@ La sección **Atajos** reúne las combinaciones del selector, ventana flotante, 
 Los atajos de izquierda y derecha se guían por los bordes de las pantallas. Una pantalla situada justo encima o debajo queda fuera de ese recorrido. AMSpace da preferencia al monitor lateral que comparte altura con el de origen. Se detiene en el extremo y evita enviar ventanas a una pantalla ocupada por una aplicación a pantalla completa.
 
 Cada pulsación consulta el orden actual de Mission Control. Si macOS devuelve un orden incompleto o ambiguo, el envío se cancela para proteger el destino. Al cambiar de monitor, AMSpace espera a que Accesibilidad y WindowServer coincidan en la nueva posición antes de confirmar la llegada.
+
+Si envías una ventana fuera de Mosaico a una pantalla más estrecha y la devuelves con el atajo inverso, recupera su tamaño y posición originales siempre que cupiera en el área de trabajo. AMSpace solo recuerda el último traslado confirmado en esta sesión. Si mueves o redimensionas la ventana en destino, respeta ese cambio. También comprueba que sigan siendo los mismos escritorios y áreas de trabajo.
+
+Al volver a abrir AMSpace, Mosaico reconoce el orden y las divisiones de las ventanas independientes que ya encajan en la plantilla del escritorio. Para recuperar un conjunto concreto de aplicaciones y grupos, guarda una escena de trabajo.
 
 Los atajos de cambio de escritorio controlan siempre la **pantalla principal**, aunque el foco o el puntero estén en otra. El indicador y sus clics siguen correspondiendo a la pantalla del puntero. Los atajos de envío conservan como origen la pantalla de la ventana activa.
 

@@ -416,15 +416,31 @@ fn exact_window_row(list: Cf, id: u32) -> Option<(i32, Cf)> {
     (pid > 0 && window == id).then_some((pid, info))
 }
 
-/// A provisional neighbour must still be visible and belong to this PID.
-/// Read one Quartz dictionary, never enumerate the other processes.
+pub(crate) struct VisibleWindow {
+    pub frame: NSRect,
+    pub normal_level: bool,
+}
+
 pub(super) fn owned_visible_frame(pid: i32, id: u32) -> Option<NSRect> {
+    owned_visible_window(pid, id).map(|w| w.frame)
+}
+
+/// Read geometry and level from the same authoritative Quartz row. Some
+/// floating panels report AXStandardWindow but the Dock cannot carry them.
+pub(crate) fn owned_visible_window(pid: i32, id: u32) -> Option<VisibleWindow> {
     let list = compositor_list(1 << 3, id)?;
-    let (owner, info) = exact_window_row(list.0, id)?;
+    visible_owned_row(list.0, pid, id)
+}
+
+fn visible_owned_row(list: Cf, pid: i32, id: u32) -> Option<VisibleWindow> {
+    let (owner, info) = exact_window_row(list, id)?;
     if owner != pid || !snapshot_onscreen(get(info, ns_string!("kCGWindowIsOnscreen")))? {
         return None;
     }
-    visible_window_frame(info).filter(|r| valid(*r))
+    Some(VisibleWindow {
+        frame: visible_window_frame(info).filter(|r| valid(*r))?,
+        normal_level: number(get(info, ns_string!("kCGWindowLayer"))) == Some(0),
+    })
 }
 /// An empty *successful* per-ID query is valid for a window in the Dock.
 /// A failed query, ID reuse, or unknown visibility must never confirm minimization.
@@ -1340,6 +1356,29 @@ mod tests {
             );
         });
     }
+    #[test]
+    fn only_a_confirmed_normal_level_can_be_sent_through_the_dock() {
+        objc2::rc::autoreleasepool(|_| {
+            for (layer, normal) in [
+                (r#""kCGWindowLayer":0,"#, true),
+                (r#""kCGWindowLayer":3,"#, false),
+                (r#""kCGWindowLayer":"0","#, false),
+                ("", false),
+            ] {
+                let fixture = fixture_list(&format!(
+                    r#"[{{"kCGWindowNumber":20,"kCGWindowOwnerPID":7,{layer}"kCGWindowIsOnscreen":true,
+                         "kCGWindowBounds":{{"X":0,"Y":30,"Width":800,"Height":600}}}}]"#
+                ));
+                let raw = Retained::as_ptr(&fixture).cast();
+                let row = visible_owned_row(raw, 7, 20).unwrap();
+                assert_eq!(row.normal_level, normal);
+                assert_eq!(row.frame, crate::native::rect(0., 30., 800., 600.));
+                assert!(visible_owned_row(raw, 6, 20).is_none());
+                assert!(visible_owned_row(raw, 7, 21).is_none());
+            }
+        });
+    }
+
     #[test]
     fn transfer_ownership_requires_a_single_exact_row_even_on_hidden_spaces() {
         objc2::rc::autoreleasepool(|_| {

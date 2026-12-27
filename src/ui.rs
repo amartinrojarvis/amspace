@@ -2554,27 +2554,19 @@ impl App {
                 let follow = pending.follow && arrived;
                 let destination = pending.plan.destination.1;
                 let capacity_fallback = pending.plan.floats_for_capacity();
+                let automatic = pending.automatic;
+                let sender = (pending.pid, pending.id);
                 self.record_transfer(&format!("Confirmación {result:?}; llegada={arrived}; ventana={} native={:?} AX={:?} transición={}",pending.id,observed_space,observed_frame,pending.covered()),false);
                 if arrived {
-                    self.tile_manager.commit_keyboard_transfer(
-                        pending.plan,
-                        pending.pid,
-                        pending.id,
-                        pending.element,
-                        pending.original,
-                    );
+                    self.tile_manager.commit_keyboard_transfer(pending);
                 } else {
                     self.tile_manager.invalidate();
                 }
                 self.hover_resume = Instant::now() + Duration::from_millis(400);
                 self.update_tile_timer();
                 self.update_window();
-                self.finish_activity(
-                    arrived && pending.automatic,
-                    destination,
-                    (pending.pid, pending.id),
-                );
-                if pending.automatic {
+                self.finish_activity(arrived && automatic, destination, sender);
+                if automatic {
                     return;
                 }
                 if let crate::window_move::Progress::Failed(message) = result {

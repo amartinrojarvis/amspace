@@ -328,7 +328,7 @@ The **Shortcuts** section gathers the combinations of the picker, floating windo
 | Action | Initial combination |
 |---|---|
 | Go to desktop 1–9 of the primary screen, from any screen | ⌘1–9 |
-| Send the window to desktop 1–9 of its screen | ⌘⇧1–9 |
+| Send the window to desktop 1–9 of its screen | ⌃⌘1–9 |
 | Send to the left screen | ⌃⌘⌥← |
 | Send to the right screen | ⌃⌘⌥→ |
 | Toggle floating/tiled | The existing combination is kept; initially ⌃⌥T |
@@ -337,6 +337,10 @@ The **Shortcuts** section gathers the combinations of the picker, floating windo
 Left and right shortcuts use display edges. They skip monitors directly above or below the current one and favor side displays that overlap it vertically. They stop at the edge of the arrangement and avoid sending windows to a display showing a full-screen app.
 
 Each press checks Mission Control’s current desktop order. AMSpace cancels the move if that order is incomplete or ambiguous. When moving a window between displays, it waits for Accessibility and WindowServer to agree on the new position before confirming arrival.
+
+When you send an untiled window to a narrower display and use the opposite shortcut to bring it back, it regains its original size and position if it fit inside the work area. AMSpace remembers only the last confirmed move in this session. It respects any changes you make to the window on the other display and checks that both desktops and work areas still match.
+
+When you reopen AMSpace, Tiling recognizes the order and dividers of individual windows that already match the desktop’s template. Save a work scene to recall a specific set of apps and groups.
 
 Desktop navigation shortcuts always control the **primary screen**, regardless of the focused window or pointer position. The indicator and its clicks still follow the pointer's screen. Window-move shortcuts continue to use the active window's screen as their source.
 

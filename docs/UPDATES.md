@@ -39,6 +39,8 @@ Si la variante aún anuncia la anterior, conservar las cabeceras `Date`, `Expire
 
 La clave compatible con `generate_keys --account io.github.amartinrojarvis.amspace` debe estar en el Llavero con servicio `https://sparkle-project.org` y protocolo SSH, que forman parte de la consulta de Sparkle. `prepare-release.py` usa únicamente `--account` y comprueba con `generate_keys -p` que la clave pública coincide con `SUPublicEDKey` antes de firmar. No crea ni rota claves. No usar archivos de respaldo como fallback ni extraer el secreto con `security -w`. Mantener una copia de seguridad protegida del Llavero; perder esa clave impide firmar actualizaciones compatibles. No incluir claves privadas en el repositorio, argumentos de proceso ni artefactos.
 
+Al empaquetar, `bundle.sh` normaliza la lectura y la ejecución de la copia preparada para que funcione desde otras cuentas aunque el directorio de trabajo sea privado. `prepare-release.py` comprueba los permisos dentro de cada ZIP nuevo antes de firmarlo. No cambia los archivos de versiones anteriores al regenerar el catálogo con `--feed-only`.
+
 ## Firma de Apple
 
 Ed25519 autentica el canal de actualización; no sustituye Developer ID ni notarización. Los paquetes actuales están firmados ad hoc: Gatekeeper puede intervenir en la primera descarga y TCC puede requerir eliminar y volver a añadir AMSpace en Accesibilidad tras sustituir el ejecutable. La app no elude estas decisiones. Para una distribución sin esa renovación recurrente se necesita una identidad Developer ID estable y un proceso de notarización.

@@ -349,6 +349,70 @@ enum Node {
     },
 }
 impl Node {
+    fn window_count(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Leaf(_) => 1,
+            Self::Split { first, second, .. } => first.window_count() + second.window_count(),
+        }
+    }
+
+    /// Partition the observations along this template's axes. Only the
+    /// scratch tree is modified. Its ordinal leaves reconstruct insertion
+    /// order, which can differ from traversal order (centred, spiral).
+    fn recover_splits(
+        &mut self,
+        area: NSRect,
+        gap: f64,
+        rows: &mut [(u32, NSRect)],
+        order: &mut [u32],
+    ) -> Option<()> {
+        match self {
+            Self::Empty => rows.is_empty().then_some(()),
+            Self::Leaf(slot) => {
+                let [(id, _)] = rows else { return None };
+                *order.get_mut(slot.checked_sub(1)? as usize)? = *id;
+                *slot = *id;
+                Some(())
+            }
+            Self::Split {
+                vertical,
+                ratio,
+                first,
+                second,
+            } => {
+                let axis = |r: NSRect| {
+                    if *vertical {
+                        (r.origin.x, r.size.width)
+                    } else {
+                        (r.origin.y, r.size.height)
+                    }
+                };
+                let count = first.window_count();
+                if count < rows.len() {
+                    rows.select_nth_unstable_by(count, |a, b| axis(a.1).0.total_cmp(&axis(b.1).0));
+                }
+                let (left, right) = rows.split_at_mut_checked(count)?;
+                let edge = left
+                    .iter()
+                    .map(|&(_, r)| {
+                        let (start, length) = axis(r);
+                        start + length
+                    })
+                    .reduce(f64::max)?;
+                let (start, length) = axis(area);
+                let fraction = (edge - start) / (length - gap);
+                if !(0.01..=0.99).contains(&fraction) {
+                    return None;
+                }
+                *ratio = fraction;
+                let (a, b) = split(area, *vertical, fraction, gap);
+                first.recover_splits(a, gap, left, order)?;
+                second.recover_splits(b, gap, right, order)
+            }
+        }
+    }
+
     fn empty_count(&self) -> usize {
         match self {
             Self::Empty => 1,
@@ -785,6 +849,70 @@ impl Desktop {
             grid,
             ..Default::default()
         }
+    }
+    /// A cold scan has no session order. Accept the measured divisions only
+    /// if the configured solver reproduces every window, including all gaps,
+    /// outer edges, grid and centring. Never infer groups or change templates.
+    pub(crate) fn recover_tiled_layout(
+        &self,
+        ids: &[u32],
+        area: NSRect,
+        gap: f64,
+        observed: impl Fn(u32) -> Option<NSRect>,
+    ) -> Option<Self> {
+        if !self.order.is_empty()
+            || ids.len() < 2
+            || self.resized.is_some()
+            || !self.groups.is_empty()
+            || ids[0] == 0
+            || ids.windows(2).any(|pair| pair[0] >= pair[1])
+            || area.size.width * area.size.height < ids.len() as f64 * 80. * 60.
+        {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let frame = observed(id)?;
+            if frame.size.width < 80.
+                || frame.size.height < 60.
+                || ![
+                    frame.origin.x,
+                    frame.origin.y,
+                    frame.size.width,
+                    frame.size.height,
+                ]
+                .into_iter()
+                .all(f64::is_finite)
+            {
+                return None;
+            }
+            rows.push((id, frame));
+        }
+        let mut result = self.clone();
+        result.order = (1..=ids.len() as u32).collect();
+        let mut tree = result.base_tree(area, gap)?;
+        tree.recover_splits(area, gap, &mut rows, &mut result.order)?;
+        let matches = |slots: &[(u32, NSRect)]| {
+            slots.len() == rows.len()
+                && slots.iter().zip(&rows).all(|(&(slot, r), &(id, frame))| {
+                    let dx = frame.origin.x - r.origin.x;
+                    let dy = frame.origin.y - r.origin.y;
+                    slot == id
+                        && r.size.width >= 80.
+                        && r.size.height >= 60.
+                        && dx.abs() <= 1.
+                        && dy.abs() <= 1.
+                        && (dx + frame.size.width - r.size.width).abs() <= 1.
+                        && (dy + frame.size.height - r.size.height).abs() <= 1.
+                })
+        };
+        // Pixel rounding must not turn a default layout into an edited one:
+        // the next arrival should still use the template's natural order.
+        if matches(&result.frames(area, gap)) {
+            return Some(result);
+        }
+        result.resized = Some((result.layout, result.order.clone(), tree));
+        matches(&result.frames(area, gap)).then_some(result)
     }
     /// Selecting an AppKit tab changes its NSWindow ID, not its layout slot.
     /// Both the strip entry and, when the id owned the slot, the tree leaf
@@ -2172,6 +2300,145 @@ pub(crate) fn resize_sample(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn rounded_slot(r: NSRect) -> NSRect {
+        let x = r.origin.x.round();
+        let y = r.origin.y.round();
+        rect(
+            x,
+            y,
+            (r.origin.x + r.size.width).round() - x,
+            (r.origin.y + r.size.height).round() - y,
+        )
+    }
+
+    #[test]
+    fn cold_layout_recovers_edited_dividers_from_whole_point_edges() {
+        for area in [
+            rect(-2410., 40., 2400., 1591.),
+            rect(2570., -187., 1400., 2219.),
+        ] {
+            for layout in Layout::ALL {
+                for grid in [None, Some((12, 6))] {
+                    let cold = Desktop::configured(layout, grid);
+                    let mut warm = cold.clone();
+                    let ids = [12, 17, 91, 143, 757];
+                    warm.order = vec![91, 143, 17, 757, 12];
+                    let (id, from) = warm.frames(area, 10.)[0];
+                    let mut to = from;
+                    to.size.width += 212.;
+                    to.size.height += 207.;
+                    warm.resize(id, from, to, area, 10.);
+                    let frames = warm.frames(area, 10.);
+                    let recovered = cold
+                        .recover_tiled_layout(&ids, area, 10., |id| {
+                            frames
+                                .iter()
+                                .find(|row| row.0 == id)
+                                .map(|row| rounded_slot(row.1))
+                        })
+                        .unwrap_or_else(|| panic!("{layout:?} {area:?} {grid:?} {frames:?}"));
+                    assert_eq!(recovered.order, warm.order);
+                    for ((a, r), (b, wanted)) in
+                        recovered.frames(area, 10.).into_iter().zip(&frames)
+                    {
+                        assert_eq!(a, *b);
+                        let error = |u: f64, v: f64| (u - v).abs() <= 1.01;
+                        assert!(
+                            error(r.origin.x, wanted.origin.x)
+                                && error(r.origin.y, wanted.origin.y)
+                                && error(r.size.width, wanted.size.width)
+                                && error(r.size.height, wanted.size.height),
+                            "{layout:?} {area:?} {grid:?} {r:?} {wanted:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cold_desktop_recovers_the_actual_slots_not_window_number_or_tree_traversal() {
+        for area in [
+            rect(-2080., 40., 2048., 1312.),
+            rect(2570., -187., 1060., 1869.),
+        ] {
+            for layout in Layout::ALL {
+                for grid in [None, Some((12, 6))] {
+                    for count in 2..=layout.example_count().max(4) {
+                        let cold = Desktop::configured(layout, grid);
+                        let ids: Vec<_> = (1..=count).map(|id| id * 31).collect();
+                        for offset in 0..ids.len() {
+                            let mut warm = cold.clone();
+                            warm.order = ids.clone();
+                            warm.order.rotate_left(offset);
+                            let frames = warm.frames(area, 10.);
+                            assert_eq!(frames.len(), ids.len());
+                            let recovered = cold
+                                .recover_tiled_layout(&ids, area, 10., |id| {
+                                    frames
+                                        .iter()
+                                        .find(|(owner, _)| *owner == id)
+                                        .map(|(_, r)| *r)
+                                })
+                                .unwrap_or_else(|| {
+                                    panic!("{layout:?} {area:?} {grid:?} {count} {offset}")
+                                });
+                            assert_eq!(recovered.order, warm.order, "{layout:?} {area:?} {grid:?}");
+                            assert!(recovered.resized.is_none());
+                            assert_eq!(recovered.frames(area, 10.), frames);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cold_order_handles_rounding_but_never_invents_partial_or_ambiguous_matches() {
+        let area = rect(2570., -187., 1060., 1869.);
+        let cold = Desktop::configured(Layout::ThreeBands, None);
+        let frames = [
+            rect(2570., 1062., 1060., 620.),
+            rect(2570., -187., 1060., 616.),
+            rect(2570., 439., 1060., 613.),
+        ];
+        let ids = [1, 2, 3];
+        let restored = cold
+            .recover_tiled_layout(&ids, area, 10., |id| Some(frames[id as usize - 1]))
+            .unwrap();
+        assert_eq!(restored.order, [2, 3, 1]);
+        for (id, frame) in restored.frames(area, 10.) {
+            assert_eq!(rounded_slot(frame), frames[id as usize - 1]);
+        }
+        for mismatch in [
+            None,
+            Some(frames[0]),
+            Some(rect(2570., 439., 1060., 100.)),
+            Some(rect(-100., 439., 1060., 613.)),
+            Some(rect(f64::NAN, 439., 1060., 613.)),
+        ] {
+            assert!(
+                cold.recover_tiled_layout(&ids, area, 10., |id| {
+                    if id == 3 {
+                        mismatch
+                    } else {
+                        Some(frames[id as usize - 1])
+                    }
+                })
+                .is_none()
+            );
+        }
+        let mut active = cold;
+        active.reconcile_at(&[3, 1, 2], area, 10., None);
+        assert!(
+            active
+                .recover_tiled_layout(&ids, area, 10., |_| panic!("live order must win"))
+                .is_none()
+        );
+        assert_eq!(ids, [1, 2, 3]);
+        assert_eq!(active.order, [3, 1, 2]);
+    }
+
     #[test]
     fn delayed_ticks_never_reverse_time_extend_motion_or_replay_a_missed_pulse() {
         for (bounce, released, end_ms) in

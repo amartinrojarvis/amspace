@@ -942,6 +942,39 @@ pub(crate) fn check_settings_colors() -> Result<(), String> {
 }
 
 /// Reproduce the hidden Space case without moving the user's desktop or input.
+/// On systems without the hidden-window bridge, leave the diagnostic
+/// panel on a neighbouring desktop and return before testing the menu.
+/// A separate flag is mandatory: the ordinary check never navigates.
+fn park_settings_by_switching(panel: Obj, source: u64, destination: u64) -> Result<(), String> {
+    let visit = |target| -> Result<(), String> {
+        let mut switch = space_switch::Switch::start(target)?;
+        while matches!(switch.step()?, space_switch::Progress::Waiting) {
+            pump(0.02);
+        }
+        Ok(())
+    };
+    if crate::focus::secure_input() || crate::tile_mouse::primary_button_down() {
+        return Err("La prueba necesita el escritorio libre.".into());
+    }
+    let away = visit(destination);
+    if spaces::visible_desktops()
+        .iter()
+        .any(|&(_, id)| id == destination)
+    {
+        if away.is_ok() {
+            unsafe {
+                let _: () = msg_send![panel, orderOut:ptr::null::<AnyObject>()];
+                let _: () = msg_send![panel, makeKeyAndOrderFront:ptr::null::<AnyObject>()];
+                let _: () = msg_send![panel, orderFrontRegardless];
+            }
+            pump(0.18);
+        }
+        visit(source)?;
+        pump(0.15);
+    }
+    away
+}
+
 pub(crate) fn check_settings_space() -> Result<(), String> {
     unsafe {
         let application: Obj = msg_send![class!(NSApplication), sharedApplication];
@@ -1076,16 +1109,26 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
                 return Err("Ajustes quedó detrás de la ventana activa.".into());
             }
             let source = spaces::window_space(id).ok_or("Ajustes no obtuvo un Space inicial.")?;
+            let switching = std::env::args().any(|arg| arg == "--switch-fixture");
             let destination = spaces::settings_desktops()
                 .iter()
                 .find(|desktop| {
                     !active.iter().any(|(_, space)| *space == desktop.id)
+                        && (!switching
+                            || [true, false]
+                                .into_iter()
+                                .any(|right| spaces::neighbor(source, right) == Some(desktop.id)))
                         && spaces::destination(desktop.id)
                             .is_some_and(|target| target.current == source)
                 })
                 .map(|desktop| desktop.id)
                 .ok_or("Se necesita un segundo escritorio en el monitor del puntero.")?;
-            if !crate::window_move::park_diagnostic_fixture(
+            if switching {
+                park_settings_by_switching(Retained::as_ptr(&panel) as Obj, source, destination)?;
+                check_active()?;
+            } else if !crate::window_move::space_moves_available() {
+                return Err("El puente de traslado no está disponible. Con el escritorio libre, añade --switch-fixture para visitar un escritorio contiguo y volver.".into());
+            } else if !crate::window_move::park_diagnostic_fixture(
                 std::process::id() as i32,
                 id,
                 destination,
@@ -1133,7 +1176,7 @@ pub(crate) fn check_settings_space() -> Result<(), String> {
                 return Err("Reabrir Ajustes no conservó el panel y su pestaña.".into());
             }
             println!(
-                "PASS: right-click and Control-click tracked the native menu; Settings returned from a hidden Space without switching desktops or activating AMSpace."
+                "PASS: right-click and Control-click tracked the native menu. Reopening Settings brought the panel back from a hidden Space without changing desktops or activating AMSpace."
             );
             Ok(())
         })();

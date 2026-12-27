@@ -1509,6 +1509,7 @@ pub struct Manager {
     gesture_candidates: Vec<Drag>,
     pending_drop: Option<PendingDrop>,
     handoffs: HashMap<u32, MonitorHandoff>,
+    monitor_return: Option<(MonitorReturn, ax::Owned)>,
     pressed: bool,
     /// A timer may observe button-up before AppKit delivers its native event.
     mouse_release_pending: Option<Instant>,
@@ -1555,6 +1556,36 @@ pub struct KeyboardPlacement {
     pub id: u32,
     pub element: ax::Owned,
     pub target: NSRect,
+}
+/// One confirmed, reversible monitor move. A smaller screen loses both
+/// the original width and the relative offset when the window fills it.
+struct MonitorReturn {
+    identity: (i32, u32),
+    from: (Workspace, NSRect),
+    to: (Workspace, NSRect),
+    original: NSRect,
+    landed: NSRect,
+}
+impl MonitorReturn {
+    fn reverse(
+        &self,
+        identity: (i32, u32),
+        from: (Workspace, NSRect),
+        to: (Workspace, NSRect),
+        frame: NSRect,
+    ) -> Option<NSRect> {
+        let r = self.original;
+        let area = to.1;
+        (self.identity == identity
+            && self.to == from
+            && self.from == to
+            && self.landed == frame
+            && r.origin.x >= area.origin.x
+            && r.origin.y >= area.origin.y
+            && r.origin.x + r.size.width <= area.origin.x + area.size.width
+            && r.origin.y + r.size.height <= area.origin.y + area.size.height)
+            .then_some(r)
+    }
 }
 impl KeyboardTransfer {
     pub fn floats_for_capacity(&self) -> bool {
@@ -2890,6 +2921,7 @@ impl Manager {
         self.space_changed_with_visible_at(now, &[]);
     }
     fn space_changed_with_visible_at(&mut self, now: Instant, visible: &[Workspace]) {
+        self.monitor_return = None;
         self.history = Default::default();
         self.direct.clear();
         self.end_live_resize();
@@ -3275,6 +3307,7 @@ impl Manager {
         self.last_scan = None;
     }
     pub fn cancel_drag(&mut self) {
+        self.monitor_return = None;
         self.direct.clear();
         self.events.reset_pending();
         self.end_live_resize();
@@ -3711,10 +3744,24 @@ impl Manager {
             || crate::tile_rules::floats(defaults, pid);
         let tiled =
             tracked && pref(defaults, &format!("tile.off.{}", destination.1)) == 0 && !floating;
+        let mut target = restoration_frame(frame, source_area, destination_area);
+        if let Some((last, element)) = self.monitor_return.take()
+            && !tiled
+            && source.0 != destination.0
+            && let Some(previous) = last.reverse(
+                (pid, id),
+                (source, source_area),
+                (destination, destination_area),
+                frame,
+            )
+            && unsafe { ax::CFEqual(sender.0, element.0) }
+        {
+            target = previous;
+        }
         let mut plan = KeyboardTransfer {
             source,
             destination,
-            target: restoration_frame(frame, source_area, destination_area),
+            target,
             source_area,
             destination_area,
             desktop: None,
@@ -3750,11 +3797,18 @@ impl Manager {
             base.remove(id);
             let mut ids = Vec::with_capacity(base.order.len());
             let mut elements = HashMap::new();
+            let mut observed = HashMap::new();
             let mut app_windows = HashMap::new();
             let mut floating_apps = HashMap::new();
             let hidden = source.0 == destination.0;
             for window in snapshot.into_iter().filter(|w| {
-                w.layer == 0 && w.pid > 0 && w.pid != std::process::id() as i32 && w.id != id
+                // The isolated restart diagnostic uses the same elevated child
+                // as the read-only scanner. Never admit a normal user tile in it.
+                let eligible = match self.drag_fixture_pid {
+                    Some(owner) => !hidden && w.pid == owner && w.layer == 3,
+                    None => w.layer == 0,
+                };
+                eligible && w.pid > 0 && w.pid != std::process::id() as i32 && w.id != id
             }) {
                 let managed = self.windows.get(&window.id);
                 if managed.is_some_and(|w| w.pid != window.pid) {
@@ -3806,11 +3860,15 @@ impl Manager {
                 });
                 if let Some(element) = element
                     && ax::window_id(element.0) == Some(window.id)
-                    && ax::tileable(element.0)
-                    && !ax::flag(element.0, "AXMinimized")
-                    && !ax::flag(element.0, "AXFullScreen")
+                    && let Some((point, size)) = ax::tileable_geometry(element.0)
                 {
                     ids.push(window.id);
+                    if base.order.is_empty()
+                        && let Some(frame) = window.frame
+                        && near(frame, NSRect::new(point, size))
+                    {
+                        observed.insert(window.id, frame);
+                    }
                     if hidden {
                         elements.insert(window.id, (window.pid, element));
                     }
@@ -3818,6 +3876,14 @@ impl Manager {
             }
             ids.sort_unstable();
             ids.dedup();
+            if observed.len() == ids.len()
+                && let Some(recovered) =
+                    base.recover_tiled_layout(&ids, destination_area, 10., |id| {
+                        observed.get(&id).copied()
+                    })
+            {
+                base = recovered;
+            }
             base.reconcile_at(&ids, destination_area, 10., None);
             let mut filtered;
             let minimums = if self.windows.get(&id).is_some_and(|w| w.pid != pid)
@@ -3860,19 +3926,36 @@ impl Manager {
     }
     /// Commit only after native arrival and the bounded background placement.
     /// Normal reentry still reconciles windows that refused hidden AX writes.
-    pub fn commit_keyboard_transfer(
-        &mut self,
-        plan: KeyboardTransfer,
-        pid: i32,
-        id: u32,
-        element: ax::Owned,
-        original: NSRect,
-    ) {
+    pub fn commit_keyboard_transfer(&mut self, pending: crate::window_move::Pending) {
+        let landed = pending.confirmed_monitor_frame();
+        let crate::window_move::Pending {
+            plan,
+            pid,
+            id,
+            element,
+            original,
+            ..
+        } = pending;
         if area(plan.destination.0) != Some(plan.destination_area) {
             self.invalidate();
             return;
         }
+        let reverse = landed
+            .filter(|_| plan.desktop.is_none() && !plan.capacity_fallback)
+            .map(|landed| {
+                (
+                    MonitorReturn {
+                        identity: (pid, id),
+                        from: (plan.source, plan.source_area),
+                        to: (plan.destination, plan.destination_area),
+                        original,
+                        landed,
+                    },
+                    element.clone(),
+                )
+            });
         self.commit_keyboard_transfer_model(plan, pid, id, element, original);
+        self.monitor_return = reverse;
     }
     fn commit_keyboard_transfer_model(
         &mut self,
@@ -6543,6 +6626,21 @@ impl Manager {
             // retained order so its leaf is neither collapsed nor re-expanded:
             // the same distribution is produced and no second write is needed.
             retain_settled_ids(ids, &d.order, settling);
+            if d.order.is_empty()
+                && saved.is_none()
+                && !down
+                && !self.events.authority_missing
+                && let Some(recovered) = d.recover_tiled_layout(ids, r, 10., |id| {
+                    let &(ax, quartz) = actual_frames.get(&id)?;
+                    (near(ax, quartz)
+                        && !transferred.contains(&id)
+                        && !uncertain.contains(&id)
+                        && !self.minimum_sizes.contains_key(&id))
+                    .then_some(ax)
+                })
+            {
+                *d = recovered;
+            }
             // Only keyboard focus identifies a native tab change. The same
             // app's topmost window can belong to an unrelated tile group.
             d.sync_tabs(ids);
@@ -6763,6 +6861,13 @@ impl Manager {
     }
 
     fn forget_window(&mut self, id: u32) {
+        if self
+            .monitor_return
+            .as_ref()
+            .is_some_and(|(last, _)| last.identity.1 == id)
+        {
+            self.monitor_return = None;
+        }
         self.observed_frames.remove(&id);
         if self.tab_drag.as_ref().is_some_and(|drag| {
             drag.baseline.order.contains(&id) || drag.baseline.tab_role(id).is_some()
@@ -10527,6 +10632,48 @@ mod tests {
             assert!(manager.constrained.contains_key(&9));
             let _: () = msg_send![&defaults,removePersistentDomainForName:&*suite];
         });
+    }
+
+    #[test]
+    fn a_monitor_round_trip_recovers_only_the_unchanged_window_and_layout() {
+        let wide = ((4, 5), rect(10., 41., 2540., 1338.));
+        let narrow = ((3, 1360), rect(2570., -187., 1060., 1869.));
+        let original = rect(108., 320., 1550., 950.);
+        let key = (13, 57);
+        for width in [1060., 1150.] {
+            let landed = rect(2570., 474., width, 950.);
+            let last = MonitorReturn {
+                identity: key,
+                from: wide,
+                to: narrow,
+                original,
+                landed,
+            };
+            assert_ne!(restoration_frame(landed, narrow.1, wide.1), original);
+            assert_eq!(last.reverse(key, narrow, wide, landed), Some(original));
+            for other in [(12, 57), (13, 58)] {
+                assert_eq!(last.reverse(other, narrow, wide, landed), None);
+            }
+            for moved in [
+                rect(2570., 475., width, 950.),
+                rect(2570., 474., width, 949.),
+            ] {
+                assert_eq!(last.reverse(key, narrow, wide, moved), None);
+            }
+            for changed in [
+                ((4, 6), wide.1),
+                ((7, 5), wide.1),
+                (wide.0, rect(10., 41., 2540., 1310.)),
+            ] {
+                assert_eq!(last.reverse(key, narrow, changed, landed), None);
+            }
+            assert_eq!(last.reverse(key, ((3, 4), narrow.1), wide, landed), None);
+            let offscreen = MonitorReturn {
+                original: rect(-750., 100., 1550., 950.),
+                ..last
+            };
+            assert_eq!(offscreen.reverse(key, narrow, wide, landed), None);
+        }
     }
 
     #[test]

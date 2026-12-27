@@ -6,6 +6,7 @@ import hashlib
 import os
 import plistlib
 import re
+import stat
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -23,6 +24,19 @@ SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 
 def run(*args):
     return subprocess.check_output([str(a) for a in args], text=True).strip()
+
+
+def check_bundle_modes(archive):
+    """Check what a second account will actually be able to open after extraction."""
+    with zipfile.ZipFile(archive) as package:
+        for item in package.infolist():
+            mode = item.external_attr >> 16
+            if not item.filename.startswith("AMSpace.app/") or stat.S_ISLNK(mode):
+                continue
+            executable = item.is_dir() or mode & 0o100 or item.filename == "AMSpace.app/Contents/MacOS/amspace"
+            required = 0o555 if executable else 0o444
+            if mode & required != required or mode & 0o022:
+                raise SystemExit(f"Permisos incorrectos en el ZIP: {item.filename} ({mode & 0o777:o})")
 
 
 def notarize(upload, staple_target, profile):
@@ -77,6 +91,7 @@ def prepare(*, feed_only=False, with_dmg=False, notary_profile=None):
                 raise SystemExit("El ZIP existente no corresponde al paquete compilado.")
     else:
         run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", APP, archive)
+        check_bundle_modes(archive)
     signature = run(SIGNER, *key_args, "-p", archive)
     run(SIGNER, *key_args, "--verify", archive, signature)
     ET.register_namespace("sparkle", SPARKLE)

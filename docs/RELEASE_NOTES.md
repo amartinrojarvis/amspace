@@ -1,13 +1,15 @@
-AMSpace 1.2.14 — Traslados entre pantallas y escritorios
+AMSpace 1.2.15 — Ventanas que vuelven a su sitio
 
-• Los atajos de izquierda y derecha tienen en cuenta los bordes de las pantallas. Un monitor más estrecho situado justo encima deja de contar como pantalla lateral.
-• Al trasladar una ventana, AMSpace espera a que macOS confirme su posición y respeta los límites de tamaño de la aplicación. Así evita ajustes repetidos al llegar.
-• Si macOS devuelve un orden incompleto o ambiguo de los escritorios, AMSpace descarta el envío para evitar que la ventana acabe en otro destino.
-• Mosaico calcula más rápido la distribución en espiral y limita las vistas previas de arrastre a las ventanas implicadas.
+• Los atajos para cambiar de pantalla responden antes. Si el tamaño ya es el correcto, AMSpace solo cambia la posición.
+• Al devolver una ventana sin mosaico desde una pantalla más estrecha, recupera su tamaño y posición originales. Si la has movido o redimensionado, se respeta el cambio.
+• Al reiniciar AMSpace, Mosaico conserva el orden y las divisiones de las ventanas independientes que ya encajan en la plantilla del escritorio.
+• Se corrige un recorte al mover ventanas a una pantalla vertical. Si una app tarda en responder y cambias de ventana, se cancela el reintento.
+• Al enviar a otro escritorio, AMSpace descarta los paneles elevados que el Dock no puede trasladar.
 
 English
 
-• Left and right shortcuts now use display edges. A narrower monitor directly above the current display no longer counts as a side display.
-• AMSpace waits for macOS to confirm the new window position and respects app size limits to avoid repeated resizing on arrival.
-• If macOS reports an incomplete or ambiguous desktop order, AMSpace skips the move to avoid sending the window to the wrong desktop.
-• Tiling calculates spiral layouts faster and limits drag previews to the windows involved.
+• Display shortcuts respond sooner. When a window is already the right size, AMSpace only changes its position.
+• Bringing an untiled window back from a narrower display restores its original size and position. If you moved or resized it, AMSpace respects your changes.
+• When AMSpace restarts, Tiling keeps the order and dividers of individual windows that already match the desktop template.
+• Fixed a clipping issue when moving windows to a portrait display. If an app is slow to respond and you switch windows, AMSpace cancels the retry.
+• When sending a window to another desktop, AMSpace skips elevated panels that the Dock cannot move.
