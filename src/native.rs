@@ -23,6 +23,20 @@ pub struct ScreenGeometry {
     pub visible: NSRect,
     pub scale: f64,
 }
+/// The device number can disappear during hot-plug. Only a positive
+/// CoreGraphics ID from an NSScreen is usable for window placement.
+pub(crate) unsafe fn screen_number(screen: Obj) -> Option<u32> {
+    let description: Obj = unsafe { msg_send![screen, deviceDescription] };
+    if description.is_null() {
+        return None;
+    }
+    let number: Obj = unsafe {
+        msg_send![description, objectForKey:objc2_foundation::ns_string!("NSScreenNumber")]
+    };
+    u32::try_from(crate::accessibility::number(number.cast())?)
+        .ok()
+        .filter(|&id| id != 0)
+}
 pub fn screen_configuration() -> Vec<ScreenGeometry> {
     unsafe {
         let screens: Obj = msg_send![class!(NSScreen), screens];
@@ -30,11 +44,8 @@ pub fn screen_configuration() -> Vec<ScreenGeometry> {
         let mut result = Vec::with_capacity(count);
         for index in 0..count {
             let screen: Obj = msg_send![screens, objectAtIndex:index];
-            let description: Obj = msg_send![screen, deviceDescription];
-            let number: Obj =
-                msg_send![description, objectForKey:&*NSString::from_str("NSScreenNumber")];
             result.push(ScreenGeometry {
-                id: msg_send![number, unsignedIntValue],
+                id: screen_number(screen).unwrap_or_default(),
                 frame: msg_send![screen, frame],
                 visible: msg_send![screen, visibleFrame],
                 scale: msg_send![screen, backingScaleFactor],

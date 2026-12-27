@@ -109,7 +109,7 @@ mod robustness_tests;
 
 // A physical press can precede the global monitor while AX is busy. Once
 // interrupted, never resume a partially applied frame, even after release.
-fn placement_guard(button_down: impl Fn() -> bool) -> impl Fn() -> bool {
+pub(crate) fn placement_guard(button_down: impl Fn() -> bool) -> impl Fn() -> bool {
     let interrupted = std::cell::Cell::new(false);
     move || {
         if interrupted.get() || crate::ui::input_boundary_pending() || button_down() {
@@ -235,6 +235,24 @@ pub fn current_space() -> Option<u64> {
     let s = spaces::snapshot();
     s.active.and_then(|i| s.desktops.get(i).copied())
 }
+pub(crate) fn usable_area(visible: NSRect, primary_height: f64) -> Option<NSRect> {
+    let r = ax_screen_rect(visible, primary_height);
+    if !r.origin.x.is_finite()
+        || !r.origin.y.is_finite()
+        || !r.size.width.is_finite()
+        || !r.size.height.is_finite()
+        || r.size.width <= 40.
+        || r.size.height <= 40.
+    {
+        return None;
+    }
+    Some(rect(
+        r.origin.x + 10.,
+        r.origin.y + 10.,
+        r.size.width - 20.,
+        r.size.height - 20.,
+    ))
+}
 pub(crate) fn area(display: u32) -> Option<NSRect> {
     unsafe {
         let screens: Obj = msg_send![class!(NSScreen), screens];
@@ -246,21 +264,9 @@ pub(crate) fn area(display: u32) -> Option<NSRect> {
         let count: usize = msg_send![screens, count];
         for i in 0..count {
             let screen: Obj = msg_send![screens,objectAtIndex:i];
-            let desc: Obj = msg_send![screen, deviceDescription];
-            let num: Obj = msg_send![desc,objectForKey:&*NSString::from_str("NSScreenNumber")];
-            let id: u32 = msg_send![num, unsignedIntValue];
-            if id == display {
+            if crate::native::screen_number(screen) == Some(display) {
                 let r: NSRect = msg_send![screen, visibleFrame];
-                let r = ax_screen_rect(r, primary.size.height);
-                if r.size.width <= 40. || r.size.height <= 40. {
-                    return None;
-                }
-                return Some(rect(
-                    r.origin.x + 10.,
-                    r.origin.y + 10.,
-                    r.size.width - 20.,
-                    r.size.height - 20.,
-                ));
+                return usable_area(r, primary.size.height);
             }
         }
         None
@@ -557,6 +563,38 @@ struct PreviewContext {
 struct DropPreviewCache {
     contexts: Vec<PreviewContext>,
 }
+impl DropContext<'_> {
+    /// Only the moving window and the destination (including its inactive
+    /// tabs) can change this proposal. Other Spaces may hold hundreds of limits.
+    fn relevant_ids(&self) -> impl Iterator<Item = u32> {
+        self.desktop
+            .order
+            .iter()
+            .copied()
+            .chain(
+                self.desktop
+                    .groups()
+                    .iter()
+                    .flat_map(|g| g.members.iter().copied()),
+            )
+            .chain(std::iter::once(self.id))
+    }
+    fn matching_limits(&self, cached: &HashMap<u32, objc2_foundation::NSSize>) -> bool {
+        if self.minimums.is_empty() {
+            return cached.is_empty();
+        }
+        self.relevant_ids()
+            .all(|id| cached.get(&id) == self.minimums.get(&id))
+    }
+    fn limits(&self) -> HashMap<u32, objc2_foundation::NSSize> {
+        if self.minimums.is_empty() {
+            return HashMap::new();
+        }
+        self.relevant_ids()
+            .filter_map(|id| Some((id, *self.minimums.get(&id)?)))
+            .collect()
+    }
+}
 impl DropPreviewCache {
     fn context(&mut self, input: DropContext<'_>) -> &mut PreviewContext {
         let found = self.contexts.iter().position(|c| {
@@ -564,7 +602,7 @@ impl DropPreviewCache {
                 && c.id == input.id
                 && c.area == input.area
                 && &c.desktop == input.desktop
-                && &c.minimums == input.minimums
+                && input.matching_limits(&c.minimums)
         });
         if let Some(index) = found {
             let last = self.contexts.len() - 1;
@@ -581,7 +619,7 @@ impl DropPreviewCache {
                 id: input.id,
                 area: input.area,
                 desktop: input.desktop.clone(),
-                minimums: input.minimums.clone(),
+                minimums: input.limits(),
                 slots: input.desktop.frames(input.area, 10.),
                 proposals: Vec::new(),
             });
@@ -1536,18 +1574,20 @@ impl KeyboardTransfer {
         base: &Desktop,
         id: u32,
         minimums: &HashMap<u32, objc2_foundation::NSSize>,
-    ) {
+    ) -> TileFrames {
         let area = self.destination_area;
         if let Some((desktop, frames)) = fitted_arrival(base, id, None, area, Some(minimums))
-            && let Some((_, frame)) = frames.into_iter().find(|(window, _)| *window == id)
+            && let Some((_, frame)) = frames.iter().find(|(window, _)| *window == id)
         {
-            self.target = frame;
+            self.target = *frame;
             self.desktop = Some(desktop);
+            frames
         } else {
             // Space membership does not require a slot. Preserve the native
             // frame and do not apply any new geometry to the destination.
             self.floating = true;
             self.capacity_fallback = true;
+            Vec::new()
         }
     }
 }
@@ -2633,43 +2673,6 @@ impl Manager {
         }
         report
     }
-    pub fn keyboard_transfer_windows(&self, plan: &KeyboardTransfer) -> Vec<KeyboardPlacement> {
-        let frames = plan.background_frames();
-        if frames.is_empty() {
-            return Vec::new();
-        }
-        let Some(identities) = ws::all_window_ids() else {
-            return Vec::new();
-        };
-        let owners: HashMap<_, _> = identities.into_iter().map(|(pid, id)| (id, pid)).collect();
-        let mut app_windows = HashMap::new();
-        frames
-            .into_iter()
-            .filter_map(|(id, target)| {
-                let pid = *owners.get(&id)?;
-                let element = self
-                    .windows
-                    .get(&id)
-                    .filter(|window| window.pid == pid)
-                    .map(|window| window.element.clone())
-                    .or_else(|| {
-                        app_windows
-                            .entry(pid)
-                            .or_insert_with(|| ax::window_inventory(pid))
-                            .as_ref()?
-                            .windows
-                            .get(&id)
-                            .cloned()
-                    })?;
-                Some(KeyboardPlacement {
-                    pid,
-                    id,
-                    element,
-                    target,
-                })
-            })
-            .collect()
-    }
     fn presentation_blocks_input(&mut self) -> bool {
         if crate::desktop_mode::active() || self.presentation != crate::desktop_mode::Mode::Normal {
             return true;
@@ -3687,13 +3690,13 @@ impl Manager {
     pub fn prepare_keyboard_transfer(
         &mut self,
         defaults: Obj,
-        identity: (i32, u32),
-        source: Workspace,
-        destination: Workspace,
+        identity: (i32, u32, &ax::Owned),
+        (source, source_area): (Workspace, NSRect),
+        (destination, destination_area): (Workspace, NSRect),
         frame: NSRect,
         fixed: bool,
-    ) -> Result<KeyboardTransfer, &'static str> {
-        let (pid, id) = identity;
+    ) -> Result<(KeyboardTransfer, Vec<KeyboardPlacement>), &'static str> {
+        let (pid, id, sender) = identity;
         let tracked = pref(defaults, "tile.enabled") != 0;
         if self.presentation_blocks_input()
             || (tracked && (self.space_reentry.is_some() || self.waiting_for_space(Instant::now())))
@@ -3702,14 +3705,8 @@ impl Manager {
                 "Espera a que termine el cambio de escritorio.",
             ));
         }
-        let source_area = area(source.0).ok_or(crate::i18n::tr(
-            "La pantalla de origen ya no está disponible.",
-        ))?;
-        let destination_area = area(destination.0).ok_or(crate::i18n::tr(
-            "La pantalla de destino ya no está disponible.",
-        ))?;
         let floating = fixed
-            || self.desktop_floating.contains(&identity)
+            || self.desktop_floating.contains(&(pid, id))
             || (self.floating.contains(&id) && self.windows.get(&id).is_some_and(|w| w.pid == pid))
             || crate::tile_rules::floats(defaults, pid);
         let tiled =
@@ -3725,6 +3722,7 @@ impl Manager {
             floating,
             capacity_fallback: false,
         };
+        let mut placements = Vec::new();
         if tiled {
             let layout = layout_pref(defaults, destination, destination_area);
             let mut base = self.desktops.get(&destination).cloned().unwrap_or_else(|| {
@@ -3747,83 +3745,106 @@ impl Manager {
             let snapshot = ws::transition_windows().ok_or(crate::i18n::tr(
                 "No se puede comprobar el escritorio de destino.",
             ))?;
-            // Refresh known membership without treating an unavailable AX
-            // listing as destruction of a customized hidden layout.
-            let mut ids: Vec<_> = base
-                .order
-                .iter()
-                .copied()
-                .filter(|known| {
-                    *known != id
-                        && !self.floating.contains(known)
-                        && spaces::window_space(*known).is_none_or(|space| space == destination.1)
-                        && ws::ordered_in(*known) != Some(false)
-                        && snapshot.iter().any(|window| {
-                            window.id == *known
-                                && !crate::tile_rules::floats(defaults, window.pid)
-                                && window.frame.is_none_or(|frame| {
-                                    overlap(frame, destination_area)
-                                        > frame.size.width * frame.size.height * 0.5
-                                })
-                        })
-                })
-                .collect();
+            // Keep the receiver's AX objects with the PID and ID from this
+            // census. A second inventory could rebind a slot to a reused ID.
+            base.remove(id);
+            let mut ids = Vec::with_capacity(base.order.len());
+            let mut elements = HashMap::new();
             let mut app_windows = HashMap::new();
-            for window in snapshot
-                .into_iter()
-                .filter(|w| w.layer == 0 && w.pid != std::process::id() as i32 && w.id != id)
-            {
-                if ids.contains(&window.id) {
+            let mut floating_apps = HashMap::new();
+            let hidden = source.0 == destination.0;
+            for window in snapshot.into_iter().filter(|w| {
+                w.layer == 0 && w.pid > 0 && w.pid != std::process::id() as i32 && w.id != id
+            }) {
+                let managed = self.windows.get(&window.id);
+                if managed.is_some_and(|w| w.pid != window.pid) {
+                    // A recycled handle cannot inherit a group or constraints.
+                    base.remove(window.id);
                     continue;
                 }
-                if window.frame.is_none_or(|frame| {
-                    overlap(frame, destination_area) <= frame.size.width * frame.size.height * 0.5
-                }) {
-                    continue;
-                }
-                if spaces::window_space(window.id) != Some(destination.1)
-                    || ws::ordered_in(window.id) == Some(false)
-                    || self.floating.contains(&window.id)
-                    || crate::tile_rules::floats(defaults, window.pid)
+                let known = managed.is_some_and(|w| w.space == destination)
+                    && (base.order.contains(&window.id) || base.tab_role(window.id).is_some());
+                if self.floating.contains(&window.id)
+                    || self.desktop_floating.contains(&(window.pid, window.id))
+                    || window.frame.map_or(!known, |frame| {
+                        overlap(frame, destination_area)
+                            <= frame.size.width * frame.size.height * 0.5
+                    })
                 {
                     continue;
                 }
-                // A native layer-0 entry is not proof of a tileable
-                // window: auxiliary overlays and hidden AX windows also
-                // appear here. Never let an unverified entry veto the
-                // entire transfer, or resize it without AX confirmation.
-                let element = self
-                    .windows
-                    .get(&window.id)
-                    .filter(|managed| managed.pid == window.pid)
-                    .map(|managed| managed.element.clone())
-                    .or_else(|| {
-                        app_windows
-                            .entry(window.pid)
-                            .or_insert_with(|| ax::window_inventory(window.pid))
-                            .as_ref()?
-                            .windows
-                            .get(&window.id)
-                            .cloned()
-                    });
-                let eligible = match element {
-                    Some(element) => {
-                        ax::window_id(element.0) == Some(window.id)
-                            && ax::tileable(element.0)
-                            && !ax::flag(element.0, "AXMinimized")
-                            && !ax::flag(element.0, "AXFullScreen")
-                    }
-                    // A known tile may temporarily disappear from AX.
-                    // Preserve its slot while native membership holds.
-                    None => base.order.contains(&window.id),
-                };
-                if eligible {
+                let native = spaces::window_space(window.id);
+                if native.map_or(!known, |space| space != destination.1)
+                    || ws::ordered_in(window.id) == Some(false)
+                    || *floating_apps
+                        .entry(window.pid)
+                        .or_insert_with(|| crate::tile_rules::floats(defaults, window.pid))
+                {
+                    continue;
+                }
+                if known {
                     ids.push(window.id);
+                    // An uncertain slot can be retained without authorizing a write.
+                    if hidden
+                        && native.is_some()
+                        && let Some(w) = managed
+                    {
+                        elements.insert(window.id, (window.pid, w.element.clone()));
+                    }
+                    continue;
+                }
+                // A new layer-zero row needs independent AX confirmation. Query
+                // each unknown owner once and reuse the exact same reference.
+                let element = managed.map(|w| w.element.clone()).or_else(|| {
+                    app_windows
+                        .entry(window.pid)
+                        .or_insert_with(|| ax::window_inventory(window.pid))
+                        .as_ref()?
+                        .windows
+                        .get(&window.id)
+                        .cloned()
+                });
+                if let Some(element) = element
+                    && ax::window_id(element.0) == Some(window.id)
+                    && ax::tileable(element.0)
+                    && !ax::flag(element.0, "AXMinimized")
+                    && !ax::flag(element.0, "AXFullScreen")
+                {
+                    ids.push(window.id);
+                    if hidden {
+                        elements.insert(window.id, (window.pid, element));
+                    }
                 }
             }
             ids.sort_unstable();
+            ids.dedup();
             base.reconcile_at(&ids, destination_area, 10., None);
-            plan.plan_tiled_arrival(&base, id, &self.minimum_sizes);
+            let mut filtered;
+            let minimums = if self.windows.get(&id).is_some_and(|w| w.pid != pid)
+                && self.minimum_sizes.contains_key(&id)
+            {
+                filtered = self.minimum_sizes.clone();
+                filtered.remove(&id);
+                &filtered
+            } else {
+                &self.minimum_sizes
+            };
+            let frames = plan.plan_tiled_arrival(&base, id, minimums);
+            if hidden && !frames.is_empty() {
+                elements.insert(id, (pid, sender.clone()));
+                placements = frames
+                    .into_iter()
+                    .filter_map(|(id, target)| {
+                        let (pid, element) = elements.remove(&id)?;
+                        Some(KeyboardPlacement {
+                            pid,
+                            id,
+                            element,
+                            target,
+                        })
+                    })
+                    .collect();
+            }
         }
         self.cancel_drag();
         let affected: Vec<_> = self
@@ -3835,7 +3856,7 @@ impl Manager {
         for id in affected {
             self.cancel_window_placement(id);
         }
-        Ok(plan)
+        Ok((plan, placements))
     }
     /// Commit only after native arrival and the bounded background placement.
     /// Normal reentry still reconciles windows that refused hidden AX writes.
@@ -3861,6 +3882,10 @@ impl Manager {
         element: ax::Owned,
         original: NSRect,
     ) {
+        if self.windows.get(&id).is_some_and(|w| w.pid != pid) {
+            self.forget_window(id);
+        }
+        self.observed_frames.remove(&id);
         self.cancel_window_placement(id);
         for (key, desktop) in &mut self.desktops {
             if *key != plan.destination {
@@ -7018,7 +7043,7 @@ fn retained_workspace(
         .or_else(|| workspace_at_frame(native, frame, areas))
 }
 
-fn workspace_at_frame(
+pub(crate) fn workspace_at_frame(
     native: u64,
     frame: NSRect,
     areas: &[(Workspace, NSRect)],
@@ -7026,7 +7051,7 @@ fn workspace_at_frame(
     stable_overlap_workspace(native, frame, areas, None)
 }
 
-fn overlap(frame: NSRect, area: NSRect) -> f64 {
+pub(crate) fn overlap(frame: NSRect, area: NSRect) -> f64 {
     let width = (frame.origin.x + frame.size.width).min(area.origin.x + area.size.width)
         - frame.origin.x.max(area.origin.x);
     let height = (frame.origin.y + frame.size.height).min(area.origin.y + area.size.height)
@@ -11045,6 +11070,47 @@ mod tests {
         drag.update_drop(None, at(5.), true);
         assert_eq!(drag.drop, None);
     }
+    #[test]
+    fn preview_cache_keeps_only_mover_and_local_limits_including_inactive_tabs() {
+        use objc2_foundation::NSSize;
+        let area = rect(-1700., 0., 1700., 1000.);
+        let mut desktop = Desktop::configured(Layout::Grid, None);
+        desktop.reconcile(&[1, 2, 3], area, 10.);
+        let desktop = desktop
+            .proposed_drop(1, DropIntent::Group(2), area, 10.)
+            .unwrap();
+        let hidden = *[1, 2]
+            .iter()
+            .find(|&&id| desktop.is_hidden_tab(id))
+            .unwrap();
+        let mut cache = DropPreviewCache::default();
+        let mut limits: HashMap<_, _> = (1..=500).map(|id| (id, NSSize::new(120., 90.))).collect();
+        let intent = DropIntent::Window(3, Zone::Center);
+        let sample = |cache: &mut DropPreviewCache, limits: &HashMap<u32, NSSize>| {
+            cache.preview(
+                DropContext {
+                    workspace: (5, 6),
+                    id: 4,
+                    area,
+                    desktop: &desktop,
+                    minimums: limits,
+                },
+                intent,
+            )
+        };
+        let original = sample(&mut cache, &limits);
+        assert!(original.is_some());
+        assert_eq!(cache.contexts[0].minimums.len(), 4);
+        limits.insert(500, NSSize::new(5000., 5000.));
+        assert_eq!(sample(&mut cache, &limits), original);
+        for id in [hidden, 4, 3] {
+            limits.insert(id, NSSize::new(5000., 5000.));
+            assert_eq!(sample(&mut cache, &limits), None);
+            limits.remove(&id);
+            assert_eq!(sample(&mut cache, &limits), original);
+        }
+    }
+
     #[test]
     fn preview_cache_matches_fresh_proposals_and_invalidates_all_geometry_inputs() {
         let area = rect(-1080., -500., 1080., 1880.);

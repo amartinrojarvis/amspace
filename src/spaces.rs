@@ -22,59 +22,151 @@ unsafe extern "C" {
 #[derive(Debug)]
 pub struct Destination {
     pub display: u32,
-    /// Position includes fullscreen spaces, unlike the numbered desktop label.
-    pub position: usize,
     pub count: usize,
     pub current: u64,
+    /// Direction and immediate neighbour, including fullscreen Spaces.
+    pub next: Option<(bool, u64)>,
 }
+
+#[derive(Clone, Copy)]
+struct Space {
+    id: u64,
+    kind: i64,
+}
+
+impl Space {
+    fn read(row: Cf) -> Option<Self> {
+        let id = positive_space(get(row, ns_string!("ManagedSpaceID")))?;
+        let kind = number(get(row, ns_string!("type")))?;
+        matches!(kind, 0 | 2 | 4).then_some(Self { id, kind })
+    }
+}
+
+/// Keep native positions until the complete list has been checked. Dropping
+/// even one unreadable row can turn a numbered shortcut into a different one.
+fn order(entry: Cf) -> Option<Vec<Space>> {
+    let rows = crate::accessibility::checked_array(get(entry, ns_string!("Spaces")))?;
+    let mut list = Vec::with_capacity(rows.len());
+    for row in rows {
+        let space = Space::read(row)?;
+        if list.iter().any(|other: &Space| other.id == space.id) {
+            return None;
+        }
+        list.push(space);
+    }
+    (!list.is_empty()).then_some(list)
+}
+
+/// Shared desktops have one "Main" row. The same Space in two different
+/// display records is ambiguous, including during a physical reconnection.
+fn selected_order(displays: Cf, entry: Cf) -> Option<Vec<Space>> {
+    let list = order(entry)?;
+    for other in array(displays).filter(|row| *row != entry) {
+        for row in array(get(other, ns_string!("Spaces"))) {
+            if positive_space(get(row, ns_string!("ManagedSpaceID")))
+                .is_some_and(|id| list.iter().any(|s| s.id == id))
+            {
+                return None;
+            }
+        }
+    }
+    Some(list)
+}
+
+fn normal_ids(list: Vec<Space>) -> impl Iterator<Item = u64> {
+    list.into_iter().filter(|s| s.kind == 0).map(|s| s.id)
+}
+
+fn managed_displays() -> Option<Owned> {
+    let api = api()?;
+    Owned::new(unsafe { (api.displays)((api.connection)()) })
+}
+
 pub fn destination(id: u64) -> Option<Destination> {
-    let api = api()?;
-    let displays = Owned::new(unsafe { (api.displays)((api.connection)()) })?;
-    for display in array(displays.0) {
-        let spaces = array(get(display, ns_string!("Spaces")));
-        let ids: Vec<_> = spaces
-            .map(|s| number(get(s, ns_string!("ManagedSpaceID"))).map(|id| id as u64))
-            .collect::<Option<_>>()?;
-        if let Some(position) = position_in_display(&ids, id) {
-            return Some(Destination {
-                display: display_number(get(display, ns_string!("Display Identifier")))?,
-                position,
-                count: ids.len(),
-                current: number(get(
-                    get(display, ns_string!("Current Space")),
-                    ns_string!("ManagedSpaceID"),
-                ))? as u64,
-            });
-        }
-    }
-    None
+    destination_from(managed_displays()?.0, id, display_number)
 }
+
+/// Multiple records for one display do not describe an unambiguous order,
+/// even if they happen to contain disjoint IDs.
+fn unique_display_identifier(displays: Cf, entry: Cf) -> Option<Cf> {
+    let identifier = get(entry, ns_string!("Display Identifier"));
+    if identifier.is_null() {
+        return None;
+    }
+    let mut matching = array(displays).filter(|other| {
+        let key = get(*other, ns_string!("Display Identifier"));
+        !key.is_null() && unsafe { crate::accessibility::CFEqual(key, identifier) }
+    });
+    matching.next()?;
+    matching.next().is_none().then_some(identifier)
+}
+
+fn destination_from(
+    displays: Cf,
+    id: u64,
+    resolve: impl Fn(Cf) -> Option<u32>,
+) -> Option<Destination> {
+    let mut found = None;
+    let mut seen = Vec::new();
+    for entry in array(displays) {
+        let list = order(entry)?;
+        if list.iter().any(|s| seen.contains(&s.id)) {
+            return None;
+        }
+        seen.extend(list.iter().map(|s| s.id));
+        let Some(target) = list.iter().position(|s| s.id == id) else {
+            continue;
+        };
+        if found.is_some() || list[target].kind != 0 {
+            return None;
+        }
+        let current = Space::read(get(entry, ns_string!("Current Space")))?;
+        let start = list
+            .iter()
+            .position(|s| s.id == current.id && s.kind == current.kind)?;
+        let next = if start == target {
+            None
+        } else {
+            let right = start < target;
+            Some((right, list[if right { start + 1 } else { start - 1 }].id))
+        };
+        found = Some(Destination {
+            display: resolve(unique_display_identifier(displays, entry)?).filter(|&d| d != 0)?,
+            count: list.len(),
+            current: current.id,
+            next,
+        });
+    }
+    found
+}
+
 pub fn neighbor(id: u64, right: bool) -> Option<u64> {
-    let api = api()?;
-    let displays = Owned::new(unsafe { (api.displays)((api.connection)()) })?;
-    for display in array(displays.0) {
-        let ids: Vec<_> = array(get(display, ns_string!("Spaces")))
-            .map(|s| number(get(s, ns_string!("ManagedSpaceID"))).map(|n| n as u64))
-            .collect::<Option<_>>()?;
-        if let Some(position) = position_in_display(&ids, id) {
-            return ids
-                .get(if right {
-                    position.checked_add(1)?
-                } else {
-                    position.checked_sub(1)?
-                })
-                .copied();
+    let displays = managed_displays()?;
+    for entry in array(displays.0) {
+        let list = order(entry)?;
+        if let Some(position) = list.iter().position(|s| s.id == id) {
+            let index = if right {
+                position + 1
+            } else {
+                position.checked_sub(1)?
+            };
+            return list.get(index).map(|s| s.id);
         }
     }
     None
 }
+
 fn position_in_display(ids: &[u64], target: u64) -> Option<usize> {
     ids.iter().position(|id| *id == target)
 }
+fn display_uuid_text(id: u32) -> Option<Owned> {
+    let uuid = Owned::new(unsafe { CGDisplayCreateUUIDFromDisplayID(id) })?;
+    Owned::new(unsafe { CFUUIDCreateString(std::ptr::null(), uuid.0) })
+}
+
 pub(crate) fn display_uuid(id: u32) -> Option<String> {
     unsafe {
-        let uuid = Owned::new(CGDisplayCreateUUIDFromDisplayID(id))?;
-        let value = Owned::new(CFUUIDCreateString(std::ptr::null(), uuid.0))?;
+        let value = display_uuid_text(id)?;
         Some((&*value.0.cast::<NSString>()).to_string())
     }
 }
@@ -91,12 +183,12 @@ fn display_number(identifier: Cf) -> Option<u32> {
         let count: usize = msg_send![screens, count];
         for index in 0..count {
             let screen: Obj = msg_send![screens, objectAtIndex:index];
-            let description: Obj = msg_send![screen, deviceDescription];
-            let number: Obj =
-                msg_send![description, objectForKey:&*NSString::from_str("NSScreenNumber")];
-            let id: u32 = msg_send![number, unsignedIntValue];
-            let uuid = Owned::new(CGDisplayCreateUUIDFromDisplayID(id))?;
-            let text = Owned::new(CFUUIDCreateString(std::ptr::null(), uuid.0))?;
+            let Some(id) = crate::native::screen_number(screen) else {
+                continue;
+            };
+            let Some(text) = display_uuid_text(id) else {
+                continue;
+            };
             if crate::accessibility::CFEqual(identifier, text.0) {
                 return Some(id);
             }
@@ -206,7 +298,37 @@ mod tests {
             }
             let duplicate = read(r#"[{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":20}},{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":25}}]"#).unwrap();
             assert!(duplicate.normal.is_empty() && !duplicate.complete);
+            assert!(read(r#"[{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":20}},{"Display Identifier":"B","Current Space":{"type":0,"ManagedSpaceID":20}}]"#).is_none());
         });
+    }
+    #[test]
+    fn repeated_screen_ids_do_not_authorize_hidden_destinations() {
+        objc2::rc::autoreleasepool(|_| {
+            for kind in [0, 4] {
+                let data = format!(
+                    r#"[{{"Display Identifier":"Main","Current Space":{{"type":{kind},"ManagedSpaceID":92}}}}]"#
+                );
+                let snapshot =
+                    screen_inventory(fixture(&data).0, [1, 2, 1].into_iter(), |_| unreachable!())
+                        .unwrap();
+                assert!(!snapshot.complete);
+                assert!(!snapshot.normal.iter().any(|&(display, _)| display == 1));
+                assert_eq!(snapshot.normal.contains(&(2, 92)), kind == 0);
+            }
+        });
+    }
+    #[test]
+    fn absence_is_not_evidence_of_a_hidden_desktop_on_an_incomplete_read() {
+        let mut inventory = DesktopInventory {
+            normal: vec![(3, 92)],
+            complete: false,
+        };
+        assert!(!inventory.is_hidden(91));
+        assert!(!inventory.is_hidden(92));
+        inventory.complete = true;
+        assert!(inventory.is_hidden(91));
+        assert!(!inventory.is_hidden(92));
+        assert!(!inventory.is_hidden(0));
     }
     #[test]
     fn valid_shared_fullscreen_is_not_an_unavailable_desktop_list() {
@@ -250,6 +372,147 @@ mod tests {
             );
         });
     }
+    #[test]
+    fn ambiguous_order_never_renumbers_a_shortcut() {
+        objc2::rc::autoreleasepool(|_| {
+            for bad in [
+                r#"{"type":0}"#,
+                r#"{"type":0,"ManagedSpaceID":0}"#,
+                r#"{"type":0,"ManagedSpaceID":-1}"#,
+                r#"{"type":0,"ManagedSpaceID":10}"#,
+                r#"{"type":4,"ManagedSpaceID":20}"#,
+                r#"{"type":42,"ManagedSpaceID":42}"#,
+                r#"{"ManagedSpaceID":9}"#,
+                "null",
+            ] {
+                let rows = fixture(&format!(
+                    r#"[{{"Display Identifier":5,"Spaces":[
+                    {{"type":0,"ManagedSpaceID":10}},{bad},{{"type":0,"ManagedSpaceID":20}}]}}]"#
+                ));
+                let ids = desktops_from_snapshot(rows.0, 5, |key| number(key).map(|id| id as u32));
+                assert_eq!(ids.collect::<Vec<_>>(), [], "{bad}");
+                assert_eq!(global_index(rows.0, 20), None, "{bad}");
+            }
+        });
+    }
+    #[test]
+    fn duplicate_screen_rows_cannot_supply_a_shortcut() {
+        objc2::rc::autoreleasepool(|_| {
+            let rows = fixture(
+                r#"[
+                {"Display Identifier":5,"Spaces":[{"type":0,"ManagedSpaceID":10}]},
+                {"Display Identifier":5,"Spaces":[{"type":0,"ManagedSpaceID":20}]}
+            ]"#,
+            );
+            let resolve = |key| number(key).map(|id| id as u32);
+            assert_eq!(desktops_from_snapshot(rows.0, 5, resolve).next(), None);
+        });
+    }
+    #[test]
+    fn conflicting_owners_of_one_space_cannot_address_the_wrong_screen() {
+        objc2::rc::autoreleasepool(|_| {
+            let rows = fixture(
+                r#"[
+                  {"Display Identifier":1,"Spaces":[{"type":0,"ManagedSpaceID":22}]},
+                  {"Display Identifier":2,"Spaces":[{"type":0,"ManagedSpaceID":22}]},
+                  {"Display Identifier":3,"Spaces":[{"type":0,"ManagedSpaceID":33}]}
+                ]"#,
+            );
+            let resolve = |key| number(key).map(|id| id as u32);
+            for screen in [1, 2] {
+                assert!(display_order(rows.0, screen, resolve).is_none());
+            }
+            assert_eq!(desktops_from_snapshot(rows.0, 3, resolve).next(), Some(33));
+        });
+    }
+    #[test]
+    fn duplicate_screen_rows_make_even_a_unique_target_ambiguous() {
+        objc2::rc::autoreleasepool(|_| {
+            let rows = fixture(
+                r#"[
+                {"Display Identifier":5,"Current Space":{"type":0,"ManagedSpaceID":10},"Spaces":[{"type":0,"ManagedSpaceID":10}]},
+                {"Display Identifier":5,"Current Space":{"type":0,"ManagedSpaceID":20},"Spaces":[{"type":0,"ManagedSpaceID":20}]}
+            ]"#,
+            );
+            let resolve = |key| number(key).map(|id| id as u32);
+            assert!(destination_from(rows.0, 10, resolve).is_none());
+            assert!(destination_from(rows.0, 20, resolve).is_none());
+            assert_eq!(global_index(rows.0, 20), None);
+        });
+    }
+    #[test]
+    fn one_sample_distinguishes_swipe_navigation_from_carrying_a_window() {
+        objc2::rc::autoreleasepool(|_| {
+            let resolve = |key| number(key).map(|id| id as u32);
+            for (current, kind, expected) in [
+                (7, 0, Some((true, 8))),
+                (8, 4, Some((true, 9))),
+                (9, 0, None),
+                (11, 0, Some((false, 10))),
+            ] {
+                let rows = fixture(&format!(
+                    r#"[{{"Display Identifier":5,
+                    "Current Space":{{"type":{kind},"ManagedSpaceID":{current}}},
+                    "Spaces":[{{"type":0,"ManagedSpaceID":7}},{{"type":4,"ManagedSpaceID":8}},
+                    {{"type":0,"ManagedSpaceID":9}},{{"type":0,"ManagedSpaceID":10}},
+                    {{"type":0,"ManagedSpaceID":11}}]}}]"#
+                ));
+                let dest = destination_from(rows.0, 9, resolve).unwrap();
+                assert_eq!(
+                    (dest.display, dest.current, dest.count, dest.next),
+                    (5, current, 5, expected)
+                );
+                let list = display_order(rows.0, 5, resolve).unwrap();
+                assert_eq!(normal_path(&list, 7, 9), None);
+                assert_eq!(normal_path(&list, 11, 7), None);
+                assert_eq!(normal_path(&list, 9, 11), Some((vec![9, 10, 11], true)));
+                assert_eq!(normal_path(&list, 11, 9), Some((vec![11, 10, 9], false)));
+            }
+        });
+    }
+    #[test]
+    fn stale_current_and_duplicate_targets_cannot_plan_a_swipe() {
+        objc2::rc::autoreleasepool(|_| {
+            let resolve = |key| number(key).map(|id| id as u32);
+            for (current, kind, duplicate) in [(8, 0, false), (9, 4, false), (9, 0, true)] {
+                let row = format!(
+                    r#"{{"Display Identifier":5,"Current Space":{{"type":{kind},"ManagedSpaceID":{current}}},"Spaces":[{{"type":0,"ManagedSpaceID":9}}]}}"#
+                );
+                let rows = fixture(&if duplicate {
+                    format!("[{row},{row}]")
+                } else {
+                    format!("[{row}]")
+                });
+                assert!(destination_from(rows.0, 9, resolve).is_none());
+            }
+        });
+    }
+    #[test]
+    fn every_normal_route_is_bounded_and_stays_on_its_side_of_fullscreen() {
+        for mask in 0..1024 {
+            let list: Vec<_> = (0..10)
+                .map(|i| Space {
+                    id: i + 1,
+                    kind: if mask & (1 << i) == 0 { 0 } else { 4 },
+                })
+                .collect();
+            for a in 1..=10 {
+                for b in 1..=10 {
+                    let result = normal_path(&list, a, b);
+                    let possible = (1..=8).contains(&a.abs_diff(b))
+                        && (a.min(b)..=a.max(b)).all(|v| mask & (1 << (v - 1)) == 0);
+                    assert_eq!(result.is_some(), possible);
+                    if let Some((path, right)) = result {
+                        assert_eq!(right, b > a);
+                        assert_eq!(path.first(), Some(&a));
+                        assert_eq!(path.last(), Some(&b));
+                        assert!(path.windows(2).all(|p| p[0].abs_diff(p[1]) == 1));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn shared_desktops_keep_their_native_order_on_every_display() {
         objc2::rc::autoreleasepool(|_| {
@@ -332,11 +595,7 @@ fn read() -> Option<Snapshot> {
         .map(|entry| {
             (
                 display_number(get(entry, ns_string!("Display Identifier"))),
-                number(get(
-                    get(entry, ns_string!("Current Space")),
-                    ns_string!("ManagedSpaceID"),
-                ))
-                .map(|id| id as u64),
+                Space::read(get(entry, ns_string!("Current Space"))).map(|s| s.id),
             )
         })
         .collect();
@@ -348,10 +607,16 @@ fn read() -> Option<Snapshot> {
     let pointer = crate::tile_manager::pointer_display();
     let index = chosen_display(&entries, pointer, || unsafe { (api.active)(cid) });
     let display = array(displays.0).nth(index)?;
-    let desktops: Vec<_> = array(get(display, ns_string!("Spaces")))
-        .filter(|space| number(get(*space, ns_string!("type"))) == Some(0))
-        .filter_map(|space| number(get(space, ns_string!("ManagedSpaceID"))).map(|id| id as u64))
-        .collect();
+    unique_display_identifier(displays.0, display)?;
+    let list = selected_order(displays.0, display)?;
+    let current = Space::read(get(display, ns_string!("Current Space")))?;
+    if !list
+        .iter()
+        .any(|s| s.id == current.id && s.kind == current.kind)
+    {
+        return None;
+    }
+    let desktops: Vec<_> = normal_ids(list).collect();
     if desktops.is_empty() {
         return None;
     }
@@ -420,7 +685,7 @@ fn single_window_space(values: Cf) -> Option<u64> {
 pub fn window_spaces(id: u32) -> Option<Vec<u64>> {
     let values = copy_window_spaces(id)?;
     crate::accessibility::checked_array(values.0)?
-        .map(|value| number(value).map(|id| id as u64))
+        .map(positive_space)
         .collect()
 }
 fn copy_window_spaces(id: u32) -> Option<Owned> {
@@ -454,6 +719,14 @@ fn copy_window_spaces(id: u32) -> Option<Owned> {
 pub struct DesktopInventory {
     pub normal: Vec<(u32, u64)>,
     pub complete: bool,
+}
+
+impl DesktopInventory {
+    /// A positive observation survives an unrelated disconnect. Absence only
+    /// means "hidden" when we can account for every physical display.
+    pub(crate) fn is_hidden(&self, id: u64) -> bool {
+        id != 0 && self.complete && !self.normal.iter().any(|&(_, space)| space == id)
+    }
 }
 
 fn positive_space(value: Cf) -> Option<u64> {
@@ -490,8 +763,11 @@ fn screen_inventory(
         normal: Vec::with_capacity(count),
         complete: shared || rows == count,
     };
-    for id in screens {
-        let current = if id == 0 {
+    let mut ids: Vec<_> = screens.collect();
+    ids.sort_unstable();
+    for group in ids.chunk_by(|a, b| a == b) {
+        let id = group[0];
+        let current = if id == 0 || group.len() != 1 {
             None
         } else if shared {
             shared_current
@@ -515,7 +791,15 @@ fn screen_inventory(
             None => result.complete = false,
         }
     }
-    result.normal.sort_unstable();
+    if !shared
+        && result
+            .normal
+            .iter()
+            .enumerate()
+            .any(|(i, &(_, space))| result.normal[..i].iter().any(|&(_, other)| other == space))
+    {
+        return None;
+    }
     Some(result)
 }
 
@@ -527,18 +811,9 @@ pub fn desktop_inventory() -> Option<DesktopInventory> {
         let count: usize = msg_send![screens, count];
         let ids = (0..count).map(|index| {
             let screen: Obj = msg_send![screens, objectAtIndex:index];
-            let desc: Obj = msg_send![screen, deviceDescription];
-            let n: Obj = msg_send![desc, objectForKey:ns_string!("NSScreenNumber")];
-            if n.is_null() {
-                0
-            } else {
-                msg_send![n, unsignedIntValue]
-            }
+            crate::native::screen_number(screen).unwrap_or_default()
         });
-        screen_inventory(displays.0, ids, |id| {
-            let uuid = Owned::new(CGDisplayCreateUUIDFromDisplayID(id))?;
-            Owned::new(CFUUIDCreateString(std::ptr::null(), uuid.0))
-        })
+        screen_inventory(displays.0, ids, display_uuid_text)
     }
 }
 
@@ -589,9 +864,11 @@ fn settings_rows(displays: Cf) -> Vec<SettingsDesktop> {
     let mut seen = std::collections::HashSet::new();
     for (display, entry) in displays.enumerate() {
         let display_id = display_number(get(entry, ns_string!("Display Identifier")));
-        let normal = array(get(entry, ns_string!("Spaces")))
-            .filter(|s| number(get(*s, ns_string!("type"))) == Some(0))
-            .filter_map(|s| Some((number(get(s, ns_string!("ManagedSpaceID")))? as u64, s)));
+        let Some(list) = order(entry) else { continue };
+        let normal = list
+            .into_iter()
+            .zip(array(get(entry, ns_string!("Spaces"))))
+            .filter_map(|(s, row)| (s.kind == 0).then_some((s.id, row)));
         for (index, (id, space)) in normal.enumerate() {
             if seen.insert(id) {
                 rows.push(SettingsDesktop {
@@ -620,22 +897,25 @@ pub(crate) fn mission_control_index(id: u64) -> Option<usize> {
     global_index(displays.0, id)
 }
 fn global_index(displays: Cf, target: u64) -> Option<usize> {
-    let mut ids = Vec::new();
+    let mut seen = Vec::new();
+    let mut index = 0;
+    let mut found = None;
     for display in crate::accessibility::checked_array(displays)? {
-        for space in crate::accessibility::checked_array(get(display, ns_string!("Spaces")))? {
-            match number(get(space, ns_string!("type")))? {
-                4 => continue,
-                0 => {}
-                _ => return None,
-            }
-            let id = positive_space(get(space, ns_string!("ManagedSpaceID")))?;
-            if ids.contains(&id) {
+        unique_display_identifier(displays, display)?;
+        for space in order(display)? {
+            if seen.contains(&space.id) || space.kind == 2 {
                 return None;
             }
-            ids.push(id);
+            seen.push(space.id);
+            if space.kind == 0 {
+                if space.id == target {
+                    found = Some(index);
+                }
+                index += 1;
+            }
         }
     }
-    ids.iter().position(|&id| id == target)
+    found
 }
 
 /// Desktop numbering follows Mission Control on the requested physical screen.
@@ -643,36 +923,75 @@ pub fn desktop_ids_for_display(display: u32) -> Vec<u64> {
     desktops_for_display(display).collect()
 }
 
+pub(crate) fn primary_display() -> u32 {
+    unsafe { CGMainDisplayID() }
+}
+
 /// Keyboard navigation always addresses the primary display, never the pointer
 /// or focused window. Resolve again on every press, including after hotplug.
 pub fn shortcut_desktop(index: usize) -> Option<u64> {
-    desktops_for_display(unsafe { CGMainDisplayID() }).nth(index)
+    desktops_for_display(primary_display()).nth(index)
 }
 
 fn desktops_for_display(display: u32) -> impl Iterator<Item = u64> {
-    let displays = api().and_then(|api| Owned::new(unsafe { (api.displays)((api.connection)()) }));
-    desktops_from_snapshot(
-        displays.as_ref().map_or(std::ptr::null(), |value| value.0),
-        display,
-        display_number,
-    )
+    normal_ids(current_order(display).unwrap_or_default())
 }
 
+fn current_order(display: u32) -> Option<Vec<Space>> {
+    let uuid = std::cell::OnceCell::new();
+    display_order(managed_displays()?.0, display, |key| {
+        let text = uuid.get_or_init(|| display_uuid_text(display)).as_ref()?;
+        (!key.is_null() && unsafe { crate::accessibility::CFEqual(key, text.0) }).then_some(display)
+    })
+}
+
+fn display_order(
+    displays: Cf,
+    display: u32,
+    resolve: impl Fn(Cf) -> Option<u32>,
+) -> Option<Vec<Space>> {
+    if display == 0 {
+        return None;
+    }
+    let mut matches = array(displays).filter(|&entry| {
+        let identifier = get(entry, ns_string!("Display Identifier"));
+        !identifier.is_null()
+            && (equals_text(identifier, "Main") || resolve(identifier) == Some(display))
+    });
+    let row = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    selected_order(displays, row)
+}
+
+#[cfg(test)]
 fn desktops_from_snapshot(
     displays: Cf,
     display: u32,
     resolve: impl Fn(Cf) -> Option<u32>,
 ) -> impl Iterator<Item = u64> {
-    let spaces = array(displays).find_map(|entry| {
-        let identifier = get(entry, ns_string!("Display Identifier"));
-        (equals_text(identifier, "Main") || resolve(identifier) == Some(display))
-            .then(|| array(get(entry, ns_string!("Spaces"))))
-    });
-    // Array retains the selected native list; no temporary desktop Vec or
-    // indicator strings are needed for a single keyboard destination.
-    spaces
-        .into_iter()
-        .flatten()
-        .filter(|space| number(get(*space, ns_string!("type"))) == Some(0))
-        .filter_map(|space| number(get(space, ns_string!("ManagedSpaceID"))).map(|id| id as u64))
+    normal_ids(display_order(displays, display, resolve).unwrap_or_default())
+}
+
+/// Take one native sample per route validation, even for eight hops. Do not
+/// reuse it on a later hop: Mission Control may have reordered the Spaces.
+pub(crate) fn transfer_path(display: u32, from: u64, to: u64) -> Option<(Vec<u64>, bool)> {
+    normal_path(&current_order(display)?, from, to)
+}
+fn normal_path(list: &[Space], from: u64, to: u64) -> Option<(Vec<u64>, bool)> {
+    let a = list.iter().position(|s| s.id == from)?;
+    let b = list.iter().position(|s| s.id == to)?;
+    if !(1..=8).contains(&a.abs_diff(b)) {
+        return None;
+    }
+    let segment = &list[a.min(b)..=a.max(b)];
+    if segment.iter().any(|s| s.kind != 0) {
+        return None;
+    }
+    let mut steps: Vec<_> = segment.iter().map(|s| s.id).collect();
+    if b < a {
+        steps.reverse();
+    }
+    Some((steps, a < b))
 }

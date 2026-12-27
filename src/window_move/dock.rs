@@ -87,7 +87,7 @@ impl Carry {
         let send = sender().ok_or(crate::i18n::tr(
             "Esta versión de macOS no ofrece el traslado seguro entre escritorios.",
         ))?;
-        let (path, right) = manual::path(source.0, source.1, target).ok_or(crate::i18n::tr(
+        let (path, right) = spaces::transfer_path(source.0, source.1, target).ok_or(crate::i18n::tr(
             "El trayecto incluye una pantalla completa o ha cambiado el orden de los escritorios.",
         ))?;
         let select = |target| keys::numbered(target).map_or(Leg::Steps, Leg::Direct);
@@ -197,7 +197,7 @@ impl Carry {
         Ok(())
     }
     fn valid_route(&self) -> bool {
-        manual::path(self.source.0, self.source.1, self.path[self.path.len() - 1])
+        spaces::transfer_path(self.source.0, self.source.1, self.path[self.path.len() - 1])
             .is_some_and(|(path, right)| self.path == path && self.right == right)
     }
     pub(super) fn step(
@@ -211,7 +211,7 @@ impl Carry {
             || crate::desktop_mode::active()
             || crate::ui::geometry_barrier_pending()
             || super::buttons_down()
-            || ws::owner_pid(self.id) != Some(self.pid)
+            || ws::transfer_owner_pid(self.id) != Some(self.pid)
             || self.activity.intervened(&mut self.posted)
         {
             return Err(stop);

@@ -152,9 +152,12 @@ fn main() {
             eprintln!("{error}");
             std::process::exit(1);
         }
-    } else if std::env::args()
-        .any(|a| a == "--check-space-transfer" || a == "--check-manual-transfer")
-    {
+    } else if std::env::args().any(|a| {
+        matches!(
+            a.as_str(),
+            "--check-space-transfer" | "--check-manual-transfer" | "--check-monitor-transfer"
+        )
+    }) {
         let result = objc2::rc::autoreleasepool(|_| window_move::check_native_bridge());
         if let Err(error) = result {
             eprintln!("{error}");

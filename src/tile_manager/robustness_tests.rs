@@ -3,6 +3,59 @@ use super::*;
 use objc2_foundation::NSSize;
 
 #[test]
+fn recycled_keyboard_sender_does_not_inherit_the_previous_apps_limits_or_floating_state() {
+    let source = (3, 7);
+    let destination = (2, 9);
+    let area = rect(0., 0., 1920., 1080.);
+    let dest = rect(-1080., 0., 1080., 1920.);
+    let frame = rect(50., 50., 800., 600.);
+    let element = ax::application(std::process::id() as i32).unwrap();
+    let mut m = Manager::default();
+    m.windows.insert(
+        42,
+        Managed {
+            pid: 100,
+            space: source,
+            original: frame,
+            original_area: area,
+            element: element.clone(),
+        },
+    );
+    m.floating.insert(42);
+    m.inactive_tabs.insert(42);
+    m.minimum_sizes.insert(42, NSSize::new(900., 800.));
+    m.observed_frames.insert(
+        42,
+        ObservedFrame {
+            pid: 100,
+            space: source,
+            area,
+            frame,
+        },
+    );
+    let mut desktop = Desktop::configured(Layout::Grid, None);
+    desktop.reconcile(&[42, 43], dest, 10.);
+    let plan = KeyboardTransfer {
+        source,
+        destination,
+        target: frame,
+        source_area: area,
+        destination_area: dest,
+        desktop: Some(desktop),
+        tracked: true,
+        floating: false,
+        capacity_fallback: false,
+    };
+    m.commit_keyboard_transfer_model(plan, 200, 42, element, frame);
+    assert_eq!(m.windows[&42].pid, 200);
+    assert!(m.desktops[&destination].order.contains(&42));
+    assert!(!m.floating.contains(&42));
+    assert!(!m.inactive_tabs.contains(&42));
+    assert!(!m.minimum_sizes.contains_key(&42));
+    assert!(!m.observed_frames.contains_key(&42));
+}
+
+#[test]
 fn reentry_ignores_motion_only_inside_a_proven_unchanged_independent_display() {
     let left = ((1, 11), rect(-1000., 0., 1000., 800.));
     let right = ((2, 22), rect(0., 0., 1200., 800.));

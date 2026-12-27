@@ -390,19 +390,38 @@ pub fn bounds(id: u32) -> Option<NSRect> {
 /// Read the owner of one exact native window, without hit-testing its old position.
 pub(crate) fn owner_pid(id: u32) -> Option<i32> {
     let list = compositor_list(1 << 3, id)?;
-    let info = array(list.0)
-        .find(|info| number(get(*info, ns_string!("kCGWindowNumber"))) == Some(i64::from(id)))?;
-    let pid = i32::try_from(number(get(info, ns_string!("kCGWindowOwnerPID")))?).ok()?;
-    (pid > 0).then_some(pid)
+    exact_window_row(list.0, id).map(|(pid, _)| pid)
 }
+/// A transfer can end on a hidden Space. IncludingWindow can omit those
+/// windows, even when they still appear in the session-wide inventory.
+/// Ask Quartz for the exact ID without inferring visibility from ownership.
+pub(crate) fn transfer_owner_pid(id: u32) -> Option<i32> {
+    if id == 0 {
+        return None;
+    }
+    let ids = Owned::new(unsafe { CFArrayCreateMutable(ptr::null(), 1, ptr::null()) })?;
+    // The Quartz window list contains raw CGWindowIDs, not CF objects.
+    unsafe { CFArrayAppendValue(ids.0, id as usize as Cf) };
+    let list = Owned::new(unsafe { CGWindowListCreateDescriptionFromArray(ids.0) })?;
+    exact_window_row(list.0, id).map(|(pid, _)| pid)
+}
+/// The row is borrowed from the retained native response.
+fn exact_window_row(list: Cf, id: u32) -> Option<(i32, Cf)> {
+    let mut rows = crate::accessibility::checked_array(list)?;
+    if rows.len() != 1 {
+        return None;
+    }
+    let info = rows.next()?;
+    let (pid, window) = compositor_identity(info)?;
+    (pid > 0 && window == id).then_some((pid, info))
+}
+
 /// A provisional neighbour must still be visible and belong to this PID.
 /// Read one Quartz dictionary, never enumerate the other processes.
 pub(super) fn owned_visible_frame(pid: i32, id: u32) -> Option<NSRect> {
     let list = compositor_list(1 << 3, id)?;
-    let info = array(list.0).find(|&info| window_id(info) == Some(id))?;
-    if number(get(info, ns_string!("kCGWindowOwnerPID"))) != Some(i64::from(pid))
-        || !snapshot_onscreen(get(info, ns_string!("kCGWindowIsOnscreen")))?
-    {
+    let (owner, info) = exact_window_row(list.0, id)?;
+    if owner != pid || !snapshot_onscreen(get(info, ns_string!("kCGWindowIsOnscreen")))? {
         return None;
     }
     visible_window_frame(info).filter(|r| valid(*r))
@@ -847,7 +866,7 @@ pub struct TransitionWindow {
 pub fn transition_windows() -> Option<Vec<TransitionWindow>> {
     let list = compositor_list(16, 0)?;
     Some(
-        array(list.0)
+        crate::accessibility::checked_array(list.0)?
             .filter_map(|info| {
                 let (pid, id) = compositor_identity(info)?;
                 let layer = number(get(info, ns_string!("kCGWindowLayer")))?;
@@ -1321,6 +1340,86 @@ mod tests {
             );
         });
     }
+    #[test]
+    fn transfer_ownership_requires_a_single_exact_row_even_on_hidden_spaces() {
+        objc2::rc::autoreleasepool(|_| {
+            for (json, expected) in [
+                (r#"[{"kCGWindowOwnerPID":8,"kCGWindowNumber":10}]"#, Some(8)),
+                (
+                    r#"[{"kCGWindowOwnerPID":8,"kCGWindowNumber":10,"kCGWindowIsOnscreen":false}]"#,
+                    Some(8),
+                ),
+                (r#"[{"kCGWindowOwnerPID":0,"kCGWindowNumber":10}]"#, None),
+                (r#"[{"kCGWindowOwnerPID":8,"kCGWindowNumber":11}]"#, None),
+                (
+                    r#"[{"kCGWindowOwnerPID":8,"kCGWindowNumber":4294967306}]"#,
+                    None,
+                ),
+                (
+                    r#"[{"kCGWindowOwnerPID":8,"kCGWindowNumber":10},{"kCGWindowOwnerPID":9,"kCGWindowNumber":10}]"#,
+                    None,
+                ),
+                ("[]", None),
+                ("[null]", None),
+            ] {
+                let fixture = fixture_list(json);
+                assert_eq!(
+                    exact_window_row(Retained::as_ptr(&fixture).cast(), 10).map(|(pid, _)| pid),
+                    expected
+                );
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "read-only compositor timing with a stable graphical session"]
+    fn benchmark_transfer_identity() {
+        use std::time::Instant;
+        objc2::rc::autoreleasepool(|_| {
+            let rows = super::transition_windows().expect("WindowServer");
+            for visible in [true, false] {
+                let Some(w) = rows.iter().find(|w| {
+                    w.layer == 0
+                        && w.pid > 0
+                        && w.onscreen == visible
+                        && w.frame.is_some()
+                        && crate::spaces::window_space(w.id).is_some()
+                }) else {
+                    continue;
+                };
+                let mut census = Vec::new();
+                let mut exact = Vec::new();
+                for i in 0..51 {
+                    for full in [i % 2 == 0, i % 2 != 0] {
+                        let start = Instant::now();
+                        let result = if full {
+                            super::all_window_ids().is_some_and(|ids| ids.contains(&(w.pid, w.id)))
+                        } else {
+                            super::transfer_owner_pid(w.id) == Some(w.pid)
+                        };
+                        let elapsed = start.elapsed().as_nanos();
+                        assert!(result, "unstable identity, full={full} visible={visible}");
+                        if full {
+                            census.push(elapsed);
+                        } else {
+                            exact.push(elapsed);
+                        }
+                    }
+                }
+                census.sort_unstable();
+                exact.sort_unstable();
+                println!(
+                    "rows={} visible={visible} census_ns={} exact_ns={} census_p95_ns={} exact_p95_ns={}",
+                    rows.len(),
+                    census[25],
+                    exact[25],
+                    census[48],
+                    exact[48]
+                );
+            }
+        });
+    }
+
     #[test]
     #[ignore = "read-only transition metadata diagnostic; requires an interactive desktop"]
     fn inspect_transition_snapshot() {

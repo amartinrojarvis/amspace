@@ -270,11 +270,7 @@ impl Switch {
             trace(&format!("confirmed={}", self.target));
             return Ok(Progress::Done);
         }
-        let current = spaces::destination(destination.current).ok_or(crate::i18n::tr(
-            "No se pudo localizar el escritorio actual.",
-        ))?;
-        let right = current.position < destination.position;
-        let expected = spaces::neighbor(destination.current, right).ok_or(crate::i18n::tr(
+        let (right, expected) = destination.next.ok_or(crate::i18n::tr(
             "No se pudo localizar el siguiente escritorio.",
         ))?;
         if self.hops >= destination.count {

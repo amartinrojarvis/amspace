@@ -56,16 +56,14 @@ fn alone(
 ) -> bool {
     let mut found = false;
     for (owner, window) in rows {
-        if owner != pid {
-            continue;
-        }
-        if window != id {
-            if empty(window) {
-                continue;
+        if window == id {
+            if owner != pid || found {
+                return false;
             }
+            found = true;
+        } else if owner == pid && !empty(window) {
             return false;
         }
-        found = true;
     }
     found
 }
@@ -99,6 +97,7 @@ pub(super) fn try_send(
         return Ok(false);
     }
     if super::buttons_down()
+        || crate::ui::input_boundary_pending()
         || crate::focus::secure_input()
         || ws::owner_pid(id) != Some(pid)
         || spaces::window_space(id) != Some(from.1)
@@ -132,6 +131,12 @@ mod tests {
         assert!(alone(73, 5, rows, |wid| matches!(wid, 8 | 11)));
         assert!(!alone(73, 5, rows, |wid| wid == 8));
         assert!(!alone(73, 5, [(73, 8)], |_| true));
+    }
+    #[test]
+    fn conflicting_owners_never_authorize_process_assignment() {
+        for rows in [[(73, 5), (81, 5)], [(81, 5), (73, 5)], [(73, 5), (73, 5)]] {
+            assert!(!alone(73, 5, rows, |_| false));
+        }
     }
     #[test]
     fn only_a_single_matching_compositor_identity_allows_process_assignment() {

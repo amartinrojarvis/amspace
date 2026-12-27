@@ -327,11 +327,15 @@ impl App {
         let Some(space) = spaces::window_space(id) else {
             return false;
         };
-        let visible = spaces::visible_desktops();
-        if visible.is_empty() {
+        // Retry through the existing bounded queue without consuming a hint
+        // while a secondary screen is missing from the native sample.
+        let Some(inventory) = spaces::desktop_inventory().filter(|s| s.complete) else {
+            return false;
+        };
+        if inventory.normal.is_empty() {
             return true;
         }
-        let on_current = visible.iter().any(|&(_, s)| s == space);
+        let on_current = !inventory.is_hidden(space);
         if on_current && !self.activity.allow_late {
             return true;
         }
@@ -389,7 +393,7 @@ impl App {
         );
         let Some(target) = target else { return true };
         if !self.activity.remember(key)
-            || visible.iter().any(|&(_, s)| s == target)
+            || !inventory.is_hidden(target)
             || n.since.elapsed() >= MAX_AGE
         {
             return true;
@@ -418,7 +422,11 @@ impl App {
     fn mark_activity(&mut self, space: u64, key: Key) {
         let d = Retained::as_ptr(&self.defaults) as Obj;
         let style = crate::tile_manager::pref_or(d, "activity.style", 2);
-        if style == 0 || spaces::visible_desktops().iter().any(|&(_, s)| s == space) {
+        if style == 0
+            || !spaces::desktop_inventory().is_some_and(|s| s.is_hidden(space))
+            || spaces::window_space(key.1) != Some(space)
+            || ws::transfer_owner_pid(key.1) != Some(key.0)
+        {
             return;
         }
         let marks = &mut self.activity.marks;

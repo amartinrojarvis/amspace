@@ -3,7 +3,7 @@ use crate::{
     accessibility as ax,
     native::*,
     spaces,
-    tile_manager::{self, KeyboardPlacement, KeyboardTransfer, Manager, Workspace},
+    tile_manager::{self, KeyboardPlacement, KeyboardTransfer, Manager, Workspace, overlap},
     window_server as ws,
 };
 use objc2::{
@@ -99,8 +99,18 @@ pub enum Destination {
 #[derive(Default)]
 struct Confirmation {
     stable: u8,
+    frame: Option<NSRect>,
 }
 impl Confirmation {
+    fn same_frame(&self, frame: NSRect) -> bool {
+        self.frame.is_some_and(|last| frame_matches(last, frame))
+    }
+    fn track_frame(&mut self, frame: NSRect) {
+        if !self.same_frame(frame) {
+            self.stable = 0;
+            self.frame = Some(frame);
+        }
+    }
     fn observe(&mut self, matching: bool) -> bool {
         if matching {
             self.stable = self.stable.saturating_add(1);
@@ -168,7 +178,7 @@ pub struct Pending {
     revealed: bool,
     background: Option<BackgroundPlacement>,
     background_windows: Vec<KeyboardPlacement>,
-    configuration: Vec<ScreenGeometry>,
+    configuration: TransferDisplays,
     pub(crate) cause: crate::interaction_trace::Token,
 }
 #[derive(Default)]
@@ -183,18 +193,76 @@ fn frame_matches(actual: NSRect, target: NSRect) -> bool {
         && (actual.size.width - target.size.width).abs() <= 2.
         && (actual.size.height - target.size.height).abs() <= 2.
 }
+#[derive(Debug, PartialEq)]
+enum MonitorStep {
+    Wait,
+    Write,
+    Confirm(NSRect),
+}
+
+/// A Space may be shared by two displays. Membership alone never proves
+/// arrival. Neither source may trigger a retry while the other is catching up.
+fn monitor_step(
+    frame: Option<NSRect>,
+    accessible: Option<NSRect>,
+    target: NSRect,
+    screen: NSRect,
+    in_space: bool,
+    attempts: u8,
+    elapsed: Option<Duration>,
+) -> MonitorStep {
+    let (Some(frame), Some(accessible)) = (frame, accessible) else {
+        return MonitorStep::Wait;
+    };
+    if !frame_matches(frame, accessible) {
+        return MonitorStep::Wait;
+    }
+    let on_screen = |r: NSRect| overlap(r, screen) > r.size.width * r.size.height * 0.5;
+    let at_target = frame_matches(frame, target) && frame_matches(accessible, target);
+    if on_screen(frame) && on_screen(accessible) && (at_target || attempts > 0) {
+        // A native size constraint can leave the window wider than requested.
+        // Never repeat the resize while Space membership is still catching up.
+        if in_space {
+            MonitorStep::Confirm(frame)
+        } else {
+            MonitorStep::Wait
+        }
+    } else if !frame_matches(frame, target)
+        && !frame_matches(accessible, target)
+        && geometry_retry_due(attempts, elapsed)
+    {
+        MonitorStep::Write
+    } else {
+        MonitorStep::Wait
+    }
+}
+
+fn visible_pair(visible: &[Workspace], source: Workspace, destination: Workspace) -> bool {
+    visible.contains(&source) && visible.contains(&destination)
+}
+fn hidden_destination(inventory: Option<spaces::DesktopInventory>, destination: Workspace) -> bool {
+    inventory.is_some_and(|s| {
+        s.is_hidden(destination.1)
+            && s.normal
+                .iter()
+                .any(|&(display, _)| display == destination.0)
+    })
+}
+
 fn same_transfer_screens(
     expected: &[ScreenGeometry],
     current: &[ScreenGeometry],
     source: u32,
     destination: u32,
 ) -> bool {
-    [source, destination].into_iter().all(|id| {
-        expected
-            .iter()
-            .find(|screen| screen.id == id)
-            .is_some_and(|before| current.iter().any(|after| after == before))
-    })
+    fn unique(screens: &[ScreenGeometry], id: u32) -> Option<&ScreenGeometry> {
+        let mut rows = screens.iter().filter(|s| s.id == id);
+        let first = rows.next()?;
+        (id != 0 && rows.next().is_none()).then_some(first)
+    }
+    let unchanged =
+        |id| unique(expected, id).is_some_and(|before| unique(current, id) == Some(before));
+    unchanged(source) && (source == destination || unchanged(destination))
 }
 impl BackgroundPlacement {
     /// No activation or Space selection: AX can resize normal hidden windows.
@@ -204,13 +272,10 @@ impl BackgroundPlacement {
         let started = *self.started.get_or_insert(now);
         if frames.is_empty()
             || now.duration_since(started) >= Duration::from_millis(600)
-            || spaces::visible_desktops().contains(&destination)
+            || !hidden_destination(spaces::desktop_inventory(), destination)
         {
             return true;
         }
-        let Some(identities) = ws::all_window_ids() else {
-            return false;
-        };
         let write = geometry_retry_due(
             self.attempts,
             self.last_write.map(|last| now.duration_since(last)),
@@ -228,34 +293,44 @@ impl BackgroundPlacement {
             }
             // Hidden apps may omit windows from AXWindows. Retain references
             // before moving, but revalidate native owner, ID and Space each time.
-            if !identities.contains(&(*pid, *id)) {
+            if ws::transfer_owner_pid(*id) != Some(*pid) {
                 continue;
             }
             if spaces::window_space(*id) != Some(destination.1) {
                 continue;
             }
             if ax::window_id(element.0) != Some(*id)
-                || !ax::tileable(element.0)
                 || ax::flag(element.0, "AXMinimized")
                 || ax::flag(element.0, "AXFullScreen")
             {
                 continue;
             }
-            let matches = ax::geometry(element.0)
-                .is_some_and(|(p, s)| frame_matches(NSRect::new(p, s), *target));
-            if !matches {
+            let Some((p, s)) = ax::tileable_geometry(element.0) else {
+                continue;
+            };
+            if !frame_matches(NSRect::new(p, s), *target) {
                 settled = false;
                 if write
                     && spaces::window_space(*id) == Some(destination.1)
-                    && !spaces::visible_desktops().contains(&destination)
+                    && hidden_destination(spaces::desktop_inventory(), destination)
+                    && ws::transfer_owner_pid(*id) == Some(*pid)
                 {
-                    ax::set_frame(element.0, *target);
+                    crate::desktop_mode::refresh();
+                    ax::set_frame_while(
+                        element.0,
+                        *target,
+                        tile_manager::placement_guard(|| {
+                            buttons_down()
+                                || crate::focus::secure_input()
+                                || started.elapsed() >= Duration::from_millis(600)
+                        }),
+                    );
                 }
             }
         }
         if write {
             self.attempts += 1;
-            self.last_write = Some(now);
+            self.last_write = Some(Instant::now());
         }
         settled
     }
@@ -266,40 +341,109 @@ pub enum Progress {
     Arrived,
     Failed(&'static str),
 }
-fn overlap(a: NSRect, b: NSRect) -> f64 {
-    ((a.origin.x + a.size.width).min(b.origin.x + b.size.width) - a.origin.x.max(b.origin.x))
-        .max(0.)
-        * ((a.origin.y + a.size.height).min(b.origin.y + b.size.height)
-            - a.origin.y.max(b.origin.y))
-        .max(0.)
+/// AppKit uses the primary display's bottom-left origin. Both AX areas
+/// must come from the same observation, even if neither screen is primary.
+struct TransferDisplays {
+    rows: Vec<ScreenGeometry>,
+    primary: u32,
 }
+impl TransferDisplays {
+    fn read() -> Self {
+        Self {
+            rows: screen_configuration(),
+            primary: spaces::primary_display(),
+        }
+    }
+    fn height(&self) -> Option<f64> {
+        let mut main = self.rows.iter().filter(|s| s.id == self.primary);
+        let height = main.next()?.frame.size.height;
+        (self.primary != 0 && main.next().is_none() && height.is_finite() && height > 0.)
+            .then_some(height)
+    }
+    fn workspace(&self, key: Workspace) -> Option<(Workspace, NSRect)> {
+        let screen = self.rows.iter().find(|s| s.id == key.0)?;
+        Some((
+            key,
+            tile_manager::usable_area(screen.visible, self.height()?)?,
+        ))
+    }
+    fn matches(&self, current: &Self, source: u32, destination: u32) -> bool {
+        self.primary == current.primary
+            && self.height().is_some_and(|h| current.height() == Some(h))
+            && same_transfer_screens(&self.rows, &current.rows, source, destination)
+    }
+}
+fn transfer_screens(configuration: &[ScreenGeometry], primary: u32) -> Option<Vec<(u32, NSRect)>> {
+    let height = configuration
+        .iter()
+        .find(|s| s.id == primary)?
+        .frame
+        .size
+        .height;
+    let mut result = Vec::with_capacity(configuration.len());
+    for screen in configuration {
+        let r = crate::tiling::ax_screen_rect(screen.frame, height);
+        if screen.id == 0
+            || !screen.scale.is_finite()
+            || screen.scale <= 0.
+            || !r.origin.x.is_finite()
+            || !r.origin.y.is_finite()
+            || !(r.size.width > 0.
+                && r.size.height > 0.
+                && r.size.width.is_finite()
+                && r.size.height.is_finite())
+            || result.iter().any(|&(id, _)| id == screen.id)
+        {
+            return None;
+        }
+        result.push((screen.id, r));
+    }
+    Some(result)
+}
+
+fn source_workspace(
+    native: u64,
+    frame: NSRect,
+    screens: &[(u32, NSRect)],
+    visible: &[Workspace],
+) -> Option<Workspace> {
+    let active: Vec<_> = screens
+        .iter()
+        .filter_map(|&(display, area)| {
+            let key = (display, native);
+            visible.contains(&key).then_some((key, area))
+        })
+        .collect();
+    tile_manager::workspace_at_frame(native, frame, &active)
+}
+
 pub fn neighbor(source: u32, right: bool, screens: &[(u32, NSRect)]) -> Option<u32> {
     let from = screens.iter().find(|(id, _)| *id == source)?.1;
-    let center = |r: NSRect| {
-        (
-            r.origin.x + r.size.width / 2.,
-            r.origin.y + r.size.height / 2.,
-        )
+    // Use physical edges. A narrower monitor directly above the source can
+    // have a centre far to its left without being a horizontal neighbour.
+    let rank = |r: NSRect| {
+        let gap = if right {
+            r.origin.x - (from.origin.x + from.size.width)
+        } else {
+            from.origin.x - (r.origin.x + r.size.width)
+        };
+        let vertical_overlap = (from.origin.y + from.size.height).min(r.origin.y + r.size.height)
+            - from.origin.y.max(r.origin.y);
+        let offset =
+            (from.origin.y + from.size.height * 0.5 - r.origin.y - r.size.height * 0.5).abs();
+        (gap >= 0.).then_some((vertical_overlap <= 0., gap, offset))
     };
-    let (x, y) = center(from);
     screens
         .iter()
-        .filter(|(id, r)| {
-            *id != source
-                && if right {
-                    center(*r).0 > x + 1.
-                } else {
-                    center(*r).0 < x - 1.
-                }
-        })
+        .filter(|(id, _)| *id != source)
+        .filter_map(|&(id, r)| Some((id, rank(r)?)))
         .min_by(|(aid, a), (bid, b)| {
-            let metric = |r: NSRect| {
-                let (cx, cy) = center(r);
-                (cx - x).abs() + 0.25 * (cy - y).abs()
-            };
-            metric(*a).total_cmp(&metric(*b)).then_with(|| aid.cmp(bid))
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.2.total_cmp(&b.2))
+                .then_with(|| aid.cmp(bid))
         })
-        .map(|(id, _)| *id)
+        .map(|(id, _)| id)
 }
 impl Pending {
     pub fn start(
@@ -335,7 +479,7 @@ impl Pending {
             ));
         }
         let automatic = matches!(destination, Destination::Background(_));
-        let (pid, id, element) = if automatic {
+        let (pid, id, element, (position, size)) = if automatic {
             let (pid, id) = expected.ok_or(SAME_DESTINATION)?;
             let buttons: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
             if buttons != 0
@@ -346,13 +490,11 @@ impl Pending {
                 return Err(SAME_DESTINATION);
             }
             let element = ax::window_for_id(pid, id).ok_or(SAME_DESTINATION)?;
-            if !ax::tileable(element.0)
-                || ax::flag(element.0, "AXFullScreen")
-                || ax::flag(element.0, "AXMinimized")
-            {
+            let geometry = ax::tileable_geometry(element.0).ok_or(SAME_DESTINATION)?;
+            if ax::flag(element.0, "AXFullScreen") || ax::flag(element.0, "AXMinimized") {
                 return Err(SAME_DESTINATION);
             }
-            (pid, id, element)
+            (pid, id, element, geometry)
         } else {
             unsafe {
                 let buttons: usize = msg_send![class!(NSEvent), pressedMouseButtons];
@@ -363,8 +505,11 @@ impl Pending {
                 }
                 let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
                 let app: Obj = msg_send![workspace, frontmostApplication];
+                if app.is_null() {
+                    return Err(crate::i18n::tr("No hay una ventana activa."));
+                }
                 let pid: i32 = msg_send![app, processIdentifier];
-                if pid == std::process::id() as i32 || ax::focus_is_protected(pid) {
+                if pid <= 0 || pid == std::process::id() as i32 || ax::focus_is_protected(pid) {
                     return Err(crate::i18n::tr(
                         "Selecciona una ventana normal de otra aplicación.",
                     ));
@@ -375,28 +520,28 @@ impl Pending {
                 let id = ax::window_id(element.0)
                     .ok_or(crate::i18n::tr("La ventana activa ya no está disponible."))?;
                 if expected.is_some_and(|key| key != (pid, id))
-                    || !ax::movable_standard(element.0)
                     || ax::flag(element.0, "AXFullScreen")
                     || ax::flag(element.0, "AXMinimized")
                 {
                     return Err(crate::i18n::tr("Esta ventana no admite traslados."));
                 }
-                (pid, id, element)
+                let geometry = ax::movable_geometry(element.0)
+                    .ok_or(crate::i18n::tr("Esta ventana no admite traslados."))?;
+                (pid, id, element, geometry)
             }
         };
-        let fixed = !ax::resizable(element.0);
+        let fixed = !automatic && !ax::resizable(element.0);
         if fixed && matches!(destination, Destination::Monitor(_)) {
             return Err(crate::i18n::tr("Esta ventana no admite traslados."));
         }
-        let (position, size) = ax::geometry(element.0).ok_or(crate::i18n::tr(
-            "No se puede leer la geometría de la ventana activa.",
-        ))?;
         let ax_frame = NSRect::new(position, size);
-        let original = ws::bounds(id).ok_or(crate::i18n::tr(
+        let original = ws::owned_visible_frame(pid, id).ok_or(crate::i18n::tr(
             "WindowServer no puede confirmar la ventana activa.",
         ))?;
         if (ax_frame.origin.x - original.origin.x).abs() > 4.
             || (ax_frame.origin.y - original.origin.y).abs() > 4.
+            || (ax_frame.size.width - original.size.width).abs() > 4.
+            || (ax_frame.size.height - original.size.height).abs() > 4.
         {
             return Err(crate::i18n::tr(
                 "Espera a que la ventana termine de moverse antes de trasladarla.",
@@ -405,27 +550,18 @@ impl Pending {
         let native = spaces::window_space(id).ok_or(crate::i18n::tr(
             "La ventana está fijada a varios escritorios o no tiene un destino inequívoco.",
         ))?;
-        let configuration = screen_configuration();
-        let screens: Vec<_> = configuration
-            .iter()
-            .filter_map(|s| tile_manager::area(s.id).map(|area| (s.id, area)))
-            .collect();
-        let source_display = screens
-            .iter()
-            .max_by(|(_, a), (_, b)| overlap(original, *a).total_cmp(&overlap(original, *b)))
-            .filter(|(_, r)| overlap(original, *r) > 0.)
-            .map(|(id, _)| *id)
+        let configuration = TransferDisplays::read();
+        let screens = transfer_screens(&configuration.rows, configuration.primary)
             .ok_or(crate::i18n::tr("La pantalla de origen no está disponible."))?;
-        let source: Workspace = (source_display, native);
-        if !spaces::visible_desktops().contains(&source) {
-            return Err(crate::i18n::tr(
-                "La ubicación de la ventana está cambiando; espera un instante.",
-            ));
-        }
+        let visible = spaces::visible_desktops();
+        let source = source_workspace(native, original, &screens, &visible).ok_or(
+            crate::i18n::tr("La ubicación de la ventana está cambiando; espera un instante."),
+        )?;
+        let source_display = source.0;
         let (destination, monitor) = match destination {
             Destination::Background(target) => {
                 if !spaces::desktop_ids_for_display(source_display).contains(&target)
-                    || spaces::visible_desktops().iter().any(|&(_, s)| s == target)
+                    || visible.iter().any(|&(_, s)| s == target)
                 {
                     return Err(SAME_DESTINATION);
                 }
@@ -442,8 +578,9 @@ impl Pending {
             Destination::Monitor(right) => {
                 let target = neighbor(source_display, right, &screens)
                     .ok_or(crate::i18n::tr("No hay otra pantalla en esa dirección."))?;
-                let space = spaces::visible_desktops()
-                    .into_iter()
+                let space = visible
+                    .iter()
+                    .copied()
                     .find(|(id, _)| *id == target)
                     .ok_or(crate::i18n::tr(
                         "La pantalla de destino no muestra un escritorio normal.",
@@ -461,41 +598,39 @@ impl Pending {
                 "Esta versión de macOS no ofrece el traslado seguro entre escritorios.",
             ));
         }
-        let plan = manager.prepare_keyboard_transfer(
+        let (plan, mut background_windows) = manager.prepare_keyboard_transfer(
             defaults,
-            (pid, id),
-            source,
-            destination,
+            (pid, id, &element),
+            configuration.workspace(source).ok_or(crate::i18n::tr(
+                "La pantalla de origen ya no está disponible.",
+            ))?,
+            configuration.workspace(destination).ok_or(crate::i18n::tr(
+                "La pantalla de destino ya no está disponible.",
+            ))?,
             original,
             fixed,
         )?;
-
-        // Keep AX inventory before the final guard on automatic transfers.
-        // On keyboard sends defer it until capture has started, and skip it
-        // entirely for a single window that reconciles on entry.
-        let defer_tiles = interactive && !monitor && mode != Mode::DragFixture;
-        let mut background_windows = if defer_tiles {
-            Vec::new()
-        } else {
-            manager.keyboard_transfer_windows(&plan)
-        };
         if automatic
             && (spaces::window_space(id) != Some(source.1)
                 || ws::owned_visible_frame(pid, id).is_none()
                 || ax::window_id(element.0) != Some(id)
                 || crate::focus::secure_input()
                 || crate::desktop_mode::active()
-                || !spaces::visible_desktops().contains(&source)
                 || !spaces::desktop_ids_for_display(source_display).contains(&destination.1)
-                || spaces::visible_desktops()
-                    .iter()
-                    .any(|&(_, s)| s == destination.1)
-                || unsafe {
-                    let n: usize = msg_send![class!(NSEvent), pressedMouseButtons];
-                    n
-                } != 0)
+                || !spaces::desktop_inventory().is_some_and(|inventory| {
+                    inventory.is_hidden(destination.1) && inventory.normal.contains(&source)
+                })
+                || buttons_down())
         {
             return Err(SAME_DESTINATION);
+        }
+        if (monitor || !interactive) && !automatic && !current_sender(pid, id, source) {
+            return Err(crate::i18n::tr(manual::STOP));
+        }
+        if crate::ui::geometry_barrier_pending()
+            || !configuration.matches(&TransferDisplays::read(), source.0, destination.0)
+        {
+            return Err(crate::i18n::tr("El destino ya no está disponible."));
         }
         let follow =
             !automatic && !monitor && tile_manager::pref_or(defaults, "shortcuts.stay", 1) == 0;
@@ -519,6 +654,7 @@ impl Pending {
                 && !follow
                 && single::try_send(pid, id, source, destination.1)?
             {
+                background_windows.clear();
                 instant = true;
             } else {
                 journey = Some(Journey::Dock(dock::Carry::begin(
@@ -531,9 +667,6 @@ impl Pending {
                     smooth,
                 )?));
             }
-        }
-        if defer_tiles && !instant {
-            background_windows = manager.keyboard_transfer_windows(&plan);
         }
         if destination.1 != source.1 && !interactive && !request(id, destination.1) {
             return Err("macOS no ha aceptado la solicitud de traslado.");
@@ -562,9 +695,8 @@ impl Pending {
         })
     }
     fn configuration_matches(&self) -> bool {
-        same_transfer_screens(
-            &self.configuration,
-            &screen_configuration(),
+        self.configuration.matches(
+            &TransferDisplays::read(),
             self.plan.source.0,
             self.plan.destination.0,
         )
@@ -575,6 +707,7 @@ impl Pending {
             Some(Journey::Diagnostic(slide)) if slide.veil.is_none() => 0.050,
             Some(Journey::Dock(_)) => 0.012,
             None if self.cover.is_some() => 0.012,
+            None if self.monitor && self.started.elapsed() < Duration::from_millis(120) => 0.016,
             None if !self.instant => 0.050,
             _ => 0.020,
         }
@@ -588,11 +721,49 @@ impl Pending {
     pub(crate) fn covered(&self) -> bool {
         self.revealed || self.cover.is_some()
     }
+    fn monitor_step(&self, in_space: bool) -> MonitorStep {
+        let Some(screen) = self
+            .configuration
+            .rows
+            .iter()
+            .find(|s| s.id == self.plan.destination.0)
+        else {
+            return MonitorStep::Wait;
+        };
+        let Some(height) = self.configuration.height() else {
+            return MonitorStep::Wait;
+        };
+        let physical = crate::tiling::ax_screen_rect(screen.frame, height);
+        let accessible = ax::geometry(self.element.0).map(|(p, s)| NSRect::new(p, s));
+        monitor_step(
+            ws::owned_visible_frame(self.pid, self.id),
+            accessible,
+            self.plan.target,
+            physical,
+            in_space,
+            self.attempts,
+            self.geometry_started.map(|t| t.elapsed()),
+        )
+    }
     pub fn arrived(&self) -> bool {
-        self.configuration_matches()
-            && ws::all_window_ids().is_some_and(|ids| ids.contains(&(self.pid, self.id)))
+        self.confirmation.stable >= 2
+            && self.configuration_matches()
             && ax::window_id(self.element.0) == Some(self.id)
             && spaces::window_space(self.id) == Some(self.plan.destination.1)
+            && if self.monitor {
+                matches!(self.monitor_step(true), MonitorStep::Confirm(frame) if self.confirmation.same_frame(frame))
+                    && visible_pair(
+                        &spaces::visible_desktops(),
+                        self.plan.source,
+                        self.plan.destination,
+                    )
+            } else {
+                ws::transfer_owner_pid(self.id) == Some(self.pid)
+            }
+            && !crate::ui::geometry_barrier_pending()
+            && !crate::desktop_mode::active()
+            && !crate::focus::secure_input()
+            && (self.instant || !buttons_down())
     }
     pub fn poll(&mut self) -> Progress {
         let _scope = crate::interaction_trace::enter(self.cause);
@@ -645,74 +816,95 @@ impl Pending {
             self.confirmation.observe(false);
             return Progress::Waiting;
         }
-        let Some(identities) = ws::all_window_ids() else {
-            self.confirmation.observe(false);
-            return Progress::Waiting;
-        };
-        if !identities.contains(&(self.pid, self.id)) {
-            return Progress::Failed(crate::i18n::tr(
-                "La ventana se cerró o cambió de identidad durante el traslado.",
-            ));
-        }
-        let buttons: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
-        if buttons != 0 && !self.instant {
+        let unavailable = || Progress::Failed(crate::i18n::tr("El destino ya no está disponible."));
+        if buttons_down() && !self.instant {
             return Progress::Failed(crate::i18n::tr(
                 "Traslado interrumpido por un gesto de ratón.",
             ));
         }
-        let Some(area) = tile_manager::area(self.plan.destination.0) else {
-            return Progress::Failed(crate::i18n::tr("El destino ya no está disponible."));
-        };
-        if spaces::destination(self.plan.destination.1).is_none() {
-            return Progress::Failed(crate::i18n::tr("El destino ya no está disponible."));
-        }
         if ax::window_id(self.element.0) != Some(self.id)
             || ax::flag(self.element.0, "AXFullScreen")
             || ax::flag(self.element.0, "AXMinimized")
+            || ax::flag(self.element.0, "AXModal")
         {
             return Progress::Failed(crate::i18n::tr(
                 "La ventana ha cambiado durante el traslado.",
             ));
         }
         let current = spaces::window_space(self.id);
-        let visible_move = self.monitor
-            && interactive_moves()
-            && current == Some(self.plan.source.1)
-            && spaces::visible_desktops().contains(&self.plan.source)
-            && spaces::visible_desktops().contains(&self.plan.destination);
-        if current != Some(self.plan.destination.1) && !visible_move {
+        let in_space = current == Some(self.plan.destination.1);
+        if self.monitor {
+            if !visible_pair(
+                &spaces::visible_desktops(),
+                self.plan.source,
+                self.plan.destination,
+            ) {
+                return unavailable();
+            }
+            if !in_space && !(interactive_moves() && current == Some(self.plan.source.1)) {
+                self.confirmation.observe(false);
+                return Progress::Waiting;
+            }
+            match self.monitor_step(in_space) {
+                MonitorStep::Confirm(frame) => self.confirmation.track_frame(frame),
+                MonitorStep::Wait => {
+                    self.confirmation.observe(false);
+                    return Progress::Waiting;
+                }
+                MonitorStep::Write => {
+                    self.confirmation.observe(false);
+                    crate::desktop_mode::refresh();
+                    if (self.attempts == 0
+                        && current == Some(self.plan.source.1)
+                        && !current_sender(self.pid, self.id, self.plan.source))
+                        || self.started.elapsed() >= Duration::from_secs(2)
+                        || crate::ui::input_boundary_pending()
+                        || !visible_pair(
+                            &spaces::visible_desktops(),
+                            self.plan.source,
+                            self.plan.destination,
+                        )
+                        || spaces::window_space(self.id) != current
+                        || ws::owner_pid(self.id) != Some(self.pid)
+                    {
+                        return unavailable();
+                    }
+                    ax::set_frame_while(
+                        self.element.0,
+                        self.plan.target,
+                        tile_manager::placement_guard(|| {
+                            buttons_down() || crate::focus::secure_input()
+                        }),
+                    );
+                    self.geometry_started = Some(Instant::now());
+                    self.attempts += 1;
+                    return Progress::Waiting;
+                }
+            }
+        } else {
+            if !spaces::desktop_ids_for_display(self.plan.destination.0)
+                .contains(&self.plan.destination.1)
+            {
+                return unavailable();
+            }
+            // One exact compositor row suffices here. Full inventories are
+            // reserved for sibling exclusion and multi-window placement.
+            match ws::transfer_owner_pid(self.id) {
+                Some(pid) if pid != self.pid => {
+                    return Progress::Failed(crate::i18n::tr(
+                        "La ventana se cerró o cambió de identidad durante el traslado.",
+                    ));
+                }
+                Some(_) if in_space => {}
+                _ => {
+                    self.confirmation.observe(false);
+                    return Progress::Waiting;
+                }
+            }
+        }
+        if crate::ui::geometry_barrier_pending() {
             self.confirmation.observe(false);
             return Progress::Waiting;
-        }
-        if self.monitor {
-            let now = Instant::now();
-            let retry_due = geometry_retry_due(
-                self.attempts,
-                self.geometry_started.map(|t| now.duration_since(t)),
-            );
-            if retry_due && self.attempts < 2 {
-                ax::set_frame(self.element.0, self.plan.target);
-                self.geometry_started = Some(now);
-                self.attempts += 1;
-                self.confirmation.observe(false);
-                return Progress::Waiting;
-            }
-            let Some(frame) = ws::bounds(self.id) else {
-                self.confirmation.observe(false);
-                return Progress::Waiting;
-            };
-            if current != Some(self.plan.destination.1)
-                || overlap(frame, area) < frame.size.width * frame.size.height * 0.5
-            {
-                self.confirmation.observe(false);
-                return if self.started.elapsed() > Duration::from_secs(2) {
-                    Progress::Failed(crate::i18n::tr(
-                        "La aplicación no confirmó el cambio de pantalla.",
-                    ))
-                } else {
-                    Progress::Waiting
-                };
-            }
         }
         if !self.confirmation.observe(true) {
             return Progress::Waiting;
@@ -739,15 +931,18 @@ pub fn check_transfer_preflight() -> Result<(), String> {
     if !ax::trusted() {
         return Err("Accessibility is required".into());
     }
+    let configuration = TransferDisplays::read();
+    let screens =
+        transfer_screens(&configuration.rows, configuration.primary).ok_or("Missing screens")?;
     let visible = spaces::visible_desktops();
-    let (pid, id, source, frame) = ws::tile_windows()
+    let (pid, id, source, frame, element) = ws::tile_windows()
         .into_iter()
         .filter(|(pid, _, _)| *pid != std::process::id() as i32)
         .find_map(|(pid, id, frame)| {
             let space = spaces::window_space(id)?;
-            let source = *visible.iter().find(|(_, native)| *native == space)?;
+            let source = source_workspace(space, frame, &screens, &visible)?;
             let element = ax::window_for_id(pid, id)?;
-            ax::tileable(element.0).then_some((pid, id, source, frame))
+            ax::tileable(element.0).then_some((pid, id, source, frame, element))
         })
         .ok_or("No normal visible window for read-only preflight")?;
     // Process-local defaults exercise tiling without changing user preferences.
@@ -761,25 +956,68 @@ pub fn check_transfer_preflight() -> Result<(), String> {
         defaults
     };
     let mut manager = Manager::default();
+    let from = configuration
+        .workspace(source)
+        .ok_or("Missing source area")?;
+    if tile_manager::area(source.0) != Some(from.1) {
+        return Err("Source coordinate mismatch".into());
+    }
+    for right in [false, true] {
+        let Some(display) = neighbor(source.0, right, &screens) else {
+            continue;
+        };
+        let Some(&key) = visible.iter().find(|k| k.0 == display) else {
+            continue;
+        };
+        let destination = configuration
+            .workspace(key)
+            .ok_or("Missing receiving area")?;
+        let (plan, placements) = manager.prepare_keyboard_transfer(
+            Retained::as_ptr(&defaults) as Obj,
+            (pid, id, &element),
+            from,
+            destination,
+            frame,
+            false,
+        )?;
+        let physical = screens
+            .iter()
+            .find(|s| s.0 == display)
+            .ok_or("Missing screen")?
+            .1;
+        if !placements.is_empty()
+            || tile_manager::area(display) != Some(destination.1)
+            || overlap(plan.target, physical)
+                <= plan.target.size.width * plan.target.size.height * 0.5
+            || !configuration.matches(&TransferDisplays::read(), source.0, display)
+        {
+            return Err("Inconsistent cross-display proposal".into());
+        }
+        println!(
+            "Display {} -> {display}: verified planned AX areas, no move requested",
+            source.0
+        );
+    }
     let desktops = spaces::desktop_ids_for_display(source.0);
     for (index, space) in desktops.into_iter().enumerate() {
         if space == source.1 {
             continue;
         }
-        let plan = manager
+        let (plan, placements) = manager
             .prepare_keyboard_transfer(
                 Retained::as_ptr(&defaults) as Obj,
-                (pid, id),
-                source,
-                (source.0, space),
+                (pid, id, &element),
+                from,
+                configuration
+                    .workspace((source.0, space))
+                    .ok_or("Missing target area")?,
                 frame,
                 false,
             )
             .map_err(|e| format!("Desktop {}: {e}", index + 1))?;
-        if !plan
-            .background_frames()
+        if !placements
             .iter()
-            .any(|(window, _)| *window == id)
+            .any(|p| p.pid == pid && p.id == id && p.target == plan.target)
         {
             return Err("Diagnostic did not exercise a tiled arrival".into());
         }
@@ -869,12 +1107,93 @@ pub fn run_transfer_fixture() {
         let _: () = msg_send![app, run];
     }
 }
+/// Exercise the production keyboard coordinator exclusively on the child.
+/// No hotkey injection, changes to other windows or persistent defaults.
+fn check_monitor_round_trip(pid: i32, id: u32, space: u64) -> Result<(), String> {
+    let wait = |seconds: f64| unsafe {
+        let until: Obj = msg_send![class!(NSDate), dateWithTimeIntervalSinceNow:seconds];
+        let run: Obj = msg_send![class!(NSRunLoop), currentRunLoop];
+        let _: () = msg_send![run,runUntilDate:until];
+    };
+    wait(0.35);
+    let primary = spaces::primary_display();
+    let screens = transfer_screens(&screen_configuration(), primary).ok_or("Missing screens")?;
+    let visible = spaces::visible_desktops();
+    let original = ws::owned_visible_frame(pid, id).ok_or("Missing fixture")?;
+    if source_workspace(space, original, &screens, &visible) != Some((primary, space)) {
+        return Err("Unexpected fixture display".into());
+    }
+    let (right, other) = [true, false]
+        .into_iter()
+        .find_map(|right| {
+            let other = neighbor(primary, right, &screens)?;
+            (neighbor(other, !right, &screens) == Some(primary)
+                && visible.iter().any(|k| k.0 == other))
+            .then_some((right, other))
+        })
+        .ok_or("Two adjacent displays required")?;
+    let defaults: Retained<AnyObject> = unsafe {
+        let d: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
+        let suite = objc2_foundation::NSString::from_str(&format!(
+            "amspace.monitor.{}",
+            std::process::id()
+        ));
+        msg_send![d,initWithSuiteName:&*suite]
+    };
+    let d = Retained::as_ptr(&defaults) as Obj;
+    if tile_manager::pref(d, "tile.enabled") != 0 {
+        return Err("Fixture requires isolated, disabled tiling".into());
+    }
+    let mut manager = Manager::default();
+    for (direction, source, destination) in [(right, primary, other), (!right, other, primary)] {
+        let start = Instant::now();
+        let mut pending = Pending::start_expected(
+            &mut manager,
+            d,
+            Destination::Monitor(direction),
+            Some((pid, id)),
+        )?;
+        if pending.plan.source.0 != source
+            || pending.plan.destination.0 != destination
+            || !pending.background_windows.is_empty()
+            || pending.journey.is_some()
+        {
+            return Err("Unexpected monitor plan".into());
+        }
+        loop {
+            wait(pending.tick_interval());
+            match pending.poll() {
+                Progress::Waiting => continue,
+                Progress::Arrived if pending.arrived() => break,
+                other => return Err(format!("Monitor transfer failed: {other:?}")),
+            }
+        }
+        let target = pending.plan.target;
+        let actual = ws::owned_visible_frame(pid, id).ok_or("Missing fixture at destination")?;
+        if !frame_matches(actual, target)
+            || spaces::visible_desktops() != visible
+            || !ax::geometry(pending.element.0)
+                .is_some_and(|(p, s)| frame_matches(NSRect::new(p, s), target))
+        {
+            return Err("Inconsistent transfer geometry or visible Spaces".into());
+        }
+        println!(
+            "monitor {source} -> {destination} attempts={} confirmed_ms={}",
+            pending.attempts,
+            start.elapsed().as_millis()
+        );
+        manager.commit_keyboard_transfer(pending.plan, pid, id, pending.element, pending.original);
+    }
+    Ok(())
+}
+
 pub fn check_native_bridge() -> Result<(), String> {
     use std::io::{BufRead, BufReader};
-    if !space_moves_available() && !std::env::args().any(|a| a == "--check-manual-transfer") {
+    let monitor = std::env::args().any(|a| a == "--check-monitor-transfer");
+    let manual = monitor || std::env::args().any(|a| a == "--check-manual-transfer");
+    if !space_moves_available() && !manual {
         return Err("Native Space transfer is unavailable".into());
     }
-    let manual = std::env::args().any(|a| a == "--check-manual-transfer");
     // The test window is created on the primary display, even if the
     // pointer (and thus the menu bar snapshot) is on another display.
     let (source, desktops) = if manual {
@@ -896,7 +1215,7 @@ pub fn check_native_bridge() -> Result<(), String> {
         .copied()
         .filter(|id| *id != source)
         .collect();
-    if destinations.is_empty() {
+    if !monitor && destinations.is_empty() {
         return Err("A second desktop is required".into());
     }
     struct Fixture(std::process::Child);
@@ -959,6 +1278,9 @@ pub fn check_native_bridge() -> Result<(), String> {
         return Err("Test window did not appear at origin".into());
     }
     let element = ax::window_for_id(pid, id).ok_or("No AX test window before transfer")?;
+    if monitor {
+        return check_monitor_round_trip(pid, id, source);
+    }
     if manual {
         return manual::check(pid, id, source);
     }
@@ -1130,6 +1452,72 @@ mod tests {
         eprintln!("TOPOLOGY_MATRIX changes_and_disconnects={checked}");
     }
     #[test]
+    fn primary_origin_changes_cancel_even_a_transfer_between_secondary_displays() {
+        let main = ScreenGeometry {
+            id: 8,
+            frame: rect(0., 0., 2560., 1440.),
+            visible: rect(0., 30., 2560., 1390.),
+            scale: 2.,
+        };
+        let left = ScreenGeometry {
+            id: 2,
+            frame: rect(-1080., -400., 1080., 1920.),
+            visible: rect(-1080., -375., 1080., 1895.),
+            scale: 1.,
+        };
+        let right = ScreenGeometry {
+            id: 6,
+            frame: rect(2560., 100., 1600., 900.),
+            visible: rect(2560., 100., 1600., 880.),
+            scale: 1.,
+        };
+        let before = TransferDisplays {
+            rows: vec![left, main, right],
+            primary: 8,
+        };
+        let mut current = TransferDisplays {
+            rows: vec![main, right, left],
+            primary: 8,
+        };
+        assert_eq!(
+            before.workspace((2, 55)),
+            Some(((2, 55), rect(-1070., -70., 1060., 1875.)))
+        );
+        assert!(before.matches(&current, 2, 6));
+        current.rows[0].visible.size.height -= 24.;
+        assert!(before.matches(&current, 2, 6));
+        current.rows[0].frame.size.height += 240.;
+        assert!(!before.matches(&current, 2, 6));
+        assert_ne!(before.workspace((2, 55)), current.workspace((2, 55)));
+        current.rows[0] = main;
+        current.primary = 6;
+        assert!(!before.matches(&current, 2, 6));
+        current.rows[1].visible.origin.y = f64::NAN;
+        assert!(current.workspace((6, 55)).is_none());
+        current.rows[1].scale = 0.;
+        assert!(transfer_screens(&current.rows, 6).is_none());
+    }
+    #[test]
+    fn repeated_screen_ids_abort_a_pending_transfer() {
+        let first = ScreenGeometry {
+            id: 5,
+            frame: rect(0., 0., 1920., 1080.),
+            visible: rect(0., 0., 1920., 1060.),
+            scale: 1.,
+        };
+        let other = ScreenGeometry { id: 6, ..first };
+        let replaced = ScreenGeometry { scale: 2., ..other };
+        let initial = [first, other];
+        for ambiguous in [
+            [first, other, other],
+            [first, other, replaced],
+            [first, first, other],
+        ] {
+            assert!(!same_transfer_screens(&initial, &ambiguous, 5, 6));
+            assert!(!same_transfer_screens(&ambiguous, &initial, 5, 6));
+        }
+    }
+    #[test]
     fn transfer_topology_checks_both_participants_not_enumeration_order() {
         let source = ScreenGeometry {
             id: 1,
@@ -1234,6 +1622,155 @@ mod tests {
         assert_eq!(neighbor(8, true, &screens), None);
         assert_eq!(neighbor(1, true, &[]), None);
     }
+    #[test]
+    fn transfer_uses_native_space_and_rejects_an_ambiguous_shared_edge() {
+        let display = |id, frame| ScreenGeometry {
+            id,
+            frame,
+            visible: frame,
+            scale: 2.,
+        };
+        let main = display(9, rect(0., 0., 1200., 900.));
+        let other = display(1, rect(-900., -200., 900., 1600.));
+        for rows in [[main, other], [other, main]] {
+            let screens = transfer_screens(&rows, 9).unwrap();
+            assert!(screens.contains(&(1, rect(-900., -500., 900., 1600.))));
+            let frame = rect(-300., 0., 600., 500.);
+            assert_eq!(
+                source_workspace(10, frame, &screens, &[(1, 10), (9, 10)]),
+                None
+            );
+            assert_eq!(
+                source_workspace(10, frame, &screens, &[(1, 11), (9, 10)]),
+                Some((9, 10))
+            );
+            assert_eq!(
+                source_workspace(11, frame, &screens, &[(1, 11), (9, 10)]),
+                Some((1, 11))
+            );
+            assert_eq!(
+                source_workspace(12, frame, &screens, &[(1, 11), (9, 10)]),
+                None
+            );
+        }
+        assert!(transfer_screens(&[main, main], 9).is_none());
+        assert!(transfer_screens(&[other], 9).is_none());
+    }
+    #[test]
+    fn monitor_retries_require_agreement_and_never_rewrite_an_arrival() {
+        let left = rect(-1920., -400., 1920., 1080.);
+        let from = rect(40., 100., 800., 500.);
+        let to = rect(-1700., -200., 800., 500.);
+        let decide = |ws, ax, arrived, attempts, ms| {
+            monitor_step(
+                ws,
+                ax,
+                to,
+                left,
+                arrived,
+                attempts,
+                (attempts > 0).then_some(Duration::from_millis(ms)),
+            )
+        };
+        for elapsed in [0, 50, 119, 120, 190, 1010, 1999] {
+            for in_space in [true, false] {
+                for (ws, ax) in [
+                    (Some(to), Some(from)),
+                    (Some(from), Some(to)),
+                    (None, Some(to)),
+                    (Some(from), None),
+                    (None, None),
+                ] {
+                    assert_eq!(decide(ws, ax, in_space, 1, elapsed), MonitorStep::Wait);
+                }
+                assert_eq!(
+                    decide(Some(to), Some(to), in_space, 1, elapsed),
+                    if in_space {
+                        MonitorStep::Confirm(to)
+                    } else {
+                        MonitorStep::Wait
+                    }
+                );
+                assert_eq!(
+                    decide(Some(from), Some(from), in_space, 1, elapsed),
+                    if elapsed >= 120 {
+                        MonitorStep::Write
+                    } else {
+                        MonitorStep::Wait
+                    }
+                );
+                assert_eq!(
+                    decide(Some(from), Some(from), in_space, 2, elapsed),
+                    MonitorStep::Wait
+                );
+            }
+        }
+        let constrained = rect(-1700., -200., 940., 500.);
+        assert_eq!(
+            decide(Some(constrained), Some(constrained), true, 1, 200),
+            MonitorStep::Confirm(constrained)
+        );
+        // A constrained frame may arrive before Space membership catches up.
+        assert_eq!(
+            decide(Some(constrained), Some(constrained), false, 1, 200),
+            MonitorStep::Wait
+        );
+        let split = rect(-400., 0., 800., 500.);
+        assert_ne!(
+            decide(Some(split), Some(split), true, 1, 200),
+            MonitorStep::Confirm(split)
+        );
+    }
+
+    #[test]
+    fn cross_display_confirmation_requires_two_settled_frames() {
+        let mut c = Confirmation::default();
+        for x in [-1200., -1250., -1400., -1600.] {
+            c.track_frame(rect(x, -150., 800., 500.));
+            assert!(!c.observe(true));
+        }
+        let final_frame = rect(-1599., -151., 800., 500.);
+        c.track_frame(final_frame);
+        assert!(c.observe(true));
+        assert!(c.same_frame(final_frame));
+        assert!(!c.same_frame(rect(-1570., -151., 800., 500.)));
+        assert!(!c.observe(false));
+        c.track_frame(final_frame);
+        assert!(!c.observe(true));
+    }
+
+    #[test]
+    fn missing_inventory_never_grants_hidden_or_cross_display_writes() {
+        let visible = [(1, 10), (2, 20)];
+        assert!(visible_pair(&visible, (1, 10), (2, 20)));
+        assert!(!visible_pair(&visible, (1, 10), (2, 21)));
+        assert!(!visible_pair(&visible[..1], (1, 10), (2, 20)));
+        assert!(!hidden_destination(None, (2, 21)));
+        let sample = |complete| {
+            Some(spaces::DesktopInventory {
+                normal: visible.to_vec(),
+                complete,
+            })
+        };
+        assert!(!hidden_destination(sample(false), (2, 21)));
+        assert!(!hidden_destination(sample(true), (2, 20)));
+        assert!(!hidden_destination(sample(true), (1, 20)));
+        assert!(!hidden_destination(sample(true), (3, 21)));
+        assert!(hidden_destination(sample(true), (2, 21)));
+    }
+
+    #[test]
+    fn horizontal_neighbor_prefers_a_facing_edge_over_a_stacked_monitor() {
+        let main = (1, rect(-500., 0., 1800., 1100.));
+        let above = (2, rect(-500., -1080., 1440., 1080.));
+        let left = (3, rect(-4100., 0., 3600., 1800.));
+        let below = (4, rect(700., 1100., 600., 900.));
+        assert_eq!(neighbor(1, false, &[main, above]), None);
+        assert_eq!(neighbor(1, true, &[main, below]), None);
+        assert_eq!(neighbor(1, false, &[main, above, left]), Some(3));
+        assert_eq!(neighbor(3, true, &[left, above, main]), Some(1));
+    }
+
     #[test]
     fn directional_monitor_selection_uses_geometry_and_does_not_wrap() {
         let screens = [

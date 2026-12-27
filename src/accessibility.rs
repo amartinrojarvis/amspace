@@ -1421,7 +1421,7 @@ fn read_settable(window: Cf, name: &NSString, busy: &mut bool) -> bool {
 pub fn movable_standard(window: Cf) -> bool {
     movable_geometry(window).is_some()
 }
-fn movable_geometry(window: Cf) -> Option<(NSPoint, NSSize)> {
+pub(crate) fn movable_geometry(window: Cf) -> Option<(NSPoint, NSSize)> {
     if !attr(window, "AXSubrole").is_some_and(|v| equals_text(v.0, "AXStandardWindow"))
         || flag(window, "AXModal")
         || system_utility_window(window)

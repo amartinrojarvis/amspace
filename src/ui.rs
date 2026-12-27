@@ -2537,6 +2537,10 @@ impl App {
                 self.schedule_transfer_tick();
             }
             result => {
+                // Diagnostic AX reads can run a nested event loop. Finish them
+                // before the final native check and model commit.
+                let observed_frame = ax::geometry(pending.element.0);
+                let observed_space = spaces::window_space(pending.id);
                 let arrived =
                     matches!(result, crate::window_move::Progress::Arrived) && pending.arrived();
                 crate::interaction_trace::mark_for(
@@ -2550,7 +2554,7 @@ impl App {
                 let follow = pending.follow && arrived;
                 let destination = pending.plan.destination.1;
                 let capacity_fallback = pending.plan.floats_for_capacity();
-                self.record_transfer(&format!("Confirmación {result:?}; llegada={arrived}; ventana={} native={:?} AX={:?} transición={}",pending.id,spaces::window_space(pending.id),ax::geometry(pending.element.0),pending.covered()),false);
+                self.record_transfer(&format!("Confirmación {result:?}; llegada={arrived}; ventana={} native={:?} AX={:?} transición={}",pending.id,observed_space,observed_frame,pending.covered()),false);
                 if arrived {
                     self.tile_manager.commit_keyboard_transfer(
                         pending.plan,

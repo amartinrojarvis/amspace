@@ -838,11 +838,11 @@ impl Desktop {
     /// instead of collapsed and the other proportions survive.
     pub fn remove(&mut self, id: u32) -> Option<u32> {
         self.minimums.remove(&id);
-        let old = self.order.clone();
         let Some(position) = self.order.iter().position(|w| *w == id) else {
             self.prune_member(id);
             return None;
         };
+        let old = self.order.clone();
         self.order.retain(|w| *w != id);
         let promoted = self
             .groups
@@ -1355,6 +1355,32 @@ impl Desktop {
             Node::branch(depth % 2 == 0, 0.5, leaf, rest)
         }
     }
+    /// The default spiral has a single unfinished branch. Fill its DFS
+    /// order from both ends, without allocating two boxes for every cut.
+    fn spiral_frames(&self, mut area: NSRect, gap: f64) -> Vec<(u32, NSRect)> {
+        let Some((&last, rest)) = self.order.split_last() else {
+            return Vec::new();
+        };
+        let mut frames = vec![(last, area); self.order.len()];
+        let (mut front, mut back) = (0, rest.len());
+        let start = usize::from(area.size.height > area.size.width);
+        for (i, &id) in rest.iter().enumerate() {
+            let turn = start + i;
+            let (a, b) = split(area, turn % 2 == 0, 0.5, gap);
+            if turn % 4 < 2 {
+                frames[front] = (id, a);
+                front += 1;
+                area = b;
+            } else {
+                frames[back] = (id, b);
+                back -= 1;
+                area = a;
+            }
+        }
+        frames[front] = (last, area);
+        frames
+    }
+
     fn effective_tree(&self, area: NSRect, gap: f64) -> Option<Node> {
         self.solve_tree(area, gap, false, &mut Vec::new())
     }
@@ -1539,8 +1565,6 @@ impl Desktop {
                 if leaves.len() > 1 =>
             {
                 let horizontal = self.layout != Layout::VerticalMaster;
-                let before: Vec<_> = leaves.iter().skip(1).step_by(2).copied().collect();
-                let after: Vec<_> = leaves.iter().skip(2).step_by(2).copied().collect();
                 let span = if horizontal {
                     area.size.width
                 } else {
@@ -1552,31 +1576,32 @@ impl Desktop {
                     area.size.width
                 };
                 let side_span = (span / 6. - gap).max(1.);
-                let side = |nodes: &[u32], side_span: f64| {
-                    if nodes.is_empty() {
+                // Alternate leaves between the two sidebars. Consume each
+                // row directly so a solve never has to collect four scratch lists.
+                let side = |offset: usize, side_span: f64| {
+                    let mut nodes = leaves
+                        .iter()
+                        .skip(offset)
+                        .step_by(2)
+                        .copied()
+                        .map(Node::Leaf);
+                    let count = nodes.len();
+                    if count == 0 {
                         return Node::Empty;
                     }
                     if !horizontal {
-                        return Self::leaf_chain(nodes, true, cross_span, gap);
+                        return Self::equal_chain(nodes, true, cross_span, gap);
                     }
-                    let rows = nodes.len().min(if self.layout == Layout::CenteredWide {
+                    let rows = count.min(if self.layout == Layout::CenteredWide {
                         3
                     } else {
                         2
                     });
-                    let mut bands = Vec::with_capacity(rows);
-                    let mut start = 0;
-                    for row in 0..rows {
-                        let count = nodes.len() / rows + usize::from(row < nodes.len() % rows);
-                        bands.push(Self::leaf_chain(
-                            &nodes[start..start + count],
-                            true,
-                            side_span,
-                            gap,
-                        ));
-                        start += count;
-                    }
-                    Self::equal_chain(bands.into_iter(), false, cross_span, gap)
+                    let bands = (0..rows).map(|row| {
+                        let length = count / rows + usize::from(row < count % rows);
+                        Self::equal_chain(nodes.by_ref().take(length), true, side_span, gap)
+                    });
+                    Self::equal_chain(bands, false, cross_span, gap)
                 };
                 {
                     let rest_span = span - side_span - gap;
@@ -1596,12 +1621,12 @@ impl Desktop {
                     Node::branch(
                         horizontal,
                         outer,
-                        side(&before, before_span),
+                        side(1, before_span),
                         Node::branch(
                             horizontal,
                             inner,
                             Node::Leaf(leaves[0]),
-                            side(&after, after_span),
+                            side(2, after_span),
                         ),
                     )
                 }
@@ -1631,12 +1656,13 @@ impl Desktop {
                     4
                 });
                 let vertical = area.size.width >= area.size.height;
-                let mut bands = Vec::with_capacity(count);
                 let mut start = 0;
-                for index in 0..count {
+                let bands = (0..count).map(|index| {
                     let length = leaves.len() / count + usize::from(index < leaves.len() % count);
-                    bands.push(Self::leaf_chain(
-                        &leaves[start..start + length],
+                    let band = &leaves[start..start + length];
+                    start += length;
+                    Self::leaf_chain(
+                        band,
                         !vertical,
                         if vertical {
                             area.size.height
@@ -1644,11 +1670,10 @@ impl Desktop {
                             area.size.width
                         },
                         gap,
-                    ));
-                    start += length;
-                }
+                    )
+                });
                 Self::equal_chain(
-                    bands.into_iter(),
+                    bands,
                     vertical,
                     if vertical {
                         area.size.width
@@ -1974,6 +1999,14 @@ impl Desktop {
         self.fit_window_frames(area, 10.)
     }
     pub fn frames(&self, r: NSRect, gap: f64) -> Vec<(u32, NSRect)> {
+        if self.layout == Layout::Spiral
+            && self.grid.is_none()
+            && self.resized.is_none()
+            && self.minimums.is_empty()
+            && self.groups.is_empty()
+        {
+            return self.spiral_frames(r, gap.clamp(0., 24.));
+        }
         // An edited shape without constraints needs only a projection onto
         // today's visible area. Borrow its tree without cloning the branches.
         let solved;
@@ -2260,6 +2293,27 @@ mod tests {
                 |(id, r)| r.size.width >= 120. + f64::from(*id) && r.size.height + 0.001 >= 96.
             )
         );
+    }
+
+    #[test]
+    fn plain_spiral_matches_every_tree_leaf_in_compositor_order() {
+        let mut d = Desktop::configured(Layout::Spiral, None);
+        for count in 0..=96 {
+            d.order = (1..=count).rev().collect();
+            for area in [
+                rect(-1900., -50., 1680., 880.),
+                rect(500., -710., 883.5, 1617.5),
+                rect(0., 0., 1200., 1200.),
+            ] {
+                for gap in [0., 5.5, 10., 24.] {
+                    let mut reference = Vec::new();
+                    if let Some(tree) = d.frame_tree(area, gap) {
+                        tree.frames(area, gap, &mut reference);
+                    }
+                    assert_eq!(d.frames(area, gap), reference);
+                }
+            }
+        }
     }
 
     #[test]

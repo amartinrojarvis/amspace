@@ -366,7 +366,9 @@ La sección **Atajos** reúne las combinaciones del selector, ventana flotante, 
 | Alternar flotante/mosaico | Se conserva la combinación existente; inicialmente ⌃⌥T |
 | Selector de plantillas | Se conserva la combinación existente; inicialmente ⌃⌥Espacio |
 
-Las pantallas izquierda/derecha se eligen por su posición física, sin volver al extremo contrario cuando no existe otra pantalla. No se envía a una pantalla que muestra una aplicación a pantalla completa. Los números de escritorio se resuelven en cada pulsación, por el orden actual de Mission Control; no se guarda un ID obsoleto como destino.
+Los atajos de izquierda y derecha se guían por los bordes de las pantallas. Una pantalla situada justo encima o debajo queda fuera de ese recorrido. AMSpace da preferencia al monitor lateral que comparte altura con el de origen. Se detiene en el extremo y evita enviar ventanas a una pantalla ocupada por una aplicación a pantalla completa.
+
+Cada pulsación consulta el orden actual de Mission Control. Si macOS devuelve un orden incompleto o ambiguo, el envío se cancela para proteger el destino. Al cambiar de monitor, AMSpace espera a que Accesibilidad y WindowServer coincidan en la nueva posición antes de confirmar la llegada.
 
 Los atajos de cambio de escritorio controlan siempre la **pantalla principal**, aunque el foco o el puntero estén en otra. El indicador y sus clics siguen correspondiendo a la pantalla del puntero. Los atajos de envío conservan como origen la pantalla de la ventana activa.
 

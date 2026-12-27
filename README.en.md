@@ -334,7 +334,9 @@ The **Shortcuts** section gathers the combinations of the picker, floating windo
 | Toggle floating/tiled | The existing combination is kept; initially ⌃⌥T |
 | Template picker | The existing combination is kept; initially ⌃⌥Space |
 
-The left/right screens are chosen by their physical position, without returning to the opposite end when no other screen exists. Nothing is sent to a screen showing a full-screen application. The desktop numbers are resolved on each press, by the current Mission Control order; no stale ID is saved as destination.
+Left and right shortcuts use display edges. They skip monitors directly above or below the current one and favor side displays that overlap it vertically. They stop at the edge of the arrangement and avoid sending windows to a display showing a full-screen app.
+
+Each press checks Mission Control’s current desktop order. AMSpace cancels the move if that order is incomplete or ambiguous. When moving a window between displays, it waits for Accessibility and WindowServer to agree on the new position before confirming arrival.
 
 Desktop navigation shortcuts always control the **primary screen**, regardless of the focused window or pointer position. The indicator and its clicks still follow the pointer's screen. Window-move shortcuts continue to use the active window's screen as their source.
 
