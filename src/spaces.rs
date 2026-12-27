@@ -197,340 +197,6 @@ fn display_number(identifier: Cf) -> Option<u32> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn destination_uses_full_space_order_and_survives_reordering() {
-        // Space 77 represents fullscreen: desktop 2 is at position 2, not 1.
-        assert_eq!(position_in_display(&[10, 77, 20], 20), Some(2));
-        assert_eq!(position_in_display(&[20, 10, 77], 20), Some(0));
-        assert_eq!(position_in_display(&[10, 77], 20), None);
-    }
-    #[test]
-    fn indicator_follows_the_pointer_screen_and_falls_back_to_the_active_one() {
-        // Secondary portrait (id 2) keeps its own Spaces next to the main one.
-        let two = [(Some(1), Some(10u64)), (Some(2), Some(20u64))];
-        // Pointer on the portrait screen: its Space, not the main one.
-        assert_eq!(chosen_display(&two, Some(2), || unreachable!()), 1);
-        // Pointer on the main screen.
-        assert_eq!(chosen_display(&two, Some(1), || unreachable!()), 0);
-        // No pointer match: the screen owning the WindowServer active Space.
-        assert_eq!(chosen_display(&two, Some(9), || 20), 1);
-        // Neither source resolves: deterministic first entry.
-        assert_eq!(chosen_display(&two, None, || 0), 0);
-        // A display without a resolved number still participates by position.
-        assert_eq!(chosen_display(&[(None, Some(5))], Some(1), || 5), 0);
-    }
-    fn fixture(json: &str) -> Owned {
-        unsafe {
-            let text = NSString::from_str(json);
-            let data: Obj = msg_send![&*text, dataUsingEncoding:4usize];
-            let value: Obj = msg_send![class!(NSJSONSerialization), JSONObjectWithData:data, options:0usize, error:std::ptr::null_mut::<Obj>()];
-            assert!(!value.is_null());
-            let retained: Obj = msg_send![value, retain];
-            Owned(retained.cast())
-        }
-    }
-    #[test]
-    fn desktop_numbering_isolated_from_secondary_and_fullscreen_spaces() {
-        objc2::rc::autoreleasepool(|_| {
-            let displays = fixture(
-                r#"[
-                  {"Display Identifier":2,"Spaces":[{"type":0,"ManagedSpaceID":834}]},
-                  {"Display Identifier":5,"Spaces":[
-                    {"type":0,"ManagedSpaceID":10},{"type":4,"ManagedSpaceID":77},
-                    {"type":0,"ManagedSpaceID":20}]}
-                ]"#,
-            );
-            let resolve = |identifier| number(identifier).map(|id| id as u32);
-            assert_eq!(global_index(displays.0, 20), Some(2));
-            assert_eq!(global_index(displays.0, 77), None);
-            let primary = || desktops_from_snapshot(displays.0, 5, resolve);
-            assert_eq!(primary().next(), Some(10));
-            assert_eq!(primary().nth(1), Some(20));
-            assert_eq!(primary().nth(2), None);
-            assert_eq!(
-                desktops_from_snapshot(displays.0, 2, resolve).collect::<Vec<_>>(),
-                [834]
-            );
-            // A disconnected display must not silently select another monitor.
-            assert_eq!(desktops_from_snapshot(displays.0, 9, resolve).next(), None);
-        });
-    }
-    #[test]
-    fn sticky_or_malformed_membership_is_not_a_single_desktop() {
-        objc2::rc::autoreleasepool(|_| {
-            assert_eq!(single_window_space(fixture("[42]").0), Some(42));
-            for data in [
-                "[]",
-                "[0]",
-                "[-1]",
-                "[42,43]",
-                "[42,null]",
-                "[\"42\"]",
-                "{}",
-            ] {
-                assert_eq!(single_window_space(fixture(data).0), None);
-            }
-        });
-    }
-    #[test]
-    fn incomplete_screen_or_reused_identifier_cannot_authorize_another_area() {
-        objc2::rc::autoreleasepool(|_| {
-            let uuid = |id| {
-                let s = NSString::from_str(if id == 1 { "A" } else { "B" });
-                Owned::new(objc2::rc::Retained::into_raw(s).cast())
-            };
-            let read = |json: &str| screen_inventory(fixture(json).0, [1, 2].into_iter(), uuid);
-            assert!(read("{}").is_none());
-            for broken in [
-                r#"{"Display Identifier":"B"}"#,
-                r#"{"Display Identifier":"B","Current Space":{"ManagedSpaceID":0,"type":0}}"#,
-                r#"{"Display Identifier":"C","Current Space":{"ManagedSpaceID":23,"type":0}}"#,
-            ] {
-                let data = format!(
-                    r#"[{{"Display Identifier":"A","Current Space":{{"type":0,"ManagedSpaceID":20}}}},{broken}]"#
-                );
-                let sample = read(&data).unwrap();
-                assert_eq!(sample.normal, [(1, 20)]);
-                assert!(!sample.complete);
-            }
-            let duplicate = read(r#"[{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":20}},{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":25}}]"#).unwrap();
-            assert!(duplicate.normal.is_empty() && !duplicate.complete);
-            assert!(read(r#"[{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":20}},{"Display Identifier":"B","Current Space":{"type":0,"ManagedSpaceID":20}}]"#).is_none());
-        });
-    }
-    #[test]
-    fn repeated_screen_ids_do_not_authorize_hidden_destinations() {
-        objc2::rc::autoreleasepool(|_| {
-            for kind in [0, 4] {
-                let data = format!(
-                    r#"[{{"Display Identifier":"Main","Current Space":{{"type":{kind},"ManagedSpaceID":92}}}}]"#
-                );
-                let snapshot =
-                    screen_inventory(fixture(&data).0, [1, 2, 1].into_iter(), |_| unreachable!())
-                        .unwrap();
-                assert!(!snapshot.complete);
-                assert!(!snapshot.normal.iter().any(|&(display, _)| display == 1));
-                assert_eq!(snapshot.normal.contains(&(2, 92)), kind == 0);
-            }
-        });
-    }
-    #[test]
-    fn absence_is_not_evidence_of_a_hidden_desktop_on_an_incomplete_read() {
-        let mut inventory = DesktopInventory {
-            normal: vec![(3, 92)],
-            complete: false,
-        };
-        assert!(!inventory.is_hidden(91));
-        assert!(!inventory.is_hidden(92));
-        inventory.complete = true;
-        assert!(inventory.is_hidden(91));
-        assert!(!inventory.is_hidden(92));
-        assert!(!inventory.is_hidden(0));
-    }
-    #[test]
-    fn valid_shared_fullscreen_is_not_an_unavailable_desktop_list() {
-        objc2::rc::autoreleasepool(|_| {
-            let read = |json| {
-                screen_inventory(fixture(json).0, [1, 2].into_iter(), |_| unreachable!()).unwrap()
-            };
-            let full = read(
-                r#"[{"Display Identifier":"Main","Current Space":{"type":4,"ManagedSpaceID":91}}]"#,
-            );
-            assert!(full.complete && full.normal.is_empty());
-            let tiled = read(
-                r#"[{"Display Identifier":"Main","Current Space":{"type":0,"ManagedSpaceID":92}}]"#,
-            );
-            assert!(tiled.complete);
-            assert_eq!(tiled.normal, [(1, 92), (2, 92)]);
-        });
-    }
-    #[test]
-    fn settings_rows_keep_first_membership_and_local_desktop_numbers() {
-        objc2::rc::autoreleasepool(|_| {
-            let displays = fixture(
-                r#"[{"Spaces":[{"type":4,"ManagedSpaceID":7},{"type":0,"ManagedSpaceID":8}]},
-                    {"Spaces":[{"type":0,"ManagedSpaceID":8},{"type":0,"ManagedSpaceID":9}]}]"#,
-            );
-            let rows = settings_rows(displays.0);
-            let labels: Vec<_> = rows.iter().map(|r| (r.id, r.number, r.display)).collect();
-            assert_eq!(labels, [(8, 1, Some(1)), (9, 2, Some(2))]);
-        });
-    }
-    #[test]
-    fn missing_display_identifier_cannot_supply_a_shortcut_destination() {
-        objc2::rc::autoreleasepool(|_| {
-            let displays = fixture(
-                r#"[{"Spaces":[{"type":0,"ManagedSpaceID":8}]},
-                    {"Display Identifier":"Main","Spaces":[{"type":0,"ManagedSpaceID":9}]}]"#,
-            );
-            assert_eq!(
-                desktops_from_snapshot(displays.0, 2, display_number).collect::<Vec<_>>(),
-                [9]
-            );
-        });
-    }
-    #[test]
-    fn ambiguous_order_never_renumbers_a_shortcut() {
-        objc2::rc::autoreleasepool(|_| {
-            for bad in [
-                r#"{"type":0}"#,
-                r#"{"type":0,"ManagedSpaceID":0}"#,
-                r#"{"type":0,"ManagedSpaceID":-1}"#,
-                r#"{"type":0,"ManagedSpaceID":10}"#,
-                r#"{"type":4,"ManagedSpaceID":20}"#,
-                r#"{"type":42,"ManagedSpaceID":42}"#,
-                r#"{"ManagedSpaceID":9}"#,
-                "null",
-            ] {
-                let rows = fixture(&format!(
-                    r#"[{{"Display Identifier":5,"Spaces":[
-                    {{"type":0,"ManagedSpaceID":10}},{bad},{{"type":0,"ManagedSpaceID":20}}]}}]"#
-                ));
-                let ids = desktops_from_snapshot(rows.0, 5, |key| number(key).map(|id| id as u32));
-                assert_eq!(ids.collect::<Vec<_>>(), [], "{bad}");
-                assert_eq!(global_index(rows.0, 20), None, "{bad}");
-            }
-        });
-    }
-    #[test]
-    fn duplicate_screen_rows_cannot_supply_a_shortcut() {
-        objc2::rc::autoreleasepool(|_| {
-            let rows = fixture(
-                r#"[
-                {"Display Identifier":5,"Spaces":[{"type":0,"ManagedSpaceID":10}]},
-                {"Display Identifier":5,"Spaces":[{"type":0,"ManagedSpaceID":20}]}
-            ]"#,
-            );
-            let resolve = |key| number(key).map(|id| id as u32);
-            assert_eq!(desktops_from_snapshot(rows.0, 5, resolve).next(), None);
-        });
-    }
-    #[test]
-    fn conflicting_owners_of_one_space_cannot_address_the_wrong_screen() {
-        objc2::rc::autoreleasepool(|_| {
-            let rows = fixture(
-                r#"[
-                  {"Display Identifier":1,"Spaces":[{"type":0,"ManagedSpaceID":22}]},
-                  {"Display Identifier":2,"Spaces":[{"type":0,"ManagedSpaceID":22}]},
-                  {"Display Identifier":3,"Spaces":[{"type":0,"ManagedSpaceID":33}]}
-                ]"#,
-            );
-            let resolve = |key| number(key).map(|id| id as u32);
-            for screen in [1, 2] {
-                assert!(display_order(rows.0, screen, resolve).is_none());
-            }
-            assert_eq!(desktops_from_snapshot(rows.0, 3, resolve).next(), Some(33));
-        });
-    }
-    #[test]
-    fn duplicate_screen_rows_make_even_a_unique_target_ambiguous() {
-        objc2::rc::autoreleasepool(|_| {
-            let rows = fixture(
-                r#"[
-                {"Display Identifier":5,"Current Space":{"type":0,"ManagedSpaceID":10},"Spaces":[{"type":0,"ManagedSpaceID":10}]},
-                {"Display Identifier":5,"Current Space":{"type":0,"ManagedSpaceID":20},"Spaces":[{"type":0,"ManagedSpaceID":20}]}
-            ]"#,
-            );
-            let resolve = |key| number(key).map(|id| id as u32);
-            assert!(destination_from(rows.0, 10, resolve).is_none());
-            assert!(destination_from(rows.0, 20, resolve).is_none());
-            assert_eq!(global_index(rows.0, 20), None);
-        });
-    }
-    #[test]
-    fn one_sample_distinguishes_swipe_navigation_from_carrying_a_window() {
-        objc2::rc::autoreleasepool(|_| {
-            let resolve = |key| number(key).map(|id| id as u32);
-            for (current, kind, expected) in [
-                (7, 0, Some((true, 8))),
-                (8, 4, Some((true, 9))),
-                (9, 0, None),
-                (11, 0, Some((false, 10))),
-            ] {
-                let rows = fixture(&format!(
-                    r#"[{{"Display Identifier":5,
-                    "Current Space":{{"type":{kind},"ManagedSpaceID":{current}}},
-                    "Spaces":[{{"type":0,"ManagedSpaceID":7}},{{"type":4,"ManagedSpaceID":8}},
-                    {{"type":0,"ManagedSpaceID":9}},{{"type":0,"ManagedSpaceID":10}},
-                    {{"type":0,"ManagedSpaceID":11}}]}}]"#
-                ));
-                let dest = destination_from(rows.0, 9, resolve).unwrap();
-                assert_eq!(
-                    (dest.display, dest.current, dest.count, dest.next),
-                    (5, current, 5, expected)
-                );
-                let list = display_order(rows.0, 5, resolve).unwrap();
-                assert_eq!(normal_path(&list, 7, 9), None);
-                assert_eq!(normal_path(&list, 11, 7), None);
-                assert_eq!(normal_path(&list, 9, 11), Some((vec![9, 10, 11], true)));
-                assert_eq!(normal_path(&list, 11, 9), Some((vec![11, 10, 9], false)));
-            }
-        });
-    }
-    #[test]
-    fn stale_current_and_duplicate_targets_cannot_plan_a_swipe() {
-        objc2::rc::autoreleasepool(|_| {
-            let resolve = |key| number(key).map(|id| id as u32);
-            for (current, kind, duplicate) in [(8, 0, false), (9, 4, false), (9, 0, true)] {
-                let row = format!(
-                    r#"{{"Display Identifier":5,"Current Space":{{"type":{kind},"ManagedSpaceID":{current}}},"Spaces":[{{"type":0,"ManagedSpaceID":9}}]}}"#
-                );
-                let rows = fixture(&if duplicate {
-                    format!("[{row},{row}]")
-                } else {
-                    format!("[{row}]")
-                });
-                assert!(destination_from(rows.0, 9, resolve).is_none());
-            }
-        });
-    }
-    #[test]
-    fn every_normal_route_is_bounded_and_stays_on_its_side_of_fullscreen() {
-        for mask in 0..1024 {
-            let list: Vec<_> = (0..10)
-                .map(|i| Space {
-                    id: i + 1,
-                    kind: if mask & (1 << i) == 0 { 0 } else { 4 },
-                })
-                .collect();
-            for a in 1..=10 {
-                for b in 1..=10 {
-                    let result = normal_path(&list, a, b);
-                    let possible = (1..=8).contains(&a.abs_diff(b))
-                        && (a.min(b)..=a.max(b)).all(|v| mask & (1 << (v - 1)) == 0);
-                    assert_eq!(result.is_some(), possible);
-                    if let Some((path, right)) = result {
-                        assert_eq!(right, b > a);
-                        assert_eq!(path.first(), Some(&a));
-                        assert_eq!(path.last(), Some(&b));
-                        assert!(path.windows(2).all(|p| p[0].abs_diff(p[1]) == 1));
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn shared_desktops_keep_their_native_order_on_every_display() {
-        objc2::rc::autoreleasepool(|_| {
-            let displays = fixture(
-                r#"[{"Display Identifier":"Main","Spaces":[
-                  {"type":0,"ManagedSpaceID":20},{"type":4,"ManagedSpaceID":77},
-                  {"type":0,"ManagedSpaceID":10}]}]"#,
-            );
-            for display in [2, 5] {
-                assert_eq!(
-                    desktops_from_snapshot(displays.0, display, |_| None).collect::<Vec<_>>(),
-                    [20, 10]
-                );
-            }
-        });
-    }
-}
-
 struct Api {
     connection: unsafe extern "C" fn() -> i32,
     displays: unsafe extern "C" fn(i32) -> Cf,
@@ -994,4 +660,338 @@ fn normal_path(list: &[Space], from: u64, to: u64) -> Option<(Vec<u64>, bool)> {
         steps.reverse();
     }
     Some((steps, a < b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn destination_uses_full_space_order_and_survives_reordering() {
+        // Space 77 represents fullscreen: desktop 2 is at position 2, not 1.
+        assert_eq!(position_in_display(&[10, 77, 20], 20), Some(2));
+        assert_eq!(position_in_display(&[20, 10, 77], 20), Some(0));
+        assert_eq!(position_in_display(&[10, 77], 20), None);
+    }
+    #[test]
+    fn indicator_follows_the_pointer_screen_and_falls_back_to_the_active_one() {
+        // Secondary portrait (id 2) keeps its own Spaces next to the main one.
+        let two = [(Some(1), Some(10u64)), (Some(2), Some(20u64))];
+        // Pointer on the portrait screen: its Space, not the main one.
+        assert_eq!(chosen_display(&two, Some(2), || unreachable!()), 1);
+        // Pointer on the main screen.
+        assert_eq!(chosen_display(&two, Some(1), || unreachable!()), 0);
+        // No pointer match: the screen owning the WindowServer active Space.
+        assert_eq!(chosen_display(&two, Some(9), || 20), 1);
+        // Neither source resolves: deterministic first entry.
+        assert_eq!(chosen_display(&two, None, || 0), 0);
+        // A display without a resolved number still participates by position.
+        assert_eq!(chosen_display(&[(None, Some(5))], Some(1), || 5), 0);
+    }
+    fn fixture(json: &str) -> Owned {
+        unsafe {
+            let text = NSString::from_str(json);
+            let data: Obj = msg_send![&*text, dataUsingEncoding:4usize];
+            let value: Obj = msg_send![class!(NSJSONSerialization), JSONObjectWithData:data, options:0usize, error:std::ptr::null_mut::<Obj>()];
+            assert!(!value.is_null());
+            let retained: Obj = msg_send![value, retain];
+            Owned(retained.cast())
+        }
+    }
+    #[test]
+    fn desktop_numbering_isolated_from_secondary_and_fullscreen_spaces() {
+        objc2::rc::autoreleasepool(|_| {
+            let displays = fixture(
+                r#"[
+                  {"Display Identifier":2,"Spaces":[{"type":0,"ManagedSpaceID":834}]},
+                  {"Display Identifier":5,"Spaces":[
+                    {"type":0,"ManagedSpaceID":10},{"type":4,"ManagedSpaceID":77},
+                    {"type":0,"ManagedSpaceID":20}]}
+                ]"#,
+            );
+            let resolve = |identifier| number(identifier).map(|id| id as u32);
+            assert_eq!(global_index(displays.0, 20), Some(2));
+            assert_eq!(global_index(displays.0, 77), None);
+            let primary = || desktops_from_snapshot(displays.0, 5, resolve);
+            assert_eq!(primary().next(), Some(10));
+            assert_eq!(primary().nth(1), Some(20));
+            assert_eq!(primary().nth(2), None);
+            assert_eq!(
+                desktops_from_snapshot(displays.0, 2, resolve).collect::<Vec<_>>(),
+                [834]
+            );
+            // A disconnected display must not silently select another monitor.
+            assert_eq!(desktops_from_snapshot(displays.0, 9, resolve).next(), None);
+        });
+    }
+    #[test]
+    fn sticky_or_malformed_membership_is_not_a_single_desktop() {
+        objc2::rc::autoreleasepool(|_| {
+            assert_eq!(single_window_space(fixture("[42]").0), Some(42));
+            for data in [
+                "[]",
+                "[0]",
+                "[-1]",
+                "[42,43]",
+                "[42,null]",
+                "[\"42\"]",
+                "{}",
+            ] {
+                assert_eq!(single_window_space(fixture(data).0), None);
+            }
+        });
+    }
+    #[test]
+    fn incomplete_screen_or_reused_identifier_cannot_authorize_another_area() {
+        objc2::rc::autoreleasepool(|_| {
+            let uuid = |id| {
+                let s = NSString::from_str(if id == 1 { "A" } else { "B" });
+                Owned::new(objc2::rc::Retained::into_raw(s).cast())
+            };
+            let read = |json: &str| screen_inventory(fixture(json).0, [1, 2].into_iter(), uuid);
+            assert!(read("{}").is_none());
+            for broken in [
+                r#"{"Display Identifier":"B"}"#,
+                r#"{"Display Identifier":"B","Current Space":{"ManagedSpaceID":0,"type":0}}"#,
+                r#"{"Display Identifier":"C","Current Space":{"ManagedSpaceID":23,"type":0}}"#,
+            ] {
+                let data = format!(
+                    r#"[{{"Display Identifier":"A","Current Space":{{"type":0,"ManagedSpaceID":20}}}},{broken}]"#
+                );
+                let sample = read(&data).unwrap();
+                assert_eq!(sample.normal, [(1, 20)]);
+                assert!(!sample.complete);
+            }
+            let duplicate = read(r#"[{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":20}},{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":25}}]"#).unwrap();
+            assert!(duplicate.normal.is_empty() && !duplicate.complete);
+            assert!(read(r#"[{"Display Identifier":"A","Current Space":{"type":0,"ManagedSpaceID":20}},{"Display Identifier":"B","Current Space":{"type":0,"ManagedSpaceID":20}}]"#).is_none());
+        });
+    }
+    #[test]
+    fn repeated_screen_ids_do_not_authorize_hidden_destinations() {
+        objc2::rc::autoreleasepool(|_| {
+            for kind in [0, 4] {
+                let data = format!(
+                    r#"[{{"Display Identifier":"Main","Current Space":{{"type":{kind},"ManagedSpaceID":92}}}}]"#
+                );
+                let snapshot =
+                    screen_inventory(fixture(&data).0, [1, 2, 1].into_iter(), |_| unreachable!())
+                        .unwrap();
+                assert!(!snapshot.complete);
+                assert!(!snapshot.normal.iter().any(|&(display, _)| display == 1));
+                assert_eq!(snapshot.normal.contains(&(2, 92)), kind == 0);
+            }
+        });
+    }
+    #[test]
+    fn absence_is_not_evidence_of_a_hidden_desktop_on_an_incomplete_read() {
+        let mut inventory = DesktopInventory {
+            normal: vec![(3, 92)],
+            complete: false,
+        };
+        assert!(!inventory.is_hidden(91));
+        assert!(!inventory.is_hidden(92));
+        inventory.complete = true;
+        assert!(inventory.is_hidden(91));
+        assert!(!inventory.is_hidden(92));
+        assert!(!inventory.is_hidden(0));
+    }
+    #[test]
+    fn valid_shared_fullscreen_is_not_an_unavailable_desktop_list() {
+        objc2::rc::autoreleasepool(|_| {
+            let read = |json| {
+                screen_inventory(fixture(json).0, [1, 2].into_iter(), |_| unreachable!()).unwrap()
+            };
+            let full = read(
+                r#"[{"Display Identifier":"Main","Current Space":{"type":4,"ManagedSpaceID":91}}]"#,
+            );
+            assert!(full.complete && full.normal.is_empty());
+            let tiled = read(
+                r#"[{"Display Identifier":"Main","Current Space":{"type":0,"ManagedSpaceID":92}}]"#,
+            );
+            assert!(tiled.complete);
+            assert_eq!(tiled.normal, [(1, 92), (2, 92)]);
+        });
+    }
+    #[test]
+    fn settings_rows_keep_first_membership_and_local_desktop_numbers() {
+        objc2::rc::autoreleasepool(|_| {
+            let displays = fixture(
+                r#"[{"Spaces":[{"type":4,"ManagedSpaceID":7},{"type":0,"ManagedSpaceID":8}]},
+                    {"Spaces":[{"type":0,"ManagedSpaceID":8},{"type":0,"ManagedSpaceID":9}]}]"#,
+            );
+            let rows = settings_rows(displays.0);
+            let labels: Vec<_> = rows.iter().map(|r| (r.id, r.number, r.display)).collect();
+            assert_eq!(labels, [(8, 1, Some(1)), (9, 2, Some(2))]);
+        });
+    }
+    #[test]
+    fn missing_display_identifier_cannot_supply_a_shortcut_destination() {
+        objc2::rc::autoreleasepool(|_| {
+            let displays = fixture(
+                r#"[{"Spaces":[{"type":0,"ManagedSpaceID":8}]},
+                    {"Display Identifier":"Main","Spaces":[{"type":0,"ManagedSpaceID":9}]}]"#,
+            );
+            assert_eq!(
+                desktops_from_snapshot(displays.0, 2, display_number).collect::<Vec<_>>(),
+                [9]
+            );
+        });
+    }
+    #[test]
+    fn ambiguous_order_never_renumbers_a_shortcut() {
+        objc2::rc::autoreleasepool(|_| {
+            for bad in [
+                r#"{"type":0}"#,
+                r#"{"type":0,"ManagedSpaceID":0}"#,
+                r#"{"type":0,"ManagedSpaceID":-1}"#,
+                r#"{"type":0,"ManagedSpaceID":10}"#,
+                r#"{"type":4,"ManagedSpaceID":20}"#,
+                r#"{"type":42,"ManagedSpaceID":42}"#,
+                r#"{"ManagedSpaceID":9}"#,
+                "null",
+            ] {
+                let rows = fixture(&format!(
+                    r#"[{{"Display Identifier":5,"Spaces":[
+                    {{"type":0,"ManagedSpaceID":10}},{bad},{{"type":0,"ManagedSpaceID":20}}]}}]"#
+                ));
+                let ids = desktops_from_snapshot(rows.0, 5, |key| number(key).map(|id| id as u32));
+                assert_eq!(ids.collect::<Vec<_>>(), [], "{bad}");
+                assert_eq!(global_index(rows.0, 20), None, "{bad}");
+            }
+        });
+    }
+    #[test]
+    fn duplicate_screen_rows_cannot_supply_a_shortcut() {
+        objc2::rc::autoreleasepool(|_| {
+            let rows = fixture(
+                r#"[
+                {"Display Identifier":5,"Spaces":[{"type":0,"ManagedSpaceID":10}]},
+                {"Display Identifier":5,"Spaces":[{"type":0,"ManagedSpaceID":20}]}
+            ]"#,
+            );
+            let resolve = |key| number(key).map(|id| id as u32);
+            assert_eq!(desktops_from_snapshot(rows.0, 5, resolve).next(), None);
+        });
+    }
+    #[test]
+    fn conflicting_owners_of_one_space_cannot_address_the_wrong_screen() {
+        objc2::rc::autoreleasepool(|_| {
+            let rows = fixture(
+                r#"[
+                  {"Display Identifier":1,"Spaces":[{"type":0,"ManagedSpaceID":22}]},
+                  {"Display Identifier":2,"Spaces":[{"type":0,"ManagedSpaceID":22}]},
+                  {"Display Identifier":3,"Spaces":[{"type":0,"ManagedSpaceID":33}]}
+                ]"#,
+            );
+            let resolve = |key| number(key).map(|id| id as u32);
+            for screen in [1, 2] {
+                assert!(display_order(rows.0, screen, resolve).is_none());
+            }
+            assert_eq!(desktops_from_snapshot(rows.0, 3, resolve).next(), Some(33));
+        });
+    }
+    #[test]
+    fn duplicate_screen_rows_make_even_a_unique_target_ambiguous() {
+        objc2::rc::autoreleasepool(|_| {
+            let rows = fixture(
+                r#"[
+                {"Display Identifier":5,"Current Space":{"type":0,"ManagedSpaceID":10},"Spaces":[{"type":0,"ManagedSpaceID":10}]},
+                {"Display Identifier":5,"Current Space":{"type":0,"ManagedSpaceID":20},"Spaces":[{"type":0,"ManagedSpaceID":20}]}
+            ]"#,
+            );
+            let resolve = |key| number(key).map(|id| id as u32);
+            assert!(destination_from(rows.0, 10, resolve).is_none());
+            assert!(destination_from(rows.0, 20, resolve).is_none());
+            assert_eq!(global_index(rows.0, 20), None);
+        });
+    }
+    #[test]
+    fn one_sample_distinguishes_swipe_navigation_from_carrying_a_window() {
+        objc2::rc::autoreleasepool(|_| {
+            let resolve = |key| number(key).map(|id| id as u32);
+            for (current, kind, expected) in [
+                (7, 0, Some((true, 8))),
+                (8, 4, Some((true, 9))),
+                (9, 0, None),
+                (11, 0, Some((false, 10))),
+            ] {
+                let rows = fixture(&format!(
+                    r#"[{{"Display Identifier":5,
+                    "Current Space":{{"type":{kind},"ManagedSpaceID":{current}}},
+                    "Spaces":[{{"type":0,"ManagedSpaceID":7}},{{"type":4,"ManagedSpaceID":8}},
+                    {{"type":0,"ManagedSpaceID":9}},{{"type":0,"ManagedSpaceID":10}},
+                    {{"type":0,"ManagedSpaceID":11}}]}}]"#
+                ));
+                let dest = destination_from(rows.0, 9, resolve).unwrap();
+                assert_eq!(
+                    (dest.display, dest.current, dest.count, dest.next),
+                    (5, current, 5, expected)
+                );
+                let list = display_order(rows.0, 5, resolve).unwrap();
+                assert_eq!(normal_path(&list, 7, 9), None);
+                assert_eq!(normal_path(&list, 11, 7), None);
+                assert_eq!(normal_path(&list, 9, 11), Some((vec![9, 10, 11], true)));
+                assert_eq!(normal_path(&list, 11, 9), Some((vec![11, 10, 9], false)));
+            }
+        });
+    }
+    #[test]
+    fn stale_current_and_duplicate_targets_cannot_plan_a_swipe() {
+        objc2::rc::autoreleasepool(|_| {
+            let resolve = |key| number(key).map(|id| id as u32);
+            for (current, kind, duplicate) in [(8, 0, false), (9, 4, false), (9, 0, true)] {
+                let row = format!(
+                    r#"{{"Display Identifier":5,"Current Space":{{"type":{kind},"ManagedSpaceID":{current}}},"Spaces":[{{"type":0,"ManagedSpaceID":9}}]}}"#
+                );
+                let rows = fixture(&if duplicate {
+                    format!("[{row},{row}]")
+                } else {
+                    format!("[{row}]")
+                });
+                assert!(destination_from(rows.0, 9, resolve).is_none());
+            }
+        });
+    }
+    #[test]
+    fn every_normal_route_is_bounded_and_stays_on_its_side_of_fullscreen() {
+        for mask in 0..1024 {
+            let list: Vec<_> = (0..10)
+                .map(|i| Space {
+                    id: i + 1,
+                    kind: if mask & (1 << i) == 0 { 0 } else { 4 },
+                })
+                .collect();
+            for a in 1..=10 {
+                for b in 1..=10 {
+                    let result = normal_path(&list, a, b);
+                    let possible = (1..=8).contains(&a.abs_diff(b))
+                        && (a.min(b)..=a.max(b)).all(|v| mask & (1 << (v - 1)) == 0);
+                    assert_eq!(result.is_some(), possible);
+                    if let Some((path, right)) = result {
+                        assert_eq!(right, b > a);
+                        assert_eq!(path.first(), Some(&a));
+                        assert_eq!(path.last(), Some(&b));
+                        assert!(path.windows(2).all(|p| p[0].abs_diff(p[1]) == 1));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_desktops_keep_their_native_order_on_every_display() {
+        objc2::rc::autoreleasepool(|_| {
+            let displays = fixture(
+                r#"[{"Display Identifier":"Main","Spaces":[
+                  {"type":0,"ManagedSpaceID":20},{"type":4,"ManagedSpaceID":77},
+                  {"type":0,"ManagedSpaceID":10}]}]"#,
+            );
+            for display in [2, 5] {
+                assert_eq!(
+                    desktops_from_snapshot(displays.0, display, |_| None).collect::<Vec<_>>(),
+                    [20, 10]
+                );
+            }
+        });
+    }
 }
