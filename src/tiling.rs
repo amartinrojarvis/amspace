@@ -335,6 +335,52 @@ impl SplitLimits {
         let (left, right) = limits.split_at(limits[0].second_at);
         (&left[1..], right)
     }
+
+    /// Two symmetric dividers must fit at once. A grid line through the
+    /// middle of the primary window is not a valid pair.
+    fn centered_lines(
+        limits: &[Self],
+        area: NSRect,
+        axis: bool,
+        gap: f64,
+        grid: (u32, u32),
+    ) -> Option<(f64, f64, f64)> {
+        let (span, count) = if axis {
+            (area.size.width, grid.0)
+        } else {
+            (area.size.height, grid.1)
+        };
+        let (_, inner) = Self::children(limits);
+        let side_min = limits[0].first.max(inner[0].second);
+        let step = span / count as f64;
+        let low = ((side_min + gap / 2.) / step).ceil();
+        let high = ((span - inner[0].first - gap) / (2. * step)).floor();
+        (low <= high).then_some((step, low, high))
+    }
+}
+
+// Floating-point noise at a minimum or a whole-point boundary.
+const FRAME_EPSILON: f64 = 1e-6;
+
+#[derive(Clone, Copy)]
+enum MeasuredCut {
+    Exact,
+    PreferGrid,
+    UpperEdge,
+    UpperExtent,
+}
+
+impl MeasuredCut {
+    fn extent(self, edge: f64, start: f64, natural: f64) -> f64 {
+        let measured = edge - start;
+        let upper = 0.5 - FRAME_EPSILON;
+        match self {
+            Self::PreferGrid if (measured - natural).abs() <= 0.5 + FRAME_EPSILON => natural,
+            Self::Exact | Self::PreferGrid => measured,
+            Self::UpperEdge => measured + upper,
+            Self::UpperExtent => edge - start.round() + upper,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -366,6 +412,7 @@ impl Node {
         gap: f64,
         rows: &mut [(u32, NSRect)],
         order: &mut [u32],
+        cut: MeasuredCut,
     ) -> Option<()> {
         match self {
             Self::Empty => rows.is_empty().then_some(()),
@@ -401,14 +448,15 @@ impl Node {
                     })
                     .reduce(f64::max)?;
                 let (start, length) = axis(area);
-                let fraction = (edge - start) / (length - gap);
+                let available = length - gap;
+                let fraction = cut.extent(edge, start, available * *ratio) / available;
                 if !(0.01..=0.99).contains(&fraction) {
                     return None;
                 }
                 *ratio = fraction;
                 let (a, b) = split(area, *vertical, fraction, gap);
-                first.recover_splits(a, gap, left, order)?;
-                second.recover_splits(b, gap, right, order)
+                first.recover_splits(a, gap, left, order, cut)?;
+                second.recover_splits(b, gap, right, order, cut)
             }
         }
     }
@@ -888,31 +936,62 @@ impl Desktop {
             }
             rows.push((id, frame));
         }
-        let mut result = self.clone();
-        result.order = (1..=ids.len() as u32).collect();
-        let mut tree = result.base_tree(area, gap)?;
-        tree.recover_splits(area, gap, &mut rows, &mut result.order)?;
-        let matches = |slots: &[(u32, NSRect)]| {
+        let matches = |slots: &[(u32, NSRect)], rows: &[(u32, NSRect)]| {
             slots.len() == rows.len()
-                && slots.iter().zip(&rows).all(|(&(slot, r), &(id, frame))| {
+                && slots.iter().zip(rows).all(|(&(slot, r), &(id, frame))| {
                     let dx = frame.origin.x - r.origin.x;
                     let dy = frame.origin.y - r.origin.y;
+                    let close = |distance: f64| distance.abs() <= 1. + FRAME_EPSILON;
                     slot == id
-                        && r.size.width >= 80.
-                        && r.size.height >= 60.
-                        && dx.abs() <= 1.
-                        && dy.abs() <= 1.
-                        && (dx + frame.size.width - r.size.width).abs() <= 1.
-                        && (dy + frame.size.height - r.size.height).abs() <= 1.
+                        && r.size.width >= 80. - FRAME_EPSILON
+                        && r.size.height >= 60. - FRAME_EPSILON
+                        && close(dx)
+                        && close(dy)
+                        && close(dx + frame.size.width - r.size.width)
+                        && close(dy + frame.size.height - r.size.height)
                 })
         };
+        let mut result = self.clone();
+        let ordinal = 1..=ids.len() as u32;
+        result.order.extend(ordinal.clone());
+        let (mut tree, cut) = if self.grid.is_some() {
+            (result.frame_tree(area, gap)?, MeasuredCut::PreferGrid)
+        } else {
+            (result.base_tree(area, gap)?, MeasuredCut::Exact)
+        };
+        tree.recover_splits(area, gap, &mut rows, &mut result.order, cut)?;
         // Pixel rounding must not turn a default layout into an edited one:
         // the next arrival should still use the template's natural order.
-        if matches(&result.frames(area, gap)) {
+        if matches(&result.frames(area, gap), &rows) {
             return Some(result);
         }
         result.resized = Some((result.layout, result.order.clone(), tree));
-        matches(&result.frames(area, gap)).then_some(result)
+        if matches(&result.frames(area, gap), &rows) {
+            return Some(result);
+        }
+        // A rounded-down edge can make an additional grid line appear
+        // feasible at the next child's minimum. Only retry complete tilings
+        // whose unsnapped projection already matches every observed edge.
+        self.grid?;
+        let mut raw = Vec::with_capacity(ids.len());
+        result.resized.take()?.2.frames(area, gap, &mut raw);
+        if !matches(&raw, &rows) {
+            return None;
+        }
+        // Test the upper end of the rounding interval in screen coordinates
+        // and in the parent tile. The full solver must confirm any match.
+        for cut in [MeasuredCut::UpperEdge, MeasuredCut::UpperExtent] {
+            result.resized = None;
+            result.order.clear();
+            result.order.extend(ordinal.clone());
+            let mut tree = result.base_tree(area, gap)?;
+            tree.recover_splits(area, gap, &mut rows, &mut result.order, cut)?;
+            result.resized = Some((result.layout, result.order.clone(), tree));
+            if matches(&result.frames(area, gap), &rows) {
+                return Some(result);
+            }
+        }
+        None
     }
     /// Selecting an AppKit tab changes its NSWindow ID, not its layout slot.
     /// Both the strip entry and, when the id owned the slot, the tree leaf
@@ -1525,7 +1604,8 @@ impl Desktop {
         let mut tree = self.base_tree(area, gap)?;
         let constrained =
             !self.minimums.is_empty() || self.groups.iter().any(|g| g.members.len() > 1);
-        let centered = self.layout.centered_axis().is_some() && self.order.len() > 1;
+        let center_axis = self.layout.centered_axis().filter(|_| self.order.len() > 1);
+        let centered = center_axis.is_some();
         let grid = self.grid.map(|(x, y)| (x.clamp(2, 240), y.clamp(2, 60)));
         if constrained || centered || (slots && grid.is_some()) {
             limits.reserve(self.order.len());
@@ -1543,7 +1623,14 @@ impl Desktop {
             tree.fit_divisions(area, gap, limits);
         }
         if slots {
-            if let Some(grid) = grid {
+            // If no symmetric pair is possible, snapping the two cuts
+            // independently would shrink the primary on every projection.
+            // center_tree still snaps the contents of both sidebars below.
+            if let Some(grid) = grid
+                && center_axis.is_none_or(|axis| {
+                    SplitLimits::centered_lines(limits, area, axis, gap, grid).is_some()
+                })
+            {
                 tree.snap(area, area, grid, gap, limits);
             }
             if centered && !self.center_tree(&mut tree, area, gap, None, grid, limits) {
@@ -1606,13 +1693,11 @@ impl Desktop {
             / 1_000_000.)
             .clamp(main_min, main_max.max(main_min));
         let mut side = (span - width - 2. * gap) / 2.;
-        if let Some((cols, rows)) = grid {
-            let step = span / if axis { cols } else { rows } as f64;
-            let low = ((side_min + gap / 2.) / step).ceil();
-            let high = ((span - main_min - gap) / (2. * step)).floor();
-            if low <= high {
-                side = ((side + gap / 2.) / step).round().clamp(low, high) * step - gap / 2.;
-            }
+        if let Some(grid) = grid
+            && let Some((step, low, high)) =
+                SplitLimits::centered_lines(limits, area, axis, gap, grid)
+        {
+            side = ((side + gap / 2.) / step).round().clamp(low, high) * step - gap / 2.;
         }
         *ratio = side / (span - gap);
         let rest = span - side - gap;
@@ -2309,6 +2394,129 @@ mod tests {
             (r.origin.x + r.size.width).round() - x,
             (r.origin.y + r.size.height).round() - y,
         )
+    }
+
+    #[test]
+    fn cold_grid_keeps_the_rounded_edge_of_a_dense_edited_band() {
+        let area = rect(-2410., 40., 2400., 1591.);
+        for count in [31, 32] {
+            let ids: Vec<_> = (1..=count).collect();
+            let cold = Desktop::configured(Layout::VerticalMaster, Some((12, 6)));
+            let mut warm = cold.clone();
+            warm.order = ids.clone();
+            warm.order.rotate_left(7);
+            let (id, from) = warm.frames(area, 10.)[0];
+            let mut to = from;
+            to.size.width += 123.;
+            to.size.height += 86.;
+            warm.resize(id, from, to, area, 10.);
+            let before = warm.frames(area, 10.);
+            let recovered = cold
+                .recover_tiled_layout(&ids, area, 10., |id| {
+                    before
+                        .iter()
+                        .find(|row| row.0 == id)
+                        .map(|row| rounded_slot(row.1))
+                })
+                .expect("rounded non-grid divider should not jump onto another line");
+            assert_eq!(recovered.order, warm.order);
+            let after = recovered.frames(area, 10.);
+            assert_eq!(after.len(), before.len());
+            for ((id, r), (other, wanted)) in after.into_iter().zip(before) {
+                assert_eq!(id, other);
+                assert_eq!(rounded_slot(r), rounded_slot(wanted));
+            }
+        }
+    }
+
+    #[test]
+    fn gridded_recovery_checks_all_edges_even_after_multiple_resizes() {
+        for (area, layout, grid, count, edits) in [
+            (
+                rect(2973., 60., 4355., 2634.),
+                Layout::Master,
+                (34, 21),
+                27,
+                [(3, 89., 5.), (19, 112., -66.), (9, 68., -101.)],
+            ),
+            (
+                rect(1341., -503., 2960., 3545.),
+                Layout::Centered,
+                (49, 9),
+                36,
+                [(20, 72., 67.), (15, 109., -20.), (15, -42., -120.)],
+            ),
+        ] {
+            let ids: Vec<_> = (1..=count).collect();
+            let cold = Desktop::configured(layout, Some(grid));
+            let mut warm = cold.clone();
+            warm.order = ids.iter().rev().copied().collect();
+            for (slot, dw, dh) in edits {
+                let id = warm.order[slot];
+                let from = warm
+                    .frames(area, 10.)
+                    .into_iter()
+                    .find(|row| row.0 == id)
+                    .unwrap()
+                    .1;
+                let mut to = from;
+                to.size.width += dw;
+                to.size.height += dh;
+                warm.resize(id, from, to, area, 10.);
+            }
+            let mut frames = warm.frames(area, 10.);
+            let recover = |rows: &[(u32, NSRect)]| {
+                cold.recover_tiled_layout(&ids, area, 10., |id| {
+                    rows.iter()
+                        .find(|row| row.0 == id)
+                        .map(|row| rounded_slot(row.1))
+                })
+            };
+            let restored = recover(&frames).unwrap();
+            assert_eq!(restored.order, warm.order);
+            assert!(restored.resized.is_some());
+            for ((id, r), (other, wanted)) in restored.frames(area, 10.).into_iter().zip(&frames) {
+                assert_eq!(id, *other);
+                let r = rounded_slot(r);
+                let wanted = rounded_slot(*wanted);
+                let dx = r.origin.x - wanted.origin.x;
+                let dy = r.origin.y - wanted.origin.y;
+                assert!(dx.abs() <= 1. && dy.abs() <= 1.);
+                assert!((dx + r.size.width - wanted.size.width).abs() <= 1.);
+                assert!((dy + r.size.height - wanted.size.height).abs() <= 1.);
+            }
+            frames[0].1.origin.x += 3.;
+            assert!(recover(&frames).is_none());
+            assert!(cold.order.is_empty() && cold.resized.is_none());
+        }
+    }
+
+    #[test]
+    fn a_single_grid_line_cannot_split_a_centered_main_window() {
+        let area = rect(-2400., -200., 2400., 1590.);
+        for layout in [
+            Layout::Centered,
+            Layout::CenteredWide,
+            Layout::VerticalMaster,
+        ] {
+            let mut desktop = Desktop::configured(layout, Some((2, 2)));
+            desktop.order = vec![3, 5, 1, 4, 2];
+            let main = |d: &Desktop| {
+                d.frames(area, 10.)
+                    .into_iter()
+                    .find(|row| row.0 == 3)
+                    .unwrap()
+                    .1
+            };
+            let mut plain = desktop.clone();
+            plain.grid = None;
+            assert_eq!(main(&desktop), main(&plain), "{layout:?}");
+            for _ in 0..5 {
+                let tree = desktop.frame_tree(area, 10.).unwrap();
+                desktop.resized = Some((layout, desktop.order.clone(), tree));
+                assert_eq!(main(&desktop), main(&plain), "{layout:?}");
+            }
+        }
     }
 
     #[test]
