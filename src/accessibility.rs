@@ -169,6 +169,7 @@ fn common_attribute_key(key: &str) -> Option<&'static NSString> {
         "AXFocusedWindow" => ns_string!("AXFocusedWindow"),
         "AXFullScreen" => ns_string!("AXFullScreen"),
         "AXIdentifier" => ns_string!("AXIdentifier"),
+        "AXMainWindow" => ns_string!("AXMainWindow"),
         "AXMinimized" => ns_string!("AXMinimized"),
         "AXModal" => ns_string!("AXModal"),
         "AXParent" => ns_string!("AXParent"),
@@ -441,6 +442,7 @@ impl<const N: usize> FocusKeys<N> {
 
 thread_local! {
     static APP_FOCUS: FocusKeys<2> = FocusKeys::new(["AXFocusedWindow", "AXFocusedUIElement"]);
+    static POINTER_APP_FOCUS: FocusKeys<3> = FocusKeys::new(["AXFocusedWindow", "AXFocusedUIElement", "AXMainWindow"]);
     static CONTROL_FOCUS: FocusKeys<4> = FocusKeys::new(["AXRole", "AXSubrole", "AXTopLevelUIElement", "AXWindow"]);
     static WINDOW_FOCUS: FocusKeys<5> = FocusKeys::new(["AXRole", "AXSubrole", "AXModal", "AXSheets", "AXFullScreen"]);
 }
@@ -494,38 +496,69 @@ fn protected_focus(pid: i32, pointer: bool) -> bool {
     protected_focus_elements(pid, pointer)
 }
 
-pub(crate) fn protected_focus_elements(pid: i32, preserve_fullscreen: bool) -> bool {
+fn popover(role: Cf, subrole: Cf) -> bool {
+    [role, subrole]
+        .into_iter()
+        .any(|value| !value.is_null() && unsafe { CFEqual(value, cf(ns_string!("AXPopover"))) })
+}
+
+// Chromium extension popups can be ordinary layer-zero AXWindows with no
+// focused control. AXUnknown alone also occurs on real document windows.
+fn pointer_panel(role: Cf, subrole: Cf, window: Cf, main: Cf) -> bool {
+    popover(role, subrole)
+        || (!main.is_null()
+            && !subrole.is_null()
+            && !unsafe { CFEqual(window, main) }
+            && [ns_string!("AXUnknown"), ns_string!("AXFloatingWindow")]
+                .into_iter()
+                .any(|name| unsafe { CFEqual(subrole, cf(name)) }))
+}
+
+pub(crate) fn protected_focus_elements(pid: i32, pointer: bool) -> bool {
     let Some(app) = application_with_budget(pid, ReadBudget::Retry) else {
         return false;
     };
-    let protected = |window| {
-        WINDOW_FOCUS.with(|keys| {
-            keys.protected(window, |fields| {
-                protected_window_fields(fields, preserve_fullscreen, false)
+    let check = |window: Cf, control: Cf, main: Cf| {
+        let protected = |host| {
+            WINDOW_FOCUS.with(|keys| {
+                keys.protected(host, |fields| {
+                    protected_window_fields(fields, pointer, false)
+                        || (pointer && pointer_panel(fields[0], fields[1], host, main))
+                })
+            })
+        };
+        if !window.is_null() && protected(window) {
+            return true;
+        }
+        // A remote sheet can own the focused control while AXFocusedWindow
+        // still returns the document. No AXValue, title or text is requested.
+        !control.is_null()
+            && CONTROL_FOCUS.with(|keys| {
+                keys.protected(control, |[role, subrole, top, parent]| {
+                    // AXWindow deliberately skips the enclosing AXSheet.
+                    let host = if top.is_null() { parent } else { top };
+                    protected_focus_role(role)
+                        || protected_focus_role(subrole)
+                        || (pointer && popover(role, subrole))
+                        || (!host.is_null()
+                            && (window.is_null() || !unsafe { CFEqual(window, host) })
+                            && protected(host))
+                })
+            })
+    };
+    if pointer {
+        POINTER_APP_FOCUS.with(|keys| {
+            keys.protected(app.0, |[window, control, main]| {
+                check(window, control, main)
             })
         })
-    };
-    APP_FOCUS.with(|keys| {
-        keys.protected(app.0, |[window, control]| {
-            if !window.is_null() && protected(window) {
-                return true;
-            }
-            // A remote sheet can own the focused control while AXFocusedWindow
-            // still returns the document. No AXValue, title or text is requested.
-            !control.is_null()
-                && CONTROL_FOCUS.with(|keys| {
-                    keys.protected(control, |[role, subrole, top, parent]| {
-                        // AXWindow deliberately skips the enclosing AXSheet.
-                        let host = if top.is_null() { parent } else { top };
-                        protected_focus_role(role)
-                            || protected_focus_role(subrole)
-                            || (!host.is_null()
-                                && (window.is_null() || !unsafe { CFEqual(window, host) })
-                                && protected(host))
-                    })
-                })
+    } else {
+        APP_FOCUS.with(|keys| {
+            keys.protected(app.0, |[window, control]| {
+                check(window, control, ptr::null())
+            })
         })
-    })
+    }
 }
 pub fn raise(window: Cf) -> bool {
     unsafe { AXUIElementPerformAction(window, cf(ns_string!("AXRaise"))) == 0 }
@@ -2062,6 +2095,29 @@ mod placement_tests {
             assert!(protected_focus_role(cf(&NSString::from_str(role))));
         }
         assert!(!protected_focus_role(cf(ns_string!("AXMenuBar"))));
+    }
+    #[test]
+    fn pointer_panels_require_evidence_beyond_unknown_subrole() {
+        let role = cf(ns_string!("AXWindow"));
+        let unknown = cf(ns_string!("AXUnknown"));
+        let popup = cf(ns_string!("AXPopover"));
+        let document = cf(ns_string!("AXStandardWindow"));
+        let window = cf(ns_string!("focused"));
+        let main = cf(ns_string!("main"));
+        let missing = ptr::null();
+        assert!(pointer_panel(role, unknown, window, main));
+        assert!(pointer_panel(
+            role,
+            cf(ns_string!("AXFloatingWindow")),
+            window,
+            main
+        ));
+        assert!(pointer_panel(popup, missing, window, missing));
+        assert!(pointer_panel(role, popup, window, window));
+        assert!(!pointer_panel(role, unknown, window, window));
+        assert!(!pointer_panel(role, unknown, window, missing));
+        assert!(!pointer_panel(role, document, window, main));
+        assert!(!pointer_panel(role, missing, window, main));
     }
     #[test]
     fn protected_window_fields_distinguish_quick_look_sheets_modals_and_fullscreen() {

@@ -1,3 +1,10 @@
+## AMSpace 1.2.16 (164) · Foco de extensiones · 30 de diciembre de 2026
+
+- En Brave con perfil temporal, una extensión Manifest V3 abrió un panel con campo de texto. AX declaró el panel como ventana enfocada de subrol `AXUnknown`, sin control enfocado, y otra ventana del mismo proceso como principal. Ambas estaban en la capa cero.
+- Con 1.2.15, al mover el puntero por el documento a la izquierda del panel y detenerlo, el foco pasó al ID de la ventana principal y el panel desapareció. Con el foco bajo el cursor desactivado se pudo hacer clic y escribir. Un desplazamiento aislado no siempre reproducía el problema.
+- Con la corrección y el foco bajo el cursor activado, el mismo recorrido conservó el ID del panel. La extensión registró el clic, la tecla y la entrada de texto con foco. Escape devolvió el foco al documento. Se conservaron las preferencias y los marcos iniciales. La prueba física cubre Brave en Apple Silicon. Los roles de otros navegadores se cubren solo en la medida en que coincidan con los casos del modelo.
+- Pasaron las 467 pruebas activas de `./scripts/check.sh`, incluidos los casos de ventana principal coincidente, distinta o ausente, ventana normal, flotante y `AXPopover`. Se verificaron el bundle arm64, el ZIP y el catálogo firmado con la entrada universal de 1.2.11.
+
 ## AMSpace 1.2.15 (163) · Reinicio del mosaico y traslados por teclado · 27 de diciembre de 2026
 
 ### Rejillas y paquete final
